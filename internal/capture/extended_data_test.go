@@ -127,6 +127,14 @@ func TestExtendedData_Run_Success(t *testing.T) {
 	if !result.Ok {
 		t.Fatalf("Run not OK: %s", result.Msg)
 	}
+	if len(result.Artifacts) == 0 {
+		t.Errorf("expected one artifact per uploaded ed- file, got none")
+	}
+	for _, a := range result.Artifacts {
+		if a.DataType != "ed" || !strings.HasPrefix(a.Params["fileName"], "ed-") || !filepath.IsAbs(a.Path) {
+			t.Errorf("unexpected extended-data artifact: %+v", a)
+		}
+	}
 
 	// Step 6: Check if output file was created
 	if _, err := os.Stat(outputFile); err != nil {

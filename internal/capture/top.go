@@ -111,7 +111,11 @@ func (t *Top) captureOutput(f *os.File) error {
 // UploadCapturedFile sends the file data to the endpoint using the service key "top".
 func (t *Top) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(t.Endpoint(), "top", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=top", UploadPolicy{}),
+	}
 }
 
 // TopH captures "top -H" (threads) data for a specific process.

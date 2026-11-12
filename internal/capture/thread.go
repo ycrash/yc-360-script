@@ -59,7 +59,11 @@ func (t *ThreadDump) CaptureToFile() (*os.File, error) {
 // UploadCapturedFile uploads the thread dump file to the configured endpoint.
 func (t *ThreadDump) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(t.Endpoint(), "td", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=td", UploadPolicy{}),
+	}
 }
 
 // copyThreadDumpFile copies an existing thread dump file to the output location.

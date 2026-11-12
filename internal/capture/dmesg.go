@@ -93,8 +93,9 @@ func (d *DMesg) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(d.Endpoint(), "dmesg", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=dmesg", UploadPolicy{}),
 	}
 }
 

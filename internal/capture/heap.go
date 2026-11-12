@@ -223,18 +223,26 @@ func (t *HeapDump) captureDumpFile() (*os.File, string, error) {
 }
 
 func (t *HeapDump) UploadCapturedFileAlreadyCompressed(file *os.File, contentEncoding string) Result {
+	dt := fmt.Sprintf("hd&Content-Encoding=%s", contentEncoding)
 	// 0 timeout = no timeout
-	msg, ok := PostDataWithTimeout(t.Endpoint(), fmt.Sprintf("hd&Content-Encoding=%s", contentEncoding), file, 0*time.Second)
+	msg, ok := PostDataWithTimeout(t.Endpoint(), dt, file, 0*time.Second)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt="+dt, UploadPolicy{NoTimeout: true}),
 	}
 }
 
 // UploadCapturedFile zstd-compresses the raw heap dump on the fly and uploads it
 // as Content-Encoding=zst.
 func (t *HeapDump) UploadCapturedFile(file *os.File) Result {
+	result := t.uploadZstd(file)
+	result.Artifacts = newArtifact(file, "dt=hd", UploadPolicy{Compress: "zst", NoTimeout: true})
+	return result
+}
+
+func (t *HeapDump) uploadZstd(file *os.File) Result {
 	if config.GlobalConfig.OnlyCapture {
 		return Result{Msg: "in only capture mode"}
 	}

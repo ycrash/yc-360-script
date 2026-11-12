@@ -68,4 +68,6 @@ func TestPing_Run(t *testing.T) {
 
 	assert.Contains(t, content, "ping", "capture file should contain ping command output")
 	assert.NotEmpty(t, result.Msg, "Run() should return non-empty result message")
+	a := requireArtifact(t, result, "ping", nil, UploadPolicy{})
+	assert.Equal(t, pingOutputPath, filepath.Base(a.Path))
 }

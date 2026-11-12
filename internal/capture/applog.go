@@ -103,7 +103,7 @@ func (al *AppLog) CaptureSingleAppLog(filePath string) (Result, error) {
 	data := buildPostData(fileBaseName, fileExt, isCompressed)
 	msg, ok := PostData(al.Endpoint(), data, dst)
 
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(dst, "dt="+data, UploadPolicy{})}, nil
 }
 
 // generateUniqueLogPath creates a unique file path for storing the log content.
@@ -176,8 +176,10 @@ func summarizeResults(results []Result, errs []error) (Result, error) {
 	hasSuccess := false // Track if any operation succeeded
 
 	var lastErr error
+	var artifacts []Artifact
 	for i, r := range results {
 		fmt.Fprintf(&buf, "Msg: %s\nOk: %t", r.Msg, r.Ok)
+		artifacts = append(artifacts, r.Artifacts...)
 
 		if r.Ok {
 			hasSuccess = true
@@ -194,14 +196,16 @@ func summarizeResults(results []Result, errs []error) (Result, error) {
 	// Only return error if nothing succeeded - partial success is still success
 	if !hasSuccess && lastErr != nil {
 		return Result{
-			Msg: buf.String(),
-			Ok:  false,
+			Msg:       buf.String(),
+			Ok:        false,
+			Artifacts: artifacts,
 		}, lastErr
 	}
 
 	return Result{
-		Msg: buf.String(),
-		Ok:  hasSuccess,
+		Msg:       buf.String(),
+		Ok:        hasSuccess,
+		Artifacts: artifacts,
 	}, nil
 }
 

@@ -172,5 +172,5 @@ func (a *AppLogM3) CaptureSingleAppLog(filePath string, pid int) (Result, error)
 	dt := fmt.Sprintf("applog&logName=%s&pid=%d", filepath.Base(filePath), pid)
 	msg, ok := PostData(a.Endpoint(), dt, dst)
 
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(dst, "dt="+dt, UploadPolicy{})}, nil
 }

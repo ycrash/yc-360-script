@@ -88,5 +88,9 @@ func (al *AccessLog) CaptureToFile() (*os.File, error) {
 // with data type "accessLog".
 func (al *AccessLog) UploadCapturedFile(f *os.File) Result {
 	msg, ok := PostData(al.Endpoint(), "accessLog", f)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(f, "dt=accessLog", UploadPolicy{}),
+	}
 }

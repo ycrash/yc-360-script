@@ -29,7 +29,8 @@ func (d *Disk) UploadCapturedFile(file *os.File) (Result, error) {
 	msg, ok := PostData(d.endpoint, "df", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=df", UploadPolicy{}),
 	}, nil
 }

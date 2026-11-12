@@ -110,6 +110,10 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		if !NodeReportValid(filepath.Join(task.OutDir, NodeProcessOverviewFileName)) {
 			t.Errorf("final process-overview file should be valid JSON")
 		}
+		a := requireArtifact(t, res, nodeDTProcessOverview, nil, UploadPolicy{})
+		if a.Path != filepath.Join(task.OutDir, NodeProcessOverviewFileName) {
+			t.Errorf("artifact Path = %q, want the process-overview file", a.Path)
+		}
 	})
 
 	t.Run("invalid exhausted", func(t *testing.T) {

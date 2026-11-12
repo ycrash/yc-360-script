@@ -42,7 +42,8 @@ func TestHealthCheck_Run(t *testing.T) {
 		assert.NoError(t, err)
 		// Note: result.Ok depends on PostData which may fail without a real yc server
 		// The key assertion is that the health check itself completes without error
-		_ = result
+		requireArtifact(t, result, "healthCheckEndpoint",
+			map[string]string{"fileName": "healthCheckEndpoint.TestApp.out", "appName": "TestApp"}, UploadPolicy{})
 	})
 
 	t.Run("should handle empty endpoint", func(t *testing.T) {

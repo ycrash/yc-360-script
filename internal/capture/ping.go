@@ -87,8 +87,9 @@ func (p *Ping) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(p.Endpoint(), "ping", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=ping", UploadPolicy{}),
 	}
 }
 

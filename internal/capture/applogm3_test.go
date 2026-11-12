@@ -2,6 +2,7 @@ package capture
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"yc-agent/internal/config"
@@ -225,6 +226,29 @@ func TestAppLogM3_Run(t *testing.T) {
 	assert.Contains(t, result.Msg, file1, "result message should mention first log file")
 	assert.Contains(t, result.Msg, file2, "result message should mention second log file")
 	assert.True(t, result.Ok, "result should indicate success")
+
+	assert.Empty(t, result.Artifacts, "first sighting only records the read position")
+
+	// New content on the second run is captured and reported per file.
+	for _, f := range []string{file1, file2} {
+		fh, err := os.OpenFile(f, os.O_APPEND|os.O_WRONLY, 0644)
+		require.NoError(t, err)
+		_, err = fh.WriteString("more\n")
+		require.NoError(t, err)
+		require.NoError(t, fh.Close())
+	}
+	result, err = appLog.Run()
+	require.NoError(t, err)
+
+	require.Len(t, result.Artifacts, 2, "one artifact per captured log")
+	gotLogNames := []string{}
+	for _, a := range result.Artifacts {
+		assert.Equal(t, "applog", a.DataType)
+		assert.Equal(t, "1000", a.Params["pid"])
+		assert.True(t, filepath.IsAbs(a.Path), "Path should be absolute, got %q", a.Path)
+		gotLogNames = append(gotLogNames, a.Params["logName"])
+	}
+	assert.ElementsMatch(t, []string{file1, file2}, gotLogNames)
 }
 
 // TestRun_InvalidGlob tests that an invalid glob pattern is handled appropriately.

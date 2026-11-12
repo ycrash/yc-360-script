@@ -145,7 +145,7 @@ func (t *NodeProcessOverview) upload(outPath string) Result {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), nodeDTProcessOverview, file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+nodeDTProcessOverview, UploadPolicy{})}
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +189,7 @@ func (t *NodeHeapSummary) Run() (Result, error) {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), "hdsub", file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+"hdsub", UploadPolicy{})}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +232,7 @@ func (t *NodeCPUProfile) Run() (Result, error) {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), "cpuprofile", file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+"cpuprofile", UploadPolicy{})}, nil
 }
 
 // NodeWorkerCPUProfiles captures per-worker V8 CPU profiles to
@@ -284,7 +284,7 @@ func (t *NodeWorkerCPUProfiles) Run() (Result, error) {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), nodeDTWorkerCPUProfiles, file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+nodeDTWorkerCPUProfiles, UploadPolicy{})}, nil
 }
 
 func nodeDiagnosticCapture(endpoint string, pid int, ctx *NodeCaptureContext, outDir, fileName, label, dt string, doRPC func(outPath string) error) (Result, error) {
@@ -315,7 +315,7 @@ func nodeDiagnosticCapture(endpoint string, pid int, ctx *NodeCaptureContext, ou
 	}
 	defer file.Close()
 	msg, ok := PostData(endpoint, dt, file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+dt, UploadPolicy{})}, nil
 }
 
 // NodeEventLoopLag captures event-loop lag samples to eventlooplag.out.
@@ -577,7 +577,7 @@ func (t *NodeGC) splitToFiles(stdoutPath string, startOffset int64, gcOutPath, a
 
 	if writeAppLog {
 		if otherLines > 0 {
-			t.uploadAppFile(appOutPath)
+			result.Artifacts = append(result.Artifacts, t.uploadAppFile(appOutPath)...)
 		} else {
 			// Nothing but GC lines; don't leave an empty file in the zip.
 			_ = os.Remove(appOutPath)
@@ -598,17 +598,20 @@ func (t *NodeGC) uploadGCFile(gcOutPath string) Result {
 	}
 
 	msg, ok := PostData(t.Endpoint(), "gc", gcFile)
-	return Result{Msg: msg, Ok: ok}
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(gcFile, "dt=gc", UploadPolicy{})}
 }
 
-func (t *NodeGC) uploadAppFile(appOutPath string) {
+// uploadAppFile uploads the split-off non-GC output and returns its artifact.
+func (t *NodeGC) uploadAppFile(appOutPath string) []Artifact {
 	appFile, err := os.Open(appOutPath)
 	if err != nil {
-		return
+		return nil
 	}
 	defer appFile.Close()
-	msg, ok := PostCustomData(t.Endpoint(), "dt=applog&logName="+NodeAppLogDisplayName, appFile)
+	query := "dt=applog&logName=" + NodeAppLogDisplayName
+	msg, ok := PostCustomData(t.Endpoint(), query, appFile)
 	logger.Log("node gc: uploaded split-off non-GC output as %s (ok=%t): %s", NodeAppLogDisplayName, ok, msg)
+	return newArtifact(appFile, query, UploadPolicy{})
 }
 
 // ---------------------------------------------------------------------------

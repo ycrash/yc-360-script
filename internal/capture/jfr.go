@@ -217,7 +217,11 @@ func (t *JFR) CaptureToFile() (*os.File, error) {
 
 func (t *JFR) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(t.Endpoint(), "jfr", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=jfr", UploadPolicy{}),
+	}
 }
 
 // effectiveDuration is the recording window to use: t.Duration clamped to

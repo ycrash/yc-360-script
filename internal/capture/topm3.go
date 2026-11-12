@@ -100,7 +100,8 @@ func (t *Top4M3) captureOutput(w io.Writer) error {
 func (t *Top4M3) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(t.Endpoint(), "top", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=top", UploadPolicy{}),
 	}
 }

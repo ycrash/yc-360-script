@@ -60,5 +60,9 @@ func (d *DotnetThread) CaptureToFile() (*os.File, error) {
 // UploadCapturedFile sends the file data to the endpoint using the service key "td".
 func (d *DotnetThread) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(d.Endpoint(), "td", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=td", UploadPolicy{}),
+	}
 }

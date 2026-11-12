@@ -107,5 +107,9 @@ func (d *DotnetGC) CaptureToFile() (*os.File, error) {
 // UploadCapturedFile sends the file data to the endpoint using the service key "gc".
 func (d *DotnetGC) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(d.Endpoint(), "gc", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=gc", UploadPolicy{}),
+	}
 }

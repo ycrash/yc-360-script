@@ -102,8 +102,9 @@ func (ns *NetStat) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(ns.Endpoint(), "ns", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=ns", UploadPolicy{}),
 	}
 }
 

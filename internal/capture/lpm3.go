@@ -85,7 +85,8 @@ func (p *LPM3) captureOutput(f *os.File) error {
 func (p *LPM3) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(p.Endpoint(), "lp", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=lp", UploadPolicy{}),
 	}
 }

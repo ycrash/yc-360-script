@@ -203,7 +203,8 @@ func (v *VMStat) preserveOriginalOutput(file *os.File) ([]byte, error) {
 func (v *VMStat) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(v.Endpoint(), "vmstat", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=vmstat", UploadPolicy{}),
 	}
 }

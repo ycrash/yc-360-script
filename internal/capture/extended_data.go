@@ -180,6 +180,7 @@ func (ed *ExtendedData) uploadCapturedFiles() (Result, error) {
 	successCount := 0
 	failCount := 0
 	uploadMsgs := []string{}
+	var artifacts []Artifact
 
 	// Filter files with "ed-" prefix
 	for _, entry := range entries {
@@ -212,6 +213,7 @@ func (ed *ExtendedData) uploadCapturedFiles() (Result, error) {
 		}
 
 		msg, ok := PostData(ed.Endpoint(), data, file)
+		artifacts = append(artifacts, newArtifactAt(fileName, "dt="+data, UploadPolicy{}))
 		uploadMsgs = append(uploadMsgs, msg)
 		file.Close()
 
@@ -224,15 +226,17 @@ func (ed *ExtendedData) uploadCapturedFiles() (Result, error) {
 
 	if config.GlobalConfig.OnlyCapture {
 		return Result{
-			Msg: fmt.Sprintf("captured %d files, uploaded 0, because of running in Only Capture mode.\n", successCount+failCount),
-			Ok:  true,
+			Msg:       fmt.Sprintf("captured %d files, uploaded 0, because of running in Only Capture mode.\n", successCount+failCount),
+			Ok:        true,
+			Artifacts: artifacts,
 		}, nil
 	}
 
 	if failCount > 0 {
 		return Result{
-			Msg: fmt.Sprintf("captured %d files, uploaded %d: \n%s", successCount+failCount, successCount, strings.Join(uploadMsgs, "\n")),
-			Ok:  successCount > 0, // Consider partial success if at least one file was uploaded
+			Msg:       fmt.Sprintf("captured %d files, uploaded %d: \n%s", successCount+failCount, successCount, strings.Join(uploadMsgs, "\n")),
+			Ok:        successCount > 0, // Consider partial success if at least one file was uploaded
+			Artifacts: artifacts,
 		}, nil
 	}
 
@@ -244,7 +248,8 @@ func (ed *ExtendedData) uploadCapturedFiles() (Result, error) {
 	}
 
 	return Result{
-		Msg: fmt.Sprintf("successfully uploaded %d files: \n%s", successCount, strings.Join(uploadMsgs, "\n")),
-		Ok:  true,
+		Msg:       fmt.Sprintf("successfully uploaded %d files: \n%s", successCount, strings.Join(uploadMsgs, "\n")),
+		Ok:        true,
+		Artifacts: artifacts,
 	}, nil
 }

@@ -53,7 +53,7 @@ func (h *HealthCheck) Run() (Result, error) {
 	dt := fmt.Sprintf("healthCheckEndpoint&fileName=%s&appName=%s", fileName, appName)
 	msg, ok := PostData(h.Endpoint(), dt, outFile)
 
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(outFile, "dt="+dt, UploadPolicy{})}, nil
 }
 
 // executeAndRecordHealthCheck handles the health check execution and writing results to the file.

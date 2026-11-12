@@ -90,8 +90,9 @@ func (k *Kernel) captureOutput(w io.Writer) error {
 func (k *Kernel) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(k.Endpoint(), "kernel", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=kernel", UploadPolicy{}),
 	}
 }
 

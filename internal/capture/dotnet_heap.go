@@ -60,5 +60,9 @@ func (d *DotnetHeap) CaptureToFile() (*os.File, error) {
 // UploadCapturedFile sends the file data to the endpoint using the service key "hdsub".
 func (d *DotnetHeap) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(d.Endpoint(), "hdsub", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=hdsub", UploadPolicy{}),
+	}
 }

@@ -196,7 +196,7 @@ func (a *AccessLogM3) CaptureSingleAccessLog(filePath string, pid int, format, s
 	dt := fmt.Sprintf("accessLog&logName=%s&pid=%d", filepath.Base(filePath), pid)
 	msg, ok := PostData(a.Endpoint(), dt, dst)
 
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(dst, "dt="+dt, UploadPolicy{})}, nil
 }
 
 // generateUniqueAccessLogPath creates a unique file path for storing the log content.

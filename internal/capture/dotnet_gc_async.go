@@ -252,8 +252,9 @@ func (d *DotnetGCAsync) UploadFromSession(endpoint string, pid int, suppressStar
 		return Result{Msg: fmt.Sprintf("failed rewinding %s pid=%d: %s", dotnetGCTempUploadLogName, pid, err), Ok: false}, false
 	}
 
-	msg, uploaded := PostCustomData(endpoint, fmt.Sprintf("dt=gc&pid=%d", pid), gcLogFile)
-	return Result{Msg: msg, Ok: uploaded}, uploaded
+	query := fmt.Sprintf("dt=gc&pid=%d", pid)
+	msg, uploaded := PostCustomData(endpoint, query, gcLogFile)
+	return Result{Msg: msg, Ok: uploaded, Artifacts: newArtifact(gcLogFile, query, UploadPolicy{})}, uploaded
 }
 
 // isSessionAliveLocked checks whether both collector process and target process still exist.

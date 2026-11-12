@@ -99,6 +99,7 @@ func (t *GC) Run() (result Result, err error) {
 	}
 
 	result.Msg, result.Ok = PostData(t.Endpoint(), "gc", gcFile)
+	result.Artifacts = newArtifact(gcFile, "dt=gc", UploadPolicy{})
 	absGCPath, err := filepath.Abs(t.GCPath)
 	if err != nil {
 		absGCPath = fmt.Sprintf("path %s: %s", t.GCPath, err.Error())

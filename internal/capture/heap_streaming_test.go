@@ -79,6 +79,7 @@ func TestUploadCapturedFileStreamsZstd(t *testing.T) {
 	if !bytes.Equal(gotBody, raw) {
 		t.Errorf("decoded body mismatch: got %d bytes, want %d", len(gotBody), len(raw))
 	}
+	requireArtifact(t, res, "hd", nil, UploadPolicy{Compress: "zst", NoTimeout: true})
 }
 
 // TestUploadCapturedFileSkipsInOnlyCapture verifies no upload is attempted in
@@ -115,6 +116,7 @@ func TestUploadCapturedFileSkipsInOnlyCapture(t *testing.T) {
 	if hit {
 		t.Errorf("server was contacted in only-capture mode; expected no upload")
 	}
+	requireArtifact(t, res, "hd", nil, UploadPolicy{Compress: "zst", NoTimeout: true})
 }
 
 func TestUploadCapturedFileSkipsEmptyFile(t *testing.T) {

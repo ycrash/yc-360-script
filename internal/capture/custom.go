@@ -35,5 +35,6 @@ func (c *Custom) Run() (result Result, err error) {
 	}
 	c.Cmd.Wait()
 	result.Msg, result.Ok = PostCustomData(c.Endpoint(), c.UrlParams, custom)
+	result.Artifacts = newArtifact(custom, c.UrlParams, UploadPolicy{})
 	return
 }
