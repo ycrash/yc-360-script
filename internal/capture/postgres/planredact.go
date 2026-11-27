@@ -343,12 +343,9 @@ func escapeXML(s string) string { return xmlEscaper.Replace(s) }
 
 func unescapeXML(s string) string { return xmlUnescaper.Replace(s) }
 
-// redactLiterals replaces the constants in SQL text or a plan's expression, keeping
-// its shape: a string literal becomes '<redacted>' inside its own quotes, whatever
-// prefix it has, a dollar-quoted one the same inside its tags, and a number
-// <redacted>. Names, quoted identifiers, $n parameters, keywords such as NULL and
-// true, comments, a cast's type with its modifiers, and the number a SubPlan or an
-// InitPlan is known by all stay.
+// redactLiterals replaces each string, number and comment text in SQL or a plan
+// expression with <redacted>, keeping quotes, prefixes, dollar tags and comment markers.
+// Names, $n parameters, keywords, casts and SubPlan/InitPlan numbers stay.
 func redactLiterals(s string) (string, int) {
 	var out strings.Builder
 
@@ -411,12 +408,25 @@ func redactLiterals(s string) (string, int) {
 				n = len(s) - i
 			}
 
-			out.WriteString(s[i : i+n])
-			i += n
+			// A CR before the newline belongs to the line ending.
+			comment := strings.TrimSuffix(s[i:i+n], "\r")
+
+			text, k := redactedComment(comment, "--", "")
+			out.WriteString(text)
+			redacted += k
+			i += len(comment)
 
 		case strings.HasPrefix(s[i:], "/*"):
-			n := blockCommentLength(s[i:])
-			out.WriteString(s[i : i+n])
+			n, closed := blockComment(s[i:])
+
+			closing := ""
+			if closed {
+				closing = "*/"
+			}
+
+			text, k := redactedComment(s[i:i+n], "/*", closing)
+			out.WriteString(text)
+			redacted += k
 			i += n
 
 		case strings.HasPrefix(s[i:], "::"):
@@ -547,8 +557,19 @@ func dollarTag(s string) string {
 	return ""
 }
 
-// blockCommentLength is the length of the comment s opens with; they nest.
-func blockCommentLength(s string) int {
+// redactedComment replaces a comment's text and keeps its markers (closing is empty when
+// unclosed). An empty comment and the agent's own stay.
+func redactedComment(comment, opening, closing string) (string, int) {
+	text := comment[len(opening) : len(comment)-len(closing)]
+	if comment == agentComment || strings.TrimSpace(text) == "" {
+		return comment, 0
+	}
+
+	return opening + redactedValue + closing, 1
+}
+
+// blockComment is the length of the comment s opens with (comments nest), and whether it closes.
+func blockComment(s string) (int, bool) {
 	depth := 0
 
 	for i := 0; i+1 < len(s); i++ {
@@ -562,12 +583,12 @@ func blockCommentLength(s string) int {
 			i++
 
 			if depth == 0 {
-				return i + 1
+				return i + 1, true
 			}
 		}
 	}
 
-	return len(s)
+	return len(s), false
 }
 
 // numberLength is the length of the numeric literal s opens with: digits with

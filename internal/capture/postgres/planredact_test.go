@@ -731,7 +731,17 @@ func TestRedactLiterals(t *testing.T) {
 		{name: "a subscript", in: `(o.tags[1] = 4)`, want: `(o.tags[<redacted>] = <redacted>)`},
 		{name: "digits inside names", in: `t1.col2 = "Col 1"`, want: `t1.col2 = "Col 1"`},
 		{name: "a quoted type", in: `x::"My Type"(3)`, want: `x::"My Type"(3)`},
-		{name: "comments stay as written", in: "SELECT /* id=5 */ 1 -- 'x'\nFROM t", want: "SELECT /* id=5 */ <redacted> -- 'x'\nFROM t"},
+		{name: "a comment's text goes and its markers stay", in: "SELECT /* id=5 */ 1 -- 'x'\nFROM t", want: "SELECT /*<redacted>*/ <redacted> --<redacted>\nFROM t"},
+		{name: "a nested comment is one comment", in: "/* a /* b */ c */ SELECT 1", want: "/*<redacted>*/ SELECT <redacted>"},
+		{name: "a hint is a comment", in: "/*+ SeqScan(t) */ SELECT * FROM t", want: "/*<redacted>*/ SELECT * FROM t"},
+		{name: "a comment left open runs to the end", in: "SELECT 1 /* user=alice", want: "SELECT <redacted> /*<redacted>"},
+		{name: "a nested comment left open runs to the end", in: "SELECT 1 /* a /* b */ c", want: "SELECT <redacted> /*<redacted>"},
+		{name: "a line comment at the end", in: "SELECT 1 -- user alice", want: "SELECT <redacted> --<redacted>"},
+		{name: "a line comment keeps the line's carriage return", in: "SELECT 1 -- note\r\nFROM t", want: "SELECT <redacted> --<redacted>\r\nFROM t"},
+		{name: "comments with no text stay", in: "SELECT /**/ 1 /* */ --\nFROM t --", want: "SELECT /**/ <redacted> /* */ --\nFROM t --"},
+		{name: "the agent's own comment stays", in: "/* yCrash-DB-Agent */ SELECT 1", want: "/* yCrash-DB-Agent */ SELECT <redacted>"},
+		{name: "any other text in a comment goes", in: "/* yCrash-DB-Agent user=alice */ SELECT 1", want: "/*<redacted>*/ SELECT <redacted>"},
+		{name: "comment markers inside a string or a name are not comments", in: `SELECT '-- /* x' AS "a--b/*c"`, want: `SELECT '<redacted>' AS "a--b/*c"`},
 		{name: "a quote left open runs to the end", in: `x = 'abc`, want: `x = '<redacted>'`},
 
 		// measured on postgres:18, 2026-09-27: a Query Text over four lines
@@ -748,6 +758,21 @@ func TestRedactLiterals(t *testing.T) {
 			assert.Equal(t, strings.Count(tt.want, redactedValue), redacted)
 		})
 	}
+}
+
+func TestRedactPlanEntryReplacesTheCommentsInItsQueryText(t *testing.T) {
+	entry := "duration: 0.434 ms  plan:\n" +
+		"Query Text: /* tenant=acme */ SELECT id FROM o WHERE id = 7 -- request 42\n" +
+		"Index Scan using o_pkey on o  (cost=0.29..8.30 rows=1 width=4)\n" +
+		"  Index Cond: (id = 7)"
+
+	got, redacted := redactPlanEntry(entry)
+
+	assert.Equal(t, "duration: 0.434 ms  plan:\n"+
+		"Query Text: /*<redacted>*/ SELECT id FROM o WHERE id = <redacted> --<redacted>\n"+
+		"Index Scan using o_pkey on o  (cost=0.29..8.30 rows=1 width=4)\n"+
+		"  Index Cond: (id = <redacted>)", got)
+	assert.Equal(t, 4, redacted)
 }
 
 func TestRedactPlanKeepsEveryLineButTheExpressions(t *testing.T) {

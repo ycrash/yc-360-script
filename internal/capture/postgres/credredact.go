@@ -85,7 +85,7 @@ func redactCredentialText(s string, inLiteral bool) (string, int) {
 			continue
 
 		case strings.HasPrefix(s[i:], "/*"):
-			n := blockCommentLength(s[i:])
+			n, _ := blockComment(s[i:])
 			out.WriteString(s[i : i+n])
 			i += n
 

@@ -741,9 +741,13 @@ replacements as `redacted=`, `0` included. What goes and what stays:
   `QUERY:` line, and the text after each `Process <n>: ` in a deadlock's `DETAIL`,
   is written with each quoted string, dollar-quoted string and number replaced:
   `UPDATE accounts SET balance = balance + <redacted> WHERE id = <redacted>`.
-  Names, keywords, casts, comments and `$1` parameters stay, so a statement sent
-  with bind parameters comes through as it was logged; a `DO` block's body is one
-  dollar-quoted string and goes whole. The processes, the locks and transactions
+  Names, keywords, casts and `$1` parameters stay, so a statement sent with bind
+  parameters comes through as it was logged; a `DO` block's body is one
+  dollar-quoted string and goes whole. A comment keeps its markers and loses its
+  text, `/*<redacted>*/` and `--<redacted>`, since an application can write a user
+  or a request into one; a hint (`/*+ … */`) is a comment too. A comment with no
+  text, and the agent's own `/* yCrash-DB-Agent */`, stay. A string or a comment
+  the end of the text leaves open is replaced to the end. The processes, the locks and transactions
   they wait on, the relation and the tuple stay: they are the finding. A deadlock
   report not in the order the server writes one — its statements not following
   its lock waits, or written in another language — keeps only its lock waits, and
@@ -775,9 +779,8 @@ replacements as `redacted=`, `0` included. What goes and what stays:
 
 **What this does not catch:** text an application writes itself — a `RAISE
 EXCEPTION` message, `DETAIL` or `HINT`, such as `customer 12345 over limit` — is in
-no shape the agent knows, and stays; so do comments in the SQL the agent keeps
-(a statement's, a `CONTEXT` frame's, a plan's `Query Text`), and a value an
-application writes into dynamic SQL without quoting it, which reads as a name. The
+no shape the agent knows, and stays; so does a value an application writes into
+dynamic SQL without quoting it, which reads as a name. The
 message shapes are English, as the tails' matching is: a server whose `lc_messages`
 translates them writes values the shapes do not find. In csvlog and jsonlog a
 deadlock's `DETAIL` in another language is replaced whole, and so is a translated

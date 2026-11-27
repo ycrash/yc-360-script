@@ -25,10 +25,12 @@ const (
 	// ApplicationName tags the session so pg_stat_activity can identify it.
 	ApplicationName = "yCrash-DB-Agent"
 
-	// statementMarker prefixes every statement the agent sends. pg_stat_statements
-	// keeps it in the stored text, so the agent's rows are recognisable under any role;
-	// queryid is unaffected.
-	statementMarker = "/* " + ApplicationName + " */ "
+	// agentComment marks the agent's statements in pg_stat_statements under any role,
+	// queryid unaffected. Redaction keeps it: its text is the agent's own.
+	agentComment = "/* " + ApplicationName + " */"
+
+	// statementMarker prefixes every statement the agent sends.
+	statementMarker = agentComment + " "
 
 	// ConnectTimeout bounds TCP connect plus authentication.
 	ConnectTimeout = 5 * time.Second

@@ -54,6 +54,14 @@ func TestRedactContextReplacesSQLAndDataAndKeepsNames(t *testing.T) {
 			redacted: 2,
 		},
 		{
+			name: "a comment in the SQL a function ran",
+			context: "SQL statement \"UPDATE t SET v = v /* by alice */ WHERE id = id\"\n" +
+				"PL/pgSQL function f() line 2 at SQL statement",
+			want: "SQL statement \"UPDATE t SET v = v /*<redacted>*/ WHERE id = id\"\n" +
+				"PL/pgSQL function f() line 2 at SQL statement",
+			redacted: 1,
+		},
+		{
 			name:     "an expression PL/pgSQL evaluated",
 			context:  "SQL expression \"x > 'secret'\"\nPL/pgSQL function f() line 4 at IF",
 			want:     "SQL expression \"x > '<redacted>'\"\nPL/pgSQL function f() line 4 at IF",
@@ -171,6 +179,11 @@ func TestRedactDeadlockReport(t *testing.T) {
 	got, redacted = redactDeadlockReport(parameters)
 	assert.Equal(t, parameters, got, "statements with no values come back as they were")
 	assert.Zero(t, redacted)
+
+	got, redacted = redactDeadlockReport(waits + "\nProcess 112: /* job=nightly */ UPDATE t SET v = v\nProcess 105: COMMIT -- by alice")
+	assert.Equal(t, waits+"\nProcess 112: /*<redacted>*/ UPDATE t SET v = v\nProcess 105: COMMIT --<redacted>", got,
+		"a statement's comments lose their text")
+	assert.Equal(t, 2, redacted)
 
 	got, redacted = redactDeadlockReport(waits + "\nProcess 112: SELECT 'a\nProcess 7: b'\nProcess 105: SELECT 1")
 	assert.Equal(t, waits+"\nProcess 112: SELECT '<redacted>'\nProcess 105: SELECT <redacted>", got,
