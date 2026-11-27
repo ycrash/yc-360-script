@@ -5229,6 +5229,46 @@ func TestMatrixExplainAutoExplainEntries(t *testing.T) {
 	}
 }
 
+// How the server reads '\' in each kind of string under both standard_conforming_strings
+// settings; the redaction keeps what follows only when neither reading runs past the quote.
+func TestMatrixStringsBackslashReadings(t *testing.T) {
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			conn := matrixLogConn(t, server, "postgres")
+
+			// Keep the provoked errors out of the server log.
+			require.NoError(t, matrixLogExec(t, conn, "SET log_min_messages = fatal"))
+
+			for _, tt := range []struct {
+				prefix                        string
+				escapesWhenOff, escapesWhenOn bool
+			}{
+				{"", true, false},
+				{"N", true, false},
+				{"E", true, true},
+				{"B", false, false},
+				{"X", false, false},
+				{"U&", false, false},
+			} {
+				statement := "SELECT " + tt.prefix + `'\' AS v`
+
+				for setting, escapes := range map[string]bool{"off": tt.escapesWhenOff, "on": tt.escapesWhenOn} {
+					require.NoError(t, matrixLogExec(t, conn, "SET standard_conforming_strings = "+setting))
+
+					err := matrixLogExec(t, conn, statement)
+					unterminated := err != nil && strings.Contains(err.Error(), "unterminated")
+					assert.Equal(t, escapes, unterminated,
+						"%s with standard_conforming_strings = %s: %v", statement, setting, err)
+				}
+
+				redacted, _ := redactLiterals(statement)
+				assert.Equal(t, !tt.escapesWhenOff && !tt.escapesWhenOn, strings.HasSuffix(redacted, " AS v"),
+					"%s redacts to %s", statement, redacted)
+			}
+		})
+	}
+}
+
 // matrixExplainTailAtEnd opens a tail with the artifact's own matcher, positioned past
 // everything already in the log.
 // Each plan format auto_explain writes, on every version: the constants replaced, and the

@@ -62,6 +62,14 @@ func TestRedactContextReplacesSQLAndDataAndKeepsNames(t *testing.T) {
 			redacted: 1,
 		},
 		{
+			name: "a string the two readings end apart runs to the frame's end",
+			context: "SQL statement \"UPDATE t SET note = 'C:\\' WHERE id = 1\"\n" +
+				"PL/pgSQL function f() line 2 at SQL statement",
+			want: "SQL statement \"UPDATE t SET note = '<redacted>'\"\n" +
+				"PL/pgSQL function f() line 2 at SQL statement",
+			redacted: 1,
+		},
+		{
 			name:     "an expression PL/pgSQL evaluated",
 			context:  "SQL expression \"x > 'secret'\"\nPL/pgSQL function f() line 4 at IF",
 			want:     "SQL expression \"x > '<redacted>'\"\nPL/pgSQL function f() line 4 at IF",
@@ -316,11 +324,11 @@ func TestLogRedactionJSONRecord(t *testing.T) {
 
 	escaped := `{"pid":1,"error_severity":"ERROR","message":"café \"quoted\"",` +
 		`"context":"while updating tuple (0,1) in relation \"yc_` + string([]byte{0xff}) + `\"",` +
-		`"statement":"SELECT '\\', E'\t', '\u0001'","nested":{"statement":"SELECT 2"},"query_id":0}` + "\n"
+		`"statement":"SELECT '\\\\', E'\t', '\u0001'","nested":{"statement":"SELECT 2"},"query_id":0}` + "\n"
 
 	got, redacted := r.event([]byte(escaped), logFormatJSON)
 	assert.Equal(t,
-		strings.Replace(escaped, `"statement":"SELECT '\\', E'\t', '\u0001'"`,
+		strings.Replace(escaped, `"statement":"SELECT '\\\\', E'\t', '\u0001'"`,
 			`"statement":"SELECT '<redacted>', E'<redacted>', '<redacted>'"`, 1),
 		string(got),
 		"only the top-level statement is re-encoded; the relation's name keeps its bytes")

@@ -358,18 +358,22 @@ func redactLiterals(s string) (string, int) {
 		case c == '\'':
 			out.WriteString("'" + redactedValue + "'")
 			redacted++
-			i += quotedLength(s[i:])
+			i += plainStringLength(s[i:])
 
 		case !afterName && stringPrefix(s[i:]) > 0:
 			prefix := stringPrefix(s[i:])
-			escapes := c == 'E' || c == 'e'
 
 			out.WriteString(s[i:i+prefix] + "'" + redactedValue + "'")
 			redacted++
 
-			if escapes {
+			switch c {
+			case 'E', 'e':
 				i += prefix + escapedLength(s[i+prefix:])
-			} else {
+
+			case 'N', 'n':
+				i += prefix + plainStringLength(s[i+prefix:])
+
+			default:
 				i += prefix + quotedLength(s[i+prefix:])
 			}
 
@@ -496,6 +500,17 @@ func stringPrefix(s string) int {
 	}
 
 	return 0
+}
+
+// plainStringLength is the length of the '…' or N'…' literal s opens with, or all of s
+// when standard_conforming_strings, which the text doesn't record, could end it elsewhere.
+func plainStringLength(s string) int {
+	n := quotedLength(s)
+	if escapedLength(s) != n {
+		return len(s)
+	}
+
+	return n
 }
 
 // escapedLength is the length of the E'…' literal s opens with, where a backslash

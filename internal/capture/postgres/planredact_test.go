@@ -744,6 +744,18 @@ func TestRedactLiterals(t *testing.T) {
 		{name: "comment markers inside a string or a name are not comments", in: `SELECT '-- /* x' AS "a--b/*c"`, want: `SELECT '<redacted>' AS "a--b/*c"`},
 		{name: "a quote left open runs to the end", in: `x = 'abc`, want: `x = '<redacted>'`},
 
+		// standard_conforming_strings decides whether a backslash escapes a quote
+		{name: "a string the two readings end apart runs to the end", in: `x = 'O\'Brien' OR y = 1`, want: `x = '<redacted>'`},
+		{name: "a backslash before its closing quote", in: `x = 'a\' AND y = 2`, want: `x = '<redacted>'`},
+		{name: "a backslash before a doubled quote", in: `x = 'a\'' AND y = 1`, want: `x = '<redacted>'`},
+		{name: "a national string reads both ways too", in: `x = N'O\'Brien' OR y = 1`, want: `x = N'<redacted>'`},
+		{name: "an escaped backslash ends both readings at one quote", in: `x = 'C:\\' AND y = 2`, want: `x = '<redacted>' AND y = <redacted>`},
+		{name: "a backslash with no quote after it", in: `x = 'a\b' AND y = 2`, want: `x = '<redacted>' AND y = <redacted>`},
+		{name: "an escape string reads one way", in: `x = E'O\'Brien' OR y = 1`, want: `x = E'<redacted>' OR y = <redacted>`},
+		{name: "a Unicode string reads one way", in: `x = U&'\0041' AND y = 1`, want: `x = U&'<redacted>' AND y = <redacted>`},
+		{name: "a dollar-quoted string reads one way", in: `x = $$a\$$ AND y = 1`, want: `x = $$<redacted>$$ AND y = <redacted>`},
+		{name: "a plan's constant ending in a backslash runs to the end", in: `((note)::text = 'C:\'::text)`, want: `((note)::text = '<redacted>'`},
+
 		// measured on postgres:18, 2026-09-27: a Query Text over four lines
 		{
 			name: "SQL keeps its shape and its line breaks",

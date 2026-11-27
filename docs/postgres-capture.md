@@ -747,7 +747,12 @@ replacements as `redacted=`, `0` included. What goes and what stays:
   text, `/*<redacted>*/` and `--<redacted>`, since an application can write a user
   or a request into one; a hint (`/*+ … */`) is a comment too. A comment with no
   text, and the agent's own `/* yCrash-DB-Agent */`, stay. A string or a comment
-  the end of the text leaves open is replaced to the end. The processes, the locks and transactions
+  the end of the text leaves open is replaced to the end. Where a plain or `N'…'`
+  string ends depends on the session's `standard_conforming_strings`, which no
+  statement records: `'O\'Brien'` is one string with it off, and a string and a
+  word with it on, the default. A string the two readings end at different
+  quotes, as they do that one, is replaced to the end of the text, since in one of
+  them what follows it is a value. The processes, the locks and transactions
   they wait on, the relation and the tuple stay: they are the finding. A deadlock
   report not in the order the server writes one — its statements not following
   its lock waits, or written in another language — keeps only its lock waits, and
