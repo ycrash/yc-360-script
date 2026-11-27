@@ -141,18 +141,35 @@ var timeoutsGoldenWrites = []string{
 	measuredIdleTimeout + unrelatedTraffic,
 }
 
-func TestTimeoutsKeepEveryMeasuredEventAsWritten(t *testing.T) {
+func TestTimeoutsReplaceTheValuesInEveryMeasuredEvent(t *testing.T) {
 	redaction := NewTimeouts().tail.redaction
 
-	for _, fixture := range []string{measuredStatementTimeout, measuredLockTimeout, measuredIdleTimeout} {
-		event, redacted := redaction.event([]byte(fixture), logFormatStderr)
+	for _, tt := range []struct {
+		fixture, want string
+		redacted      int
+	}{
+		{
+			fixture: measuredStatementTimeout,
+			want: "2026-08-15 10:01:40.031 UTC [25993] ERROR:  canceling statement due to statement timeout\n" +
+				"2026-08-15 10:01:40.031 UTC [25993] STATEMENT:  SET statement_timeout='<redacted>'; SELECT pg_sleep(<redacted>);\n",
+			redacted: 2,
+		},
+		{
+			fixture: measuredLockTimeout,
+			want: strings.Replace(measuredLockTimeout, "SET lock_timeout='300ms'; UPDATE yc_dl SET v=8 WHERE id=1;",
+				"SET lock_timeout='<redacted>'; UPDATE yc_dl SET v=<redacted> WHERE id=<redacted>;", 1),
+			redacted: 3,
+		},
+		{fixture: measuredIdleTimeout, want: measuredIdleTimeout},
+	} {
+		event, redacted := redaction.event([]byte(tt.fixture), logFormatStderr)
 
-		assert.Equal(t, fixture, string(event))
-		assert.Zero(t, redacted)
+		assert.Equal(t, tt.want, string(event), "the CONTEXT line's tuple and relation stay")
+		assert.Equal(t, tt.redacted, redacted)
 	}
 }
 
-func TestTimeoutsReplaceOnlyThePasswordsTheirStatementsQuote(t *testing.T) {
+func TestTimeoutsReplaceThePasswordsTheirStatementsQuote(t *testing.T) {
 	redaction := NewTimeouts().tail.redaction
 	hidden := func(s string) string { return strings.ReplaceAll(s, "'not-a-real-secret'", "'<redacted>'") }
 
@@ -183,8 +200,9 @@ func TestTimeoutsReplaceOnlyThePasswordsTheirStatementsQuote(t *testing.T) {
 
 		event, redacted := redaction.event([]byte(in), logFormatStderr)
 
-		assert.Equal(t, hidden(in), string(event), "its other values stay, as the statement's do")
-		assert.Equal(t, 1, redacted)
+		assert.Equal(t, strings.ReplaceAll(hidden(in), "id = 7", "id = <redacted>"), string(event),
+			"its other values go too, as the statement's do")
+		assert.Equal(t, 3, redacted)
 	})
 
 	t.Run("csvlog", func(t *testing.T) {
@@ -209,12 +227,12 @@ func TestTimeoutsReplaceOnlyThePasswordsTheirStatementsQuote(t *testing.T) {
 		assert.Equal(t, 1, redacted)
 	})
 
-	t.Run("an event it cannot split is searched whole, not replaced", func(t *testing.T) {
+	t.Run("an event it cannot split is replaced whole", func(t *testing.T) {
 		in := "ALTER ROLE app_writer PASSWORD 'not-a-real-secret';\n"
 
 		event, redacted := redaction.event([]byte(in), logFormatStderr)
 
-		assert.Equal(t, hidden(in), string(event))
+		assert.Equal(t, "<redacted>\n", string(event))
 		assert.Equal(t, 1, redacted)
 	})
 }

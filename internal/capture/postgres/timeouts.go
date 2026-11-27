@@ -5,8 +5,8 @@ import (
 	"io"
 )
 
-// Timeouts copies every statement timeout, lock timeout and idle-in-transaction termination logged,
-// as written but for the passwords in the statements they quote.
+// Timeouts copies every logged statement timeout, lock timeout and idle-in-transaction
+// termination, its values replaced as in Errors.
 type Timeouts struct {
 	tail logTail
 }
@@ -14,7 +14,7 @@ type Timeouts struct {
 // NewTimeouts constructs the collector.
 func NewTimeouts() *Timeouts {
 	tail := newLogTail("pg_timeouts", timeoutMatch)
-	tail.redaction = &logRedaction{credentialsOnly: true}
+	tail.redaction = &logRedaction{}
 
 	return &Timeouts{tail: tail}
 }

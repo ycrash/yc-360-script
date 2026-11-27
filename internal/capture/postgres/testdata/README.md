@@ -580,10 +580,13 @@ The goldens:
   following `STATEMENT:` line" either drops the event or attaches the *next*
   event's statement to it — inventing a statement for the timeout a DBA uses to
   find which application leaked a transaction. A second lock timeout, on an
-  `ALTER ROLE … PASSWORD` (constructed, in the measured shape), is the file's one
-  rewrite: its password is written `'<redacted>'`, so that block says `matched=2
-  redacted=1`; every other block that read the log says `redacted=0`, and the
-  measured events are byte for byte as logged.
+  `ALTER ROLE … PASSWORD`, is constructed in the measured shape. Every
+  `STATEMENT:` line loses its values and keeps the rest of its bytes as logged:
+  `SET statement_timeout='<redacted>'; SELECT pg_sleep(<redacted>);`, and the
+  password `'<redacted>'`, so the second block says `redacted=2` and the third
+  `matched=2 redacted=4`, and each block's `bytes=` is its body as written. The lock
+  timeout's `CONTEXT:` line, a tuple and a relation, and the idle-in-transaction
+  `FATAL`, which quotes nothing, are as logged.
 - `pg_timeouts_unreadable.txt` — the outcome an operator hits first, and the one
   artifact in the feature with no fallback of any kind. `pg_health.txt`'s
   `pg_stat_database.deadlocks` counter is a substitute for deadlocks in Mode R;
@@ -760,7 +763,7 @@ sample line's nine lead and `ts` closes it.
   block and `pg_slow_queries.txt` `pg_stat_statements` block that read rows, each
   `pg_deadlocks.txt`,
   `pg_errors.txt` and `pg_timeouts.txt` block that reports a read (the drain
-  too; `pg_timeouts.txt` loses only passwords), and each
+  too), and each
   `pg_explain.txt` plan block, whose count takes in the literal tier's `error=`.
   It is absent where no text was read or written — a log tail's `reason=`
   block, `pg_explain.txt`'s summaries and its disabled marker — as `matched=`

@@ -23,10 +23,6 @@ type logRedaction struct {
 	// plans reads the message as an auto_explain entry: its first line, then a plan,
 	// whose constants the plan rules replace.
 	plans bool
-
-	// credentialsOnly replaces only the passwords in the SQL an event quotes (STATEMENT,
-	// QUERY, a CONTEXT frame's SQL), as redactCredentials does; everything else is kept.
-	credentialsOnly bool
 }
 
 // logField is the part of an entry a text belongs to, which decides what is replaced.
@@ -48,10 +44,6 @@ const (
 func (r *logRedaction) field(sqlstate string, kind logField, text string) (string, int) {
 	if text == "" {
 		return text, 0
-	}
-
-	if r.credentialsOnly {
-		return credentialField(kind, text)
 	}
 
 	switch kind {
@@ -92,29 +84,9 @@ func (r *logRedaction) event(event []byte, format logFormat) ([]byte, int) {
 	return r.stderrEvent(event)
 }
 
-// unsplit is an event whose fields could not be told apart: replaced whole, so nothing
-// in it is written, or under credentialsOnly searched whole.
-func (r *logRedaction) unsplit(event []byte) ([]byte, int) {
-	if r.credentialsOnly {
-		text, n := redactCredentials(string(event))
-
-		return []byte(text), n
-	}
-
+// unsplit replaces whole an event whose fields can't be told apart.
+func (*logRedaction) unsplit([]byte) ([]byte, int) {
 	return []byte(redactedValue + "\n"), 1
-}
-
-// credentialField replaces the passwords in a field that quotes SQL, and nothing else.
-func credentialField(kind logField, text string) (string, int) {
-	switch kind {
-	case fieldStatement, fieldInternalQuery:
-		return redactCredentials(text)
-
-	case fieldContext:
-		return redactContextCredentials(text)
-	}
-
-	return text, 0
 }
 
 // redactShapes replaces the values in the first shape s is in: every group of a shape
@@ -469,41 +441,6 @@ func sqlFrame(lines []string, i int) (frame string, open, end int, closing strin
 	}
 
 	return lines[i], 0, i + 1, ""
-}
-
-// redactContextCredentials searches the SQL each frame carries and keeps every frame's
-// other text.
-func redactContextCredentials(text string) (string, int) {
-	lines := strings.Split(text, "\n")
-
-	var (
-		out      []string
-		redacted int
-	)
-
-	for i := 0; i < len(lines); {
-		frame, open, end, closing := sqlFrame(lines, i)
-
-		if open > 0 {
-			sql, closed := strings.CutSuffix(frame[open:], closing)
-			if !closed {
-				closing = ""
-			}
-
-			sql, n := redactCredentials(sql)
-			frame = frame[:open] + sql + closing
-			redacted += n
-		}
-
-		out = append(out, frame)
-		i = end
-	}
-
-	if redacted == 0 {
-		return text, 0
-	}
-
-	return strings.Join(out, "\n"), redacted
 }
 
 // parameterName is one "$<n> = " of a parameter list.

@@ -539,7 +539,7 @@ func TestDeadlocksRedactionRunsBeforeTheEventCap(t *testing.T) {
 
 func TestEachLogTailRedactsWhatItCarries(t *testing.T) {
 	assert.NotNil(t, NewDeadlocks().tail.redaction)
-	assert.Equal(t, &logRedaction{credentialsOnly: true}, NewTimeouts().tail.redaction,
-		"a timeout's statement is kept but for its passwords")
+	assert.Equal(t, &logRedaction{}, NewTimeouts().tail.redaction,
+		"a timeout's entry loses its values, as an error's does")
 	assert.Nil(t, NewCheckpointLog().tail.redaction, "a checkpoint line carries no values")
 }

@@ -674,9 +674,9 @@ may be short.
 
 Read this before the first capture goes anywhere outside your perimeter.
 
-`pg_slow_queries.txt`, `pg_sessions.txt`, `pg_explain.txt`, `pg_deadlocks.txt`
-and `pg_errors.txt` carry **SQL statement text**, with its values replaced, and
-`pg_timeouts.txt` carries it with its passwords replaced. In `pg_slow_queries.txt`
+`pg_slow_queries.txt`, `pg_sessions.txt`, `pg_explain.txt`, `pg_deadlocks.txt`,
+`pg_timeouts.txt` and `pg_errors.txt` carry **SQL statement text**, with its
+values replaced. In `pg_slow_queries.txt`
 that text is normalised for ordinary queries — constants are replaced with `$1`,
 `$2` and so on, so values from your data do not travel with it.
 
@@ -720,23 +720,19 @@ cap split included, and keeps its trailing `...`. A secret that is not a literal
 or a comment, such as a value an application writes into dynamic SQL without
 quoting it, reads as a name and stays.
 
-**In Mode H the log is copied, and `pg_timeouts.txt` copies it as written, but
-for passwords.** A timeout's `STATEMENT:` line reproduces the statement **as
+**In Mode H the log is copied, and a log entry quotes statements as
+submitted.** A timeout's `STATEMENT:` line reproduces the statement **as
 submitted**, literals included; on a real application that is `UPDATE customers
 SET ssn = '…' WHERE email = '…'`. `log_parameter_max_length` does **not** bound
 this, though it looks as though it should: that setting bounds bind parameters
 logged with a statement, and the text here is the statement. `MaxEventBytes`
-bounds the volume, not the sensitivity. The passwords are the exception: the rule
-above applies to the `STATEMENT:` and `QUERY:` lines and to the SQL a `CONTEXT`
-frame carries (`SQL statement "ALTER ROLE app_user PASSWORD '<redacted>'"`, and
-the `remote SQL command:` a `postgres_fdw` foreign table sent its server), in
-stderr, csvlog and jsonlog alike, and each block that read the log counts the
-replacements as `redacted=`. An entry the agent cannot split into its fields is
-searched whole, never dropped.
+bounds the volume, not the sensitivity. The log tails replace the values, below.
 
-**`pg_deadlocks.txt`, `pg_errors.txt` and `pg_explain.txt` have their values
-replaced** with `<redacted>`, and each block that carries captured text counts the
-replacements as `redacted=`, `0` included. What goes and what stays:
+**`pg_deadlocks.txt`, `pg_timeouts.txt`, `pg_errors.txt` and `pg_explain.txt`
+have their values replaced** with `<redacted>`, in stderr, csvlog and jsonlog
+alike, and each block that carries captured text counts the replacements as
+`redacted=`, `0` included. An entry the agent cannot split into its fields is
+replaced whole, never dropped. What goes and what stays:
 
 - **Statements keep their shape and lose their values.** Every `STATEMENT:` and
   `QUERY:` line, and the text after each `Process <n>: ` in a deadlock's `DETAIL`,
