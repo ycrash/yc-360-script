@@ -1197,7 +1197,7 @@ func TestStatementCellsRedactTheAgentsExplainArguments(t *testing.T) {
 	query := cells[0][len(cells[0])-1]
 
 	assert.Equal(t, statementMarker+"EXPLAIN (VERBOSE, SETTINGS) EXECUTE yc_explain_2(<redacted>)", query)
-	assert.Equal(t, 1, redacted, "counted with the credentials")
+	assert.Equal(t, 1, redacted, "counted with the other values")
 	unchanged, n := redactExplainArguments("SELECT * FROM t WHERE note = 'EXECUTE (x)'")
 	assert.Equal(t, "SELECT * FROM t WHERE note = 'EXECUTE (x)'", unchanged, "only the agent's statement name matches")
 	assert.Zero(t, n)

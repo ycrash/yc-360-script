@@ -272,7 +272,9 @@ The goldens:
   on a `Lock`. The three contending rows are byte-identical in every sample, which
   is what a stuck chain looks like: none of them has issued a new statement, so no
   clock moves, and `xact_start` is what turns "idle in transaction" from a state
-  into a duration.
+  into a duration. Their statements keep their shape and lose their values
+  (`SET status='<redacted>' WHERE id=<redacted>`), seven in each activity block,
+  which says `redacted=7`.
 
   **The chain is why both blocks live in one artifact, and it is readable off the
   file with two equi-joins and no `pg_blocking_pids()`.** 1105's `transactionid`
@@ -338,8 +340,9 @@ The goldens:
   suppressed this artifact for being under-privileged would throw that away.
 - `pg_sessions_query_text.txt` — the fixture the parse contract has been missing.
   Four sessions: one whose `query` carries embedded newlines, one whose `query`
-  carries a line beginning with `#` — the exact shape of a block header — one
-  carrying commas and double quotes, and one changing a role's password. What it pins: **every data row is exactly
+  carries a line beginning with `#` — the exact shape of a block header, inside a
+  quoted name, since a value would lose it — one carrying commas and double quotes
+  in its names, and one changing a role's password. What it pins: **every data row is exactly
   one physical line, and no line but a block header begins with `#`.** The first
   holds because `singleLine` replaces every line break before the row is written,
   so `encoding/csv` never emits a multi-line record. The second holds because
@@ -349,10 +352,11 @@ The goldens:
   visible in the first row and is deliberate: the agent collapses *line breaks*
   only, so the query's internal runs of spaces survive. That is a smaller
   mutation than "collapse whitespace runs", and it is the one that buys the parse
-  property without further rewriting what the application submitted. The fourth
-  session, an `ALTER ROLE … PASSWORD` in flight, is the one rewrite the agent does
-  make: its password is written `'<redacted>'` and every activity block says
-  `redacted=1`.
+  property without further rewriting what the application submitted. The one
+  rewrite the agent does make is the values: the first session's `300`, the third's
+  string and the fourth's password, an `ALTER ROLE … PASSWORD` in flight, are each
+  written `<redacted>` or `'<redacted>'`, and every activity block says
+  `redacted=3`.
 - `pg_slow_queries_full.txt` — a complete start-and-end capture against an
   extension-1.12 server. **Two blocks per sample and 38 columns**, the widest
   block in the feature, where the requirements document names eight. Read the
@@ -445,11 +449,16 @@ The goldens:
 - `pg_slow_queries_query_text.txt` — this artifact's half of the parse contract,
   and it has one case `pg_sessions_query_text.txt` does not. Seven rows: a query
   with embedded newlines, one carrying a line that begins with `#`, one with
-  commas and double quotes, one multi-byte, one whose `query` is **NULL** — the
+  commas and double quotes, one multi-byte with a trailing comment, one whose
+  `query` is **NULL** — the
   shape the extension's documentation permits when its external query-text file
   has been discarded, where the row costs a cell rather than the block — a
-  `CREATE ROLE … PASSWORD`, which the view keeps with its literal and the file
-  writes `'<redacted>'` (`redacted=1`), and one masked row. What it pins is the
+  `CREATE ROLE … PASSWORD`, which the view keeps with its literal, and one masked
+  row. The rows are built by hand, so two hold constants the view would have
+  written as `$1`; it keeps a statement's comments and a utility statement's
+  literals as they came. The file writes four values as `<redacted>`
+  (`redacted=4`): the number, the string, the comment's text (`--<redacted>`) and
+  the password. What it pins is the
   same claim: **every data row is exactly one
   physical line, and no line but a block header begins with `#`.**
   **The second half of that claim holds for a different reason here, which is
@@ -748,8 +757,8 @@ sample line's nine lead and `ts` closes it.
 - `redacted=` counts the values a block's text had replaced with `<redacted>`,
   `0` included, on every block that carries captured text: each
   `pg_nondefault_settings.txt` sample, each `pg_sessions.txt` `pg_stat_activity`
-  block and `pg_slow_queries.txt` `pg_stat_statements` block that read rows (only
-  passwords go from their statement text), each `pg_deadlocks.txt`,
+  block and `pg_slow_queries.txt` `pg_stat_statements` block that read rows, each
+  `pg_deadlocks.txt`,
   `pg_errors.txt` and `pg_timeouts.txt` block that reports a read (the drain
   too; `pg_timeouts.txt` loses only passwords), and each
   `pg_explain.txt` plan block, whose count takes in the literal tier's `error=`.

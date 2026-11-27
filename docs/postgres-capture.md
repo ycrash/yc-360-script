@@ -378,7 +378,7 @@ own. Read once, at the start:
 Read at the file's speed (see *`frequency`*), from the opening sample to the
 closing one:
 
-- `pg_sessions.txt` — `pg_stat_activity` and `pg_locks`, with passwords in the
+- `pg_sessions.txt` — `pg_stat_activity` and `pg_locks`, with the values in the
   statement text replaced (see *What leaves the database*). It is also where
   the server counts connections, by application and role, keeping only rows
   whose `backend_type` is `client backend`. A sample holds at most 1000
@@ -426,7 +426,7 @@ closing one:
   loses the sample.
 - `pg_tablespaces.txt` — each tablespace's size.
 - `pg_slow_queries.txt` — `pg_stat_statements`, including `stddev_exec_time`
-  and `max_exec_time`, with passwords in the statement text replaced. Each
+  and `max_exec_time`, with the values in the statement text replaced. Each
   sample holds the 100 statements with the highest `total_exec_time`, heaviest
   first; `statements_total` is how many statements they were chosen from. The
   ranking is by totals since the statistics were last reset, not by time spent
@@ -674,14 +674,14 @@ may be short.
 
 Read this before the first capture goes anywhere outside your perimeter.
 
-`pg_slow_queries.txt` and `pg_sessions.txt` carry **SQL statement text**, and
-`pg_explain.txt`, `pg_deadlocks.txt` and `pg_errors.txt` carry it with its values
-replaced. In `pg_slow_queries.txt`
+`pg_slow_queries.txt`, `pg_sessions.txt`, `pg_explain.txt`, `pg_deadlocks.txt`
+and `pg_errors.txt` carry **SQL statement text**, with its values replaced, and
+`pg_timeouts.txt` carries it with its passwords replaced. In `pg_slow_queries.txt`
 that text is normalised for ordinary queries — constants are replaced with `$1`,
 `$2` and so on, so values from your data do not travel with it.
 
-**`pg_sessions.txt` is not normalised.** It carries `pg_stat_activity.query` as
-submitted, in every mode, literals included.
+**`pg_sessions.txt` is not normalised.** The server shows `pg_stat_activity.query`
+as submitted, in every mode, literals included.
 
 **Utility statements are the exception, and they are stored verbatim.** Under the
 default `pg_stat_statements.track_utility = on`, DDL and other utility commands
@@ -696,28 +696,29 @@ COPY t FROM PROGRAM 'some command'              ← likewise
 
 So if anyone has ever run role DDL against a cluster, that cleartext is sitting
 in `pg_stat_statements`, and any role holding `pg_read_all_stats` — which is to
-say the role this document recommends — can read it.
+say the role this document recommends — can read it. The view also keeps the
+comments of the first text it recorded for a statement.
 
-**The agent replaces the passwords in both files' statement text** with
-`<redacted>` before writing it, and keeps the rest of the statement:
+**The agent replaces every value in both files' statement text** with
+`<redacted>` before writing it, and keeps the shape of the statement:
 
-- the string after a word ending in `password`, with or without `=` between:
-  `CREATE ROLE app_user LOGIN PASSWORD '<redacted>'`, `ALTER USER … ENCRYPTED
-  PASSWORD '<redacted>'` (the verifier `psql`'s `\password` sends is a credential
-  too), a user mapping's `OPTIONS (password '<redacted>')`,
-  `UPDATE app_users SET password = '<redacted>'`;
-- inside any string literal, a connection string's password in the two forms
-  `pg_nondefault_settings.txt` covers (below):
-  `CONNECTION 'host=pub password=<redacted>'`,
-  `dblink_connect('postgresql://u:<redacted>@h/db')`;
-- the same inside a `DO` block's or a function's body, and inside a statement
-  quoted in one: `EXECUTE 'CREATE ROLE r PASSWORD ''<redacted>'''`.
+- a string becomes `'<redacted>'` inside its own quotes and prefix, a
+  dollar-quoted string `$$<redacted>$$`, and a number `<redacted>`:
+  `UPDATE orders SET status='<redacted>' WHERE id=<redacted>`;
+- so the passwords go with every other literal: `CREATE ROLE app_user LOGIN
+  PASSWORD '<redacted>'`, `CONNECTION '<redacted>'`, `COPY t FROM PROGRAM
+  '<redacted>'`, and a `DO` block's or a function's body, which is one
+  dollar-quoted string, `DO $$<redacted>$$`;
+- a comment keeps its markers and loses its text, `/*<redacted>*/`; names,
+  keywords, casts and `$1` parameters stay, so the normalised text of
+  `pg_slow_queries.txt` comes through as the view holds it.
 
-Each `pg_stat_activity` and `pg_stat_statements` block that read rows counts the
-replacements as `redacted=`, `0` included. A statement cut at the agent's
-8192-character cap is searched as cut, and keeps its trailing `...`. Everything
-else stays as captured: `COPY t FROM PROGRAM 'some command'` above, every other
-literal in `pg_sessions.txt`, and a secret in any shape other than these.
+The rules are the ones the log tails and plans use, described below. Each `pg_stat_activity` and `pg_stat_statements`
+block that read rows counts the replacements as `redacted=`, `0` included. A
+statement cut at the agent's 8192-character cap is redacted as cut, a value the
+cap split included, and keeps its trailing `...`. A secret that is not a literal
+or a comment, such as a value an application writes into dynamic SQL without
+quoting it, reads as a name and stays.
 
 **In Mode H the log is copied, and `pg_timeouts.txt` copies it as written, but
 for passwords.** A timeout's `STATEMENT:` line reproduces the statement **as

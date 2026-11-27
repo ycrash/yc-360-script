@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -70,25 +69,4 @@ func TestRedactCredentials(t *testing.T) {
 			assert.Equal(t, c.redacted, redacted)
 		})
 	}
-}
-
-func TestQueryCellRedactsWhatTheCapCutAndKeepsItsMarker(t *testing.T) {
-	query := "ALTER ROLE app PASSWORD '" + strings.Repeat("s", DefaultMaxQueryText) + "'"
-
-	cell, cut, redacted := queryCell(query)
-
-	assert.True(t, cut)
-	assert.Equal(t, 1, redacted, "a literal the cap split is still a password")
-	assert.Equal(t, "ALTER ROLE app PASSWORD '<redacted>...", cell,
-		"the cap's marker stays last, so a cut cell still says it was cut")
-}
-
-func TestQueryCellLeavesTextWithoutCredentialsAsCaptured(t *testing.T) {
-	query := "SELECT note FROM orders WHERE note = 'a ''quoted'' value' -- password"
-
-	cell, cut, redacted := queryCell(query)
-
-	assert.Equal(t, query, cell)
-	assert.False(t, cut)
-	assert.Zero(t, redacted)
 }

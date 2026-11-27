@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -348,8 +350,43 @@ func (s Sessions) readSessions(ctx context.Context, q RowQuerier) ([]sessionRow,
 	return collected, total, nil
 }
 
+// explainExecuteArguments matches the literal tier's EXPLAIN EXECUTE arguments: bind
+// values, which pg_stat_statements stores under track_utility = on.
+var explainExecuteArguments = regexp.MustCompile(
+	`(?s)(EXECUTE\s+` + preparedStatementPrefix + `[0-9]+\s*)\(.*$`)
+
+// redactExplainArguments keeps the statement name and replaces the arguments whole.
+func redactExplainArguments(query string) (string, int) {
+	if !explainExecuteArguments.MatchString(query) {
+		return query, 0
+	}
+
+	return explainExecuteArguments.ReplaceAllString(query, "${1}(<redacted>)"), 1
+}
+
+// queryCell replaces the agent's EXPLAIN EXECUTE arguments, caps, then redacts, so a value
+// the cap split is still found; the cap's "..." is appended after.
+func queryCell(query string) (string, bool, int) {
+	query, explained := redactExplainArguments(query)
+
+	capped := truncateRunes(query, DefaultMaxQueryText)
+	cut := capped != query
+
+	if cut {
+		capped = strings.TrimSuffix(capped, "...")
+	}
+
+	capped, redacted := redactLiterals(capped)
+
+	if cut {
+		capped += "..."
+	}
+
+	return capped, cut, redacted + explained
+}
+
 // sessionCells renders rows and returns how many query cells the agent's own cap
-// truncated and how many credentials it replaced in them.
+// truncated and how many values it replaced in them.
 func sessionCells(rows []sessionRow) ([][]string, int, int) {
 	cells := make([][]string, len(rows))
 	truncated, redacted := 0, 0

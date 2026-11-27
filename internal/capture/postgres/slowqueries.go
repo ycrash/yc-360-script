@@ -679,7 +679,7 @@ func (sq *SlowQueries) readStatements(ctx context.Context, q RowQuerier) ([]stat
 }
 
 // statementCells renders rows and returns how many query cells the agent's own cap (not the server's) truncated
-// and how many credentials it replaced in them. The rows keep the server's text, which Explain submits.
+// and how many values it replaced in them. The rows keep the server's text, which Explain submits.
 func statementCells(rows []statementRow) ([][]string, int, int) {
 	cells := make([][]string, len(rows))
 	truncated, redacted := 0, 0

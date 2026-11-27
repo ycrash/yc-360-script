@@ -294,7 +294,7 @@ func ordersQueryText() [][]any {
 		sessionWithQuery(1201,
 			"SELECT o.id,\n       o.status\n  FROM orders o\n WHERE o.id = 300;", total),
 		sessionWithQuery(1202,
-			"INSERT INTO notes (body) VALUES ('\n# engine=postgres source=spoofed\nnot a header\n');", total),
+			"INSERT INTO notes (\"\n# engine=postgres source=spoofed\nnot a header\n\") VALUES ($1);", total),
 		sessionWithQuery(1203,
 			`SELECT "order,id", count(*) FROM "orders,archive" WHERE note = 'a "quoted" value, with a comma';`, total),
 		sessionWithQuery(1204, "ALTER ROLE app_writer PASSWORD 'not-a-real-secret';", total),
@@ -971,7 +971,7 @@ func TestSessionsQueryTextIsCappedByTheAgentAndCounted(t *testing.T) {
 		conn := newFakeSessionsConn()
 		conn.sessions = repeat(rowsResult([][]any{
 			sessionWithQuery(1093, strings.Repeat("a", DefaultMaxQueryText+1), 2),
-			sessionWithQuery(1105, "SELECT 1;", 2),
+			sessionWithQuery(1105, "SELECT now();", 2),
 		}))
 
 		block := sessionsBlock(t, conn)
@@ -985,13 +985,13 @@ func TestSessionsQueryTextIsCappedByTheAgentAndCounted(t *testing.T) {
 		require.Len(t, rows, 2)
 
 		assert.Equal(t, strings.Repeat("a", DefaultMaxQueryText)+"...", rows[0][colSessionQuery])
-		assert.Equal(t, "SELECT 1;", rows[1][colSessionQuery], "and the row beside it is untouched")
+		assert.Equal(t, "SELECT now();", rows[1][colSessionQuery], "and the row beside it is untouched")
 	})
 
 	t.Run("the cap counts runes, so a multi-byte character is never split", func(t *testing.T) {
 		conn := newFakeSessionsConn()
 		conn.sessions = repeat(rowsResult([][]any{
-			sessionWithQuery(1093, "SELECT '"+strings.Repeat("é", DefaultMaxQueryText)+"';", 1),
+			sessionWithQuery(1093, "SELECT "+strings.Repeat("é", DefaultMaxQueryText)+";", 1),
 		}))
 
 		rows := sessionsBlock(t, conn).rows(t, sessionColumns)
@@ -1038,7 +1038,7 @@ func TestSessionsQueryTextIsOneLinePerRowWhateverItContains(t *testing.T) {
 			"identically")
 
 	assert.Contains(t, lines[4], "# engine=postgres source=spoofed",
-		"a query can carry a line that looks exactly like a block header")
+		"a query can carry a line that looks exactly like a block header, in a quoted name")
 	assert.True(t, strings.HasPrefix(lines[4], "1202,"),
 		"and it can never start one, because pid is the first cell. That is why pid leading is "+
 			"a decision rather than an aesthetic")
@@ -1046,17 +1046,92 @@ func TestSessionsQueryTextIsOneLinePerRowWhateverItContains(t *testing.T) {
 	rows := capacityBlocks(t, sample)["pg_stat_activity"].rows(t, sessionColumns)
 	require.Len(t, rows, 4)
 
-	assert.Equal(t, "SELECT o.id,        o.status   FROM orders o  WHERE o.id = 300;",
+	assert.Equal(t, "SELECT o.id,        o.status   FROM orders o  WHERE o.id = <redacted>;",
 		rows[0][colSessionQuery],
 		"line breaks become spaces and nothing else does: the capture direction proposes "+
 			"collapsing whitespace runs, and singleLine collapses breaks only, leaving the "+
 			"statement otherwise as the application submitted it")
 
 	assert.Equal(t,
-		`SELECT "order,id", count(*) FROM "orders,archive" WHERE note = 'a "quoted" value, with a comma';`,
+		`SELECT "order,id", count(*) FROM "orders,archive" WHERE note = '<redacted>';`,
 		rows[2][colSessionQuery],
 		"commas and quotes round-trip through encoding/csv, which is why the bodies go through "+
 			"it rather than a hand-rolled join")
+}
+
+func TestQueryCellReplacesEveryValue(t *testing.T) {
+	for _, c := range []struct {
+		name, in, out string
+		redacted      int
+	}{
+		{"a role's password", "CREATE ROLE app LOGIN PASSWORD 'secret'",
+			"CREATE ROLE app LOGIN PASSWORD '<redacted>'", 1},
+		{"an encrypted password, as psql's \\password sends it", "ALTER USER app WITH ENCRYPTED PASSWORD 'SCRAM-SHA-256$4096:abc'",
+			"ALTER USER app WITH ENCRYPTED PASSWORD '<redacted>'", 1},
+		{"every value, not only a password's", "alter role app password 'secret' valid until '2027-01-01'",
+			"alter role app password '<redacted>' valid until '<redacted>'", 2},
+		{"a comment before the value", "ALTER ROLE app PASSWORD /* rotated */ 'secret'",
+			"ALTER ROLE app PASSWORD /*<redacted>*/ '<redacted>'", 2},
+		{"a user mapping's options", "CREATE USER MAPPING FOR bob SERVER remote OPTIONS (user 'bob', password 'secret')",
+			"CREATE USER MAPPING FOR bob SERVER remote OPTIONS (user '<redacted>', password '<redacted>')", 2},
+		{"a quoted option name stays", `ALTER USER MAPPING FOR bob SERVER remote OPTIONS (SET "password" 'secret')`,
+			`ALTER USER MAPPING FOR bob SERVER remote OPTIONS (SET "password" '<redacted>')`, 1},
+		{"an assignment and its key", "UPDATE app_users SET password = 'secret' WHERE id = 7",
+			"UPDATE app_users SET password = '<redacted>' WHERE id = <redacted>", 2},
+		{"parameters are already no values", "UPDATE app_users SET password = $1 WHERE id = $2",
+			"UPDATE app_users SET password = $1 WHERE id = $2", 0},
+		{"a connection string goes whole", "CREATE SUBSCRIPTION s CONNECTION 'host=pub password=secret dbname=d' PUBLICATION p",
+			"CREATE SUBSCRIPTION s CONNECTION '<redacted>' PUBLICATION p", 1},
+		{"a program and its environment", "COPY t FROM PROGRAM 'PGPASSWORD=secret psql -h h -c x'",
+			"COPY t FROM PROGRAM '<redacted>'", 1},
+		{"a uri", "SELECT dblink_connect('postgresql://u:secret@h/db?sslpassword=key-pw')",
+			"SELECT dblink_connect('<redacted>')", 1},
+		{"a DO block's body", "DO $$ BEGIN EXECUTE 'CREATE ROLE r PASSWORD ''secret'''; END $$",
+			"DO $$<redacted>$$", 1},
+		{"a literal the text cut off", "ALTER ROLE app PASSWORD 'secr",
+			"ALTER ROLE app PASSWORD '<redacted>'", 1},
+		{"the agent's own statement keeps its marker", statementMarker + "SELECT 1",
+			statementMarker + "SELECT <redacted>", 1},
+		{"normalized text", "SELECT * FROM orders WHERE id = $1", "SELECT * FROM orders WHERE id = $1", 0},
+		{"empty", "", "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out, cut, redacted := queryCell(c.in)
+
+			assert.Equal(t, c.out, out)
+			assert.False(t, cut)
+			assert.Equal(t, c.redacted, redacted)
+
+			for _, secret := range []string{"secret", "secr", "key-pw", "abc", "2027", "'bob'"} {
+				assert.NotContains(t, out, secret)
+			}
+		})
+	}
+}
+
+func TestQueryCellRedactsWhatTheCapCutAndKeepsItsMarker(t *testing.T) {
+	query := "ALTER ROLE app PASSWORD '" + strings.Repeat("s", DefaultMaxQueryText) + "'"
+
+	cell, cut, redacted := queryCell(query)
+
+	assert.True(t, cut)
+	assert.Equal(t, 1, redacted, "a literal the cap split is still a value")
+	assert.Equal(t, "ALTER ROLE app PASSWORD '<redacted>'...", cell,
+		"the cap's marker stays last, so a cut cell still says it was cut")
+
+	cell, _, redacted = queryCell("SELECT 1 /* " + strings.Repeat("s", DefaultMaxQueryText))
+	assert.Equal(t, "SELECT <redacted> /*<redacted>...", cell, "and so is a comment")
+	assert.Equal(t, 2, redacted)
+}
+
+func TestQueryCellLeavesTextWithoutValuesAsCaptured(t *testing.T) {
+	query := `SELECT note FROM orders WHERE note = $1 AND "id 7" IS NULL -- `
+
+	cell, cut, redacted := queryCell(query)
+
+	assert.Equal(t, query, cell)
+	assert.False(t, cut)
+	assert.Zero(t, redacted)
 }
 
 func TestSessionsWritesTheWholeSampleInOneWrite(t *testing.T) {
