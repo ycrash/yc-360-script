@@ -46,9 +46,24 @@ func TestRedactStatementKeepsTheStatementAndReplacesItsValues(t *testing.T) {
 		{"keywords, placeholders and variables stay",
 			"SELECT NULL, TRUE, ?, @v, @@session.sql_mode FROM t WHERE a IS NOT NULL",
 			"SELECT NULL, TRUE, ?, @v, @@session.sql_mode FROM t WHERE a IS NOT NULL", 0},
-		{"plain comments and hints stay",
+		{"a comment's text goes, its markers and the hints stay",
 			"SELECT /*+ MAX_EXECUTION_TIME(1000) */ a /* note 5 */ FROM t # trailing 'x'\nWHERE b = 2 -- it's\n",
-			"SELECT /*+ MAX_EXECUTION_TIME(1000) */ a /* note 5 */ FROM t # trailing 'x'\nWHERE b = <redacted> -- it's\n", 1},
+			"SELECT /*+ MAX_EXECUTION_TIME(1000) */ a /*<redacted>*/ FROM t #<redacted>\nWHERE b = <redacted> -- <redacted>\n", 4},
+		{"a line comment keeps the whitespace that makes it one",
+			"SELECT 1 --\tby alice\r\nFROM t",
+			"SELECT <redacted> --\t<redacted>\r\nFROM t", 2},
+		{"a comment left open runs to the end",
+			"SELECT 1 /* user=alice",
+			"SELECT <redacted> /*<redacted>", 2},
+		{"comments with no text stay",
+			"SELECT /**/ 1 /* */ #\nFROM t --\nWHERE a = ? --",
+			"SELECT /**/ <redacted> /* */ #\nFROM t --\nWHERE a = ? --", 1},
+		{"comment markers inside a string or a name are not comments",
+			"SELECT '-- /* x', `a#b/*c` FROM t",
+			"SELECT '<redacted>', `a#b/*c` FROM t", 1},
+		{"a comment inside an executable comment",
+			"SELECT /*!80000 a /* note */ */ FROM t",
+			"SELECT /*!80000 a /*<redacted>*/ */ FROM t", 1},
 		{"-- without a space is two minuses",
 			"SELECT 5--3",
 			"SELECT <redacted>--<redacted>", 2},
@@ -64,6 +79,9 @@ func TestRedactStatementKeepsTheStatementAndReplacesItsValues(t *testing.T) {
 		{"the agent's own marker stays",
 			"/* yCrash-DB-Agent */ SELECT 1",
 			"/* yCrash-DB-Agent */ SELECT <redacted>", 1},
+		{"any other text in a comment goes",
+			"/* yCrash-DB-Agent user=alice */ SELECT 1",
+			"/*<redacted>*/ SELECT <redacted>", 2},
 	}
 
 	for _, tt := range tests {
@@ -76,24 +94,53 @@ func TestRedactStatementKeepsTheStatementAndReplacesItsValues(t *testing.T) {
 }
 
 func TestRedactStatementReplacesACredentialStatementWhole(t *testing.T) {
-	tests := []struct{ in, want string }{
-		{"CREATE USER 'app'@'%' IDENTIFIED BY 's3cret'", "CREATE USER <redacted>"},
-		{"alter user app identified with caching_sha2_password as '$A$005$x'", "alter user <redacted>"},
-		{"  /* admin */ SET PASSWORD FOR 'app'@'%' = 'n3w'", "  /* admin */ SET PASSWORD <redacted>"},
-		{"CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD='p'", "CHANGE REPLICATION <redacted>"},
-		{"START REPLICA USER='r' PASSWORD='p'", "START REPLICA <redacted>"},
-		{"CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (PASSWORD 'p')", "CREATE SERVER <redacted>"},
+	tests := []struct {
+		in, want string
+		redacted int
+	}{
+		{"CREATE USER 'app'@'%' IDENTIFIED BY 's3cret'", "CREATE USER <redacted>", 1},
+		{"alter user app identified with caching_sha2_password as '$A$005$x'", "alter user <redacted>", 1},
+		{"  /* admin */ SET PASSWORD FOR 'app'@'%' = 'n3w'", "  /*<redacted>*/ SET PASSWORD <redacted>", 2},
+		{"SET /* rotated */ PASSWORD = 'n3w'", "SET /*<redacted>*/ PASSWORD <redacted>", 2},
+		{"CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD='p'", "CHANGE REPLICATION <redacted>", 1},
+		{"START REPLICA USER='r' PASSWORD='p'", "START REPLICA <redacted>", 1},
+		{"CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (PASSWORD 'p')", "CREATE SERVER <redacted>", 1},
 	}
 
 	for _, tt := range tests {
 		got, n := redactStatement(tt.in)
 		assert.Equal(t, tt.want, got)
-		assert.Equal(t, 1, n)
+		assert.Equal(t, tt.redacted, n)
 	}
 
 	got, _ := redactStatement("SELECT user FROM mysql.user WHERE user = 'create user'")
 	assert.Equal(t, "SELECT user FROM mysql.user WHERE user = '<redacted>'", got,
 		"the words count only as the statement's own")
+}
+
+func TestRedactStatementKeepsAHintOnlyWhereMySQLReadsOne(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{"after SELECT", "SELECT /*+ BKA(t) */ a FROM t", "SELECT /*+ BKA(t) */ a FROM t"},
+		{"after INSERT, its values still go", "INSERT /*+ SET_VAR(sort_buffer_size = 16M) */ INTO t VALUES (7)",
+			"INSERT /*+ SET_VAR(sort_buffer_size = 16M) */ INTO t VALUES (<redacted>)"},
+		{"in a subquery", "SELECT a FROM t WHERE b IN (select /*+ NO_ICP(u) */ c FROM u)",
+			"SELECT a FROM t WHERE b IN (select /*+ NO_ICP(u) */ c FROM u)"},
+		{"anywhere else it is a comment", "SELECT id FROM t WHERE id = 7 /*+ customer=alice@example.com */",
+			"SELECT id FROM t WHERE id = <redacted> /*<redacted>*/"},
+		{"after anything but whitespace", "SELECT /* note */ /*+ BKA(t) */ a FROM t",
+			"SELECT /*<redacted>*/ /*<redacted>*/ a FROM t"},
+		{"left open, it runs to the end", "SELECT /*+ BKA(t) FROM t WHERE ssn = '123-45-6789'",
+			"SELECT /*<redacted>"},
+		{"before a credential statement", "/*+ ops */ ALTER USER app IDENTIFIED BY 'p'",
+			"/*<redacted>*/ ALTER USER <redacted>"},
+	}
+
+	for _, tt := range tests {
+		got, _ := redactStatement(tt.in)
+		assert.Equal(t, tt.want, got, tt.name)
+	}
 }
 
 func TestRedactMonitorTextKeepsInnoDBsCountersAndReplacesTheRows(t *testing.T) {
@@ -140,6 +187,81 @@ MySQL thread id 13, OS thread handle 141, query id 46 localhost root
 	assert.Contains(t, got, "FROM orders WHERE email = '<redacted>'\n------- TRX HAS BEEN WAITING 2 SEC")
 	assert.Contains(t, got, "---TRANSACTION 421948, not started\nMySQL thread id 13, OS thread handle 141")
 	assert.Equal(t, 1, n)
+}
+
+func TestRedactMonitorTextReadsAStatementsLinesTogether(t *testing.T) {
+	status := `---TRANSACTION 421947, ACTIVE 3 sec
+MySQL thread id 12, OS thread handle 140, query id 45 localhost root executing
+/* request 42
+   by alice */ UPDATE notes SET body = 'first line
+second line', n = 3
+WHERE id = 7
+------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:`
+
+	got, n := redactMonitorText(status)
+
+	assert.Equal(t, `---TRANSACTION 421947, ACTIVE 3 sec
+MySQL thread id 12, OS thread handle 140, query id 45 localhost root executing
+/*<redacted>*/ UPDATE notes SET body = '<redacted>', n = <redacted>
+WHERE id = <redacted>
+------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:`, got,
+		"a comment's and a string's later lines go with them")
+	assert.Equal(t, 4, n)
+}
+
+func TestRedactMonitorTextEndsAStatementOnlyAtALineInnoDBWrote(t *testing.T) {
+	// As SHOW ENGINE INNODB STATUS prints a statement with line breaks (8.4.13).
+	status := `---TRANSACTION 1816, ACTIVE 2 sec starting index read
+mysql tables in use 1, locked 1
+LOCK WAIT 2 lock struct(s), heap size 1128, 1 row lock(s)
+MySQL thread id 12, OS thread handle 281472230543104, query id 23 localhost root updating
+UPDATE app.accounts
+SET balance = 100,
+Holder_name = 'Alice Smith',
+note = 'Hi team,
+--------
+TRANSACTION ref 9911'
+WHERE id = 7
+------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:
+RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table ` + "`app`.`accounts`" + ` trx id 1816 lock_mode X locks rec but not gap waiting
+Record lock, heap no 2 PHYSICAL RECORD: n_fields 6; compact format; info bits 0
+ 0: len 4; hex 80000007; asc     ;;
+--------
+FILE I/O
+--------`
+
+	got, n := redactMonitorText(status)
+
+	assert.Equal(t, `---TRANSACTION 1816, ACTIVE 2 sec starting index read
+mysql tables in use 1, locked 1
+LOCK WAIT 2 lock struct(s), heap size 1128, 1 row lock(s)
+MySQL thread id 12, OS thread handle 281472230543104, query id 23 localhost root updating
+UPDATE app.accounts
+SET balance = <redacted>,
+Holder_name = '<redacted>',
+note = '<redacted>'
+WHERE id = <redacted>
+------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:
+RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `+"`app`.`accounts`"+` trx id 1816 lock_mode X locks rec but not gap waiting
+Record lock, heap no 2 PHYSICAL RECORD: n_fields 6; compact format; info bits 0
+ 0: len 4; hex <redacted>; asc <redacted>;;
+--------
+FILE I/O
+--------`, got, "a line that only starts like InnoDB's stays in the statement")
+	assert.Equal(t, 5, n)
+
+	// The error log's deadlock dump, where a value's line opens with a timestamp.
+	logged := `MySQL thread id 169, OS thread handle 2814, query id 318 127.0.0.1 root update
+INSERT INTO app_logs (msg) VALUES ('retry
+2026-10-27T13:06:05.623849Z card 4111111111111111 declined')
+2026-10-27T13:06:05.701122Z 0 [Note] [MY-012469] [InnoDB] *** (1) HOLDS THE LOCK(S):
+RECORD LOCKS space id 2 page no 6 n bits 464 index PRIMARY of table ` + "`app`.`app_logs`" + ` trx id 2575 lock_mode X`
+
+	got, _ = redactMonitorText(logged)
+
+	assert.NotContains(t, got, "4111111111111111")
+	assert.Contains(t, got, "VALUES ('<redacted>')\n2026-10-27T13:06:05.701122Z 0 [Note] [MY-012469] [InnoDB] *** (1) HOLDS",
+		"a logged entry still ends it")
 }
 
 func TestRedactMonitorTextReadsMariaDBsThreadLine(t *testing.T) {

@@ -8,16 +8,15 @@ import (
 // redactedValue replaces one value; the same token the postgres capture writes.
 const redactedValue = "<redacted>"
 
-// redactStatement replaces literal values in SQL text, keeping names, keywords,
-// placeholders, @variables, comments and hints; /*! */ bodies are read as SQL. A
-// credential-setting statement is replaced past its first two words. Returns the
-// text and the number of values replaced.
-//
-// Double-quoted text is always replaced (ANSI_QUOTES is unknown). A literal whose
-// end depends on NO_BACKSLASH_ESCAPES, or text cut mid-literal, is replaced to the end.
+// redactStatement replaces the values and comment text in SQL, reading /*! */ bodies as
+// SQL and double-quoted text as a string (ANSI_QUOTES is unknown); hints stay. A
+// credential statement keeps only its first two words.
 func redactStatement(s string) (string, int) {
 	if head, ok := credentialStatement(s); ok {
-		return head + " " + redactedValue, 1
+		// Comments around the two words lose their text too.
+		head, n := redactValues(head)
+
+		return head + " " + redactedValue, n + 1
 	}
 
 	return redactValues(s)
@@ -70,7 +69,8 @@ func skipSpaceAndComments(s string, i int) int {
 		case isSpace(s[i]):
 			i++
 
-		case strings.HasPrefix(s[i:], "/*") && !strings.HasPrefix(s[i:], "/*!") && !strings.HasPrefix(s[i:], "/*+"):
+		case strings.HasPrefix(s[i:], "/*") && !strings.HasPrefix(s[i:], "/*!"):
+			// A /*+ before the statement's first keyword is a comment, not a hint.
 			i += blockCommentLength(s[i:])
 
 		case s[i] == '#' || lineComment(s[i:]):
@@ -94,9 +94,23 @@ func redactValues(s string) (string, int) {
 	// executable counts the /*! comments open: their */ ends one, not a comment.
 	executable := 0
 
+	// hintAllowed: the last token is a keyword MySQL reads a hint after, with only
+	// whitespace since.
+	hintAllowed := false
+
 	for i := 0; i < len(s); {
 		afterName := i > 0 && isNameByte(s[i-1])
 		c := s[i]
+
+		if isSpace(c) {
+			out.WriteByte(c)
+			i++
+
+			continue
+		}
+
+		allowed := hintAllowed
+		hintAllowed = false
 
 		switch {
 		case executable > 0 && strings.HasPrefix(s[i:], "*/"):
@@ -115,15 +129,43 @@ func redactValues(s string) (string, int) {
 			executable++
 			i += n
 
-		case strings.HasPrefix(s[i:], "/*"):
+		case allowed && strings.HasPrefix(s[i:], "/*+") && blockCommentClosed(s[i:]):
+			// A hint holds names and settings, not values. Anywhere else MySQL reads
+			// /*+ as a comment.
 			n := blockCommentLength(s[i:])
 			out.WriteString(s[i : i+n])
 			i += n
 
-		case c == '#' || lineComment(s[i:]):
-			n := lineLength(s[i:])
-			out.WriteString(s[i : i+n])
+		case strings.HasPrefix(s[i:], "/*"):
+			n := blockCommentLength(s[i:])
+
+			closing := ""
+			if blockCommentClosed(s[i:]) {
+				closing = "*/"
+			}
+
+			text, k := redactedComment(s[i:i+n], "/*", closing)
+			out.WriteString(text)
+			redacted += k
 			i += n
+
+		case c == '#' || lineComment(s[i:]):
+			// The marker keeps the space that makes "-- " a comment.
+			opening := s[i : i+min(len(s)-i, 3)]
+			if c == '#' {
+				opening = "#"
+			}
+
+			// A CR before the newline belongs to the line ending.
+			comment := strings.TrimSuffix(s[i:i+lineLength(s[i:])], "\r")
+			if len(comment) < len(opening) {
+				opening = comment
+			}
+
+			text, k := redactedComment(comment, opening, "")
+			out.WriteString(text)
+			redacted += k
+			i += len(comment)
 
 		case c == '`':
 			n := quotedLength(s[i:], '`', false)
@@ -174,6 +216,7 @@ func redactValues(s string) (string, int) {
 			}
 
 			out.WriteString(s[i : i+n])
+			hintAllowed = hintKeywords[strings.ToUpper(s[i:i+n])]
 			i += n
 
 		default:
@@ -183,6 +226,17 @@ func redactValues(s string) (string, int) {
 	}
 
 	return out.String(), redacted
+}
+
+// redactedComment replaces a comment's text and keeps its markers (closing is empty when
+// unclosed). An empty comment and the agent's own stay.
+func redactedComment(comment, opening, closing string) (string, int) {
+	text := comment[len(opening) : len(comment)-len(closing)]
+	if comment == agentComment || strings.TrimSpace(text) == "" {
+		return comment, 0
+	}
+
+	return opening + redactedValue + closing, 1
 }
 
 // redactedLiteral replaces the literal opening s, keeping its quotes.
@@ -317,6 +371,16 @@ func lineLength(s string) int {
 	return len(s)
 }
 
+// hintKeywords are the keywords an optimizer hint follows.
+var hintKeywords = map[string]bool{"SELECT": true, "INSERT": true, "REPLACE": true, "UPDATE": true, "DELETE": true}
+
+// blockCommentClosed reports a block comment opening s that closes.
+func blockCommentClosed(s string) bool {
+	n := blockCommentLength(s)
+
+	return n >= 4 && strings.HasSuffix(s[:n], "*/")
+}
+
 // blockCommentLength runs to the comment's close, or the end.
 func blockCommentLength(s string) int {
 	if n := strings.Index(s[2:], "*/"); n >= 0 {
@@ -344,23 +408,55 @@ func isNameByte(c byte) bool {
 //	0: len 8; hex 8000000000000001; asc         ;;
 var recordField = regexp.MustCompile(`^(\s*\d+: len \d+; hex )\S*(; asc ).*$`)
 
-// monitorStatementEnd are line prefixes that end a transaction's statement in InnoDB monitor output.
-var monitorStatementEnd = []string{
-	"RECORD LOCKS", "TABLE LOCK", "------- TRX", "---TRANSACTION", "*** ", "TRANSACTION ",
-	"Trx read view", "Record lock", "LOCK WAIT", "mysql tables in use", "MySQL thread id", "MariaDB thread id",
-	"--------", "Hold", "TOO DEEP", "WE ROLL BACK", "Trx #rec",
+// monitorLines are the lines InnoDB writes after a transaction's statement, matched whole:
+// a line of the statement's own that only starts the same way doesn't end it.
+var monitorLines = []*regexp.Regexp{
+	regexp.MustCompile(`^RECORD LOCKS space id \d+ page no \d+ n bits \d+ index .+ of table .+ trx id \d+ lock`),
+	regexp.MustCompile(`^TABLE LOCK table .+ trx id \d+ lock mode `),
+	regexp.MustCompile(`^Record lock, heap no \d+ PHYSICAL RECORD: n_fields \d+;`),
+	regexp.MustCompile(`^------- TRX HAS BEEN WAITING \d+ \w+ FOR THIS LOCK TO BE GRANTED:\s*$`),
+	regexp.MustCompile(`^---TRANSACTION (\d+|\(0x[0-9a-f]+\)), `),
+	regexp.MustCompile(`^TRANSACTION \d+, (ACTIVE|not started)`),
+	regexp.MustCompile(`^\*\*\* (\(\d+\) )?[A-Z][A-Z ()]+:\s*$`),
+	regexp.MustCompile(`^\*\*\* WE ROLL BACK TRANSACTION \(\d+\)\s*$`),
+	regexp.MustCompile(`^Trx read view will not see trx with id >= \d+, sees < \d+\s*$`),
+	regexp.MustCompile(`^LOCK WAIT \d+ lock struct\(s\), heap size \d+, \d+ row lock\(s\)`),
+	regexp.MustCompile(`^mysql tables in use \d+, locked \d+\s*$`),
+	regexp.MustCompile(`^Trx #rec lock waits \d+ #table lock waits \d+\s*$`),
+	regexp.MustCompile(`^TOO DEEP OR LONG SEARCH IN THE LOCK TABLE WAITS-FOR GRAPH`),
 }
 
-// redactMonitorText redacts InnoDB monitor output (SHOW ENGINE INNODB STATUS,
-// logged deadlocks): statements after a thread line and record field values.
+// A section heading is a title between two rules; a rule alone can be a statement's line.
+var (
+	monitorRule  = regexp.MustCompile(`^[-=]{3,}\s*$`)
+	monitorTitle = regexp.MustCompile(`^[A-Z][A-Z /]+$`)
+)
+
+// redactMonitorText redacts InnoDB monitor output: each statement after a thread line,
+// its lines together, and each record field's bytes.
 func redactMonitorText(text string) (string, int) {
 	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
 	redacted := 0
 	inStatement := false
 
+	var statement []string
+
+	endStatement := func() {
+		if len(statement) == 0 {
+			return
+		}
+
+		text, n := redactStatement(strings.Join(statement, "\n"))
+		out = append(out, text)
+		redacted += n
+		statement = statement[:0]
+	}
+
 	for i, line := range lines {
 		if m := recordField.FindStringSubmatch(line); m != nil {
-			lines[i] = m[1] + redactedValue + m[2] + redactedValue + ";;"
+			endStatement()
+			out = append(out, m[1]+redactedValue+m[2]+redactedValue+";;")
 			redacted++
 			inStatement = false
 
@@ -370,28 +466,33 @@ func redactMonitorText(text string) (string, int) {
 		trimmed := strings.TrimLeft(line, " \t")
 
 		if isMonitorThreadLine(trimmed) {
+			endStatement()
+			out = append(out, line)
 			inStatement = true
 
 			continue
 		}
 
 		if !inStatement {
-			continue
-		}
-
-		if statementEnds(trimmed) || hasLogPrefix(line) {
-			inStatement = isMonitorThreadLine(trimmed)
+			out = append(out, line)
 
 			continue
 		}
 
-		var n int
+		if statementEnds(lines, i) {
+			endStatement()
+			out = append(out, line)
+			inStatement = false
 
-		lines[i], n = redactStatement(line)
-		redacted += n
+			continue
+		}
+
+		statement = append(statement, line)
 	}
 
-	return strings.Join(lines, "\n"), redacted
+	endStatement()
+
+	return strings.Join(out, "\n"), redacted
 }
 
 // redactServerMessage redacts a replica's Last_*_Error. Values are embedded
@@ -473,19 +574,29 @@ func messageQuotes(s string) []int {
 
 func isLetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 
-// isMonitorThreadLine reports the line that opens a transaction's statement (MySQL or MariaDB).
-func isMonitorThreadLine(line string) bool {
-	return strings.HasPrefix(line, "MySQL thread id") || strings.HasPrefix(line, "MariaDB thread id")
-}
+// monitorThreadLine opens a transaction's statement (MySQL or MariaDB).
+var monitorThreadLine = regexp.MustCompile(`^(MySQL|MariaDB) thread id \d+, OS thread handle \w+, query id \d+`)
 
-func statementEnds(line string) bool {
-	for _, prefix := range monitorStatementEnd {
-		if strings.HasPrefix(line, prefix) {
+// isMonitorThreadLine reports the line that opens a transaction's statement.
+func isMonitorThreadLine(line string) bool { return monitorThreadLine.MatchString(line) }
+
+// statementEnds reports a line InnoDB wrote rather than the statement before it: one of
+// its own lines, a section heading, or an error-log entry.
+func statementEnds(lines []string, i int) bool {
+	line := strings.TrimLeft(lines[i], " \t")
+
+	for _, shape := range monitorLines {
+		if shape.MatchString(line) {
 			return true
 		}
 	}
 
-	return false
+	if monitorRule.MatchString(line) && i+2 < len(lines) &&
+		monitorTitle.MatchString(lines[i+1]) && monitorRule.MatchString(lines[i+2]) {
+		return true
+	}
+
+	return hasLogPrefix(lines[i]) && logEntry.MatchString(lines[i])
 }
 
 // hasPlaceholder reports a ? outside literals, quoted names and comments.

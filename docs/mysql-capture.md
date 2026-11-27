@@ -355,7 +355,16 @@ the window. On Amazon RDS and Aurora the log is not a file the agent can read.
 Statement text keeps its statement and loses its values, in every file that
 carries it: `PROCESSLIST_INFO`, `query_sample_text`, `SQL_TEXT`, and the
 statements in deadlock reports and `SHOW ENGINE INNODB STATUS`. A string becomes
-`'<redacted>'` inside its own quotes and prefix, a number `<redacted>`. Where a
+`'<redacted>'` inside its own quotes and prefix, a number `<redacted>`. A comment
+keeps its markers and loses its text, `/*<redacted>*/`, `#<redacted>` and
+`-- <redacted>`, since an application can write a user or a request into one; a
+comment with no text, and the agent's own `/* yCrash-DB-Agent */`, stay. An
+optimizer hint (`/*+ … */`) names tables, indexes and settings, and stays where
+MySQL reads one, directly after `SELECT`, `INSERT`, `REPLACE`, `UPDATE` or
+`DELETE`; anywhere else `/*+` is a comment and loses its text. An
+executable comment (`/*! … */`) is SQL the server runs, and loses its values as
+the rest of the statement does. A string or a comment the end of the text leaves
+open is replaced to the end. Where a
 string ends depends on the session's `NO_BACKSLASH_ESCAPES`, which no statement
 records: `'O\'Brien'` is one string with it off and a string and a word with it
 on. A string the two readings end at different quotes, as they do that one, is
@@ -364,6 +373,10 @@ value. A statement that sets a credential - `CREATE USER`, `ALTER USER`, `SET
 PASSWORD`, `CHANGE REPLICATION SOURCE` and the like - is replaced past its first
 two words.
 InnoDB's dumps print each locked row's bytes as hex and text; both are replaced.
+A statement in them is redacted as a whole, however many lines it runs over. It
+ends only at a line InnoDB writes, such as `RECORD LOCKS space id …`, `*** (1)
+HOLDS THE LOCK(S):` or a section heading, matched whole, so a line of the
+statement's own that starts the same way stays in it.
 
 A replica's last errors (`Last_Error`, `Last_SQL_Error`, `Last_IO_Error`) are the
 server's messages, not SQL, and the server quotes values into them without
@@ -375,7 +388,8 @@ transaction to skip or repair. A statement-based failure's `Query: '…'` keeps 
 statement, with the values replaced as above. A plan keeps its table, index and column
 names, its access types, and its costs and row estimates; every other string in
 it has its values replaced - the conditions, each step's operation, and the
-rewritten statement MySQL 9's plan format carries whole. A key a later version
+rewritten statement MySQL 9's plan format carries whole, whose comments lose
+their text as any statement's do, MySQL's own `/* select#1 */` included. A key a later version
 adds is replaced until it is known to hold only names. Each block counts its
 replacements as `redacted=`.
 

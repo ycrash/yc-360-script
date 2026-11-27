@@ -30,9 +30,12 @@ const (
 	// ProgramName is the program_name connection attribute (spec §1.3).
 	ProgramName = "yCrash-DB-Agent"
 
-	// statementMarker prefixes every agent statement so it is recognisable in
-	// statement text; the digest is unaffected.
-	statementMarker = "/* " + ProgramName + " */ "
+	// agentComment marks the agent's statements in statement text, digest unaffected.
+	// Redaction keeps it: its text is the agent's own.
+	agentComment = "/* " + ProgramName + " */"
+
+	// statementMarker prefixes every agent statement.
+	statementMarker = agentComment + " "
 
 	// ConnectTimeout bounds TCP connect, TLS and authentication.
 	ConnectTimeout = 5 * time.Second

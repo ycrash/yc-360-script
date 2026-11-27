@@ -395,11 +395,12 @@ func TestRedactPlanReplacesValuesWhereverTheFormatPutsThem(t *testing.T) {
 	assert.Contains(t, got, `"lookup_condition": "customer_id = <redacted>"`)
 	assert.Contains(t, got, `"operation": "Filter: (orders.`+"`status`"+` = '<redacted>')"`)
 	assert.Contains(t, got, "= '<redacted>'))\",\n  \"query_plan\"", "the rewritten query keeps its shape")
+	assert.Contains(t, got, `"query": "/*<redacted>*/ select `, "less the text of its comments, MySQL's own included")
 	assert.Contains(t, got, `"index_name": "orders_customer_idx",`)
 	assert.Contains(t, got, "\"key_columns\": [\n          \"customer_id\"\n        ],", "names, and the layout, are kept")
 	assert.Contains(t, got, `"json_schema_version": "2.0"`)
 	assert.Contains(t, got, `"estimated_rows": 10.0,`)
-	assert.Equal(t, 6, n)
+	assert.Equal(t, 7, n)
 
 	unchanged := `{"query_block": {"select_id": 1, "message": "No tables used"}}`
 	got, n = redactPlan(unchanged)
