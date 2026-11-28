@@ -480,6 +480,13 @@ func redactParameterValues(s string) (string, int) {
 // included and a doubled quote read as one inside it; an unterminated one runs to
 // the end.
 func quotedLength(s string) int {
+	n, _ := quotedSpan(s)
+
+	return n
+}
+
+// quotedSpan is quotedLength and whether the literal closes.
+func quotedSpan(s string) (int, bool) {
 	for i := 1; i < len(s); i++ {
 		if s[i] != '\'' {
 			continue
@@ -491,10 +498,10 @@ func quotedLength(s string) int {
 			continue
 		}
 
-		return i + 1
+		return i + 1, true
 	}
 
-	return len(s)
+	return len(s), false
 }
 
 // stderrFieldKinds maps each secondary keyword to its field.

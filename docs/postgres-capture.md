@@ -774,9 +774,10 @@ replaced whole, never dropped. What goes and what stays:
   Cond`, `Sort Key`, `Output` and the rest — and in `auto_explain`'s `Query Text`
   and `Query Parameters` are replaced, their types kept:
   `(status = '<redacted>'::text)`, `(id = <redacted>)`. `$1` parameters stay. This
-  holds in every tier and in `auto_explain`'s text, JSON, XML and YAML formats. In
-  an XML plan the placeholder is escaped, `&lt;redacted&gt;`, as the server
-  escapes any `<`.
+  holds in every tier and in `auto_explain`'s text, JSON, XML and YAML formats. A
+  constant that holds a line break carries its expression over the lines it
+  takes, and is replaced across them. In an XML plan the placeholder is escaped,
+  `&lt;redacted&gt;`, as the server escapes any `<`.
 - In csvlog and jsonlog only the fields that changed are encoded again, the way the
   server encodes them; everything else in the record is as read.
 

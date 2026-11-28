@@ -125,17 +125,24 @@ func redactTextPlan(lines []string) ([]string, int) {
 		}
 
 		head, label, value := match[1]+match[2]+": ", match[2], match[3]
+		end := i + 1
 
 		if label == "Query Text" {
-			end := i + 1
 			for end < len(lines) && !planNode.MatchString(lines[end]) &&
 				!strings.HasPrefix(strings.TrimSpace(lines[end]), planParametersLabel+": ") {
 				end++
 			}
 
 			value = strings.Join(append([]string{value}, lines[i+1:end]...), "\n")
-			i = end - 1
 		}
+
+		// A constant can hold a line break, and the lines after it are still the value.
+		for end < len(lines) && endsOpen(value) {
+			value += "\n" + lines[end]
+			end++
+		}
+
+		i = end - 1
 
 		text, n := planValue(label, value)
 		redacted += n
@@ -275,8 +282,15 @@ func redactXMLPlan(lines []string) ([]string, int) {
 			for i+1 < len(lines) && !strings.Contains(lines[i+1], closing) {
 				i++
 
-				item, n := redactXMLItem(lines[i], label)
-				out = append(out, item)
+				// An item whose constant holds a line break runs on to its </Item>.
+				item := lines[i]
+				for strings.Contains(item, "<Item>") && !strings.Contains(item, "</Item>") && i+1 < len(lines) {
+					i++
+					item += "\n" + lines[i]
+				}
+
+				item, n := redactXMLItem(item, label)
+				out = append(out, strings.Split(item, "\n")...)
 				redacted += n
 			}
 
@@ -321,8 +335,13 @@ func redactXMLItem(line, label string) (string, int) {
 	open := strings.Index(line, "<Item>")
 	shut := strings.LastIndex(line, "</Item>")
 
-	if open < 0 || shut < open {
+	if open < 0 {
 		return line, 0
+	}
+
+	// An item the plan leaves open runs to the end.
+	if shut < open {
+		shut = len(line)
 	}
 
 	text, n := planValue(label, unescapeXML(line[open+len("<Item>"):shut]))
@@ -524,6 +543,13 @@ func plainStringLength(s string) int {
 // escapedLength is the length of the E'…' literal s opens with, where a backslash
 // escapes the character after it.
 func escapedLength(s string) int {
+	n, _ := escapedSpan(s)
+
+	return n
+}
+
+// escapedSpan is escapedLength and whether the literal closes.
+func escapedSpan(s string) (int, bool) {
 	for i := 1; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
@@ -536,11 +562,77 @@ func escapedLength(s string) int {
 				continue
 			}
 
-			return i + 1
+			return i + 1, true
 		}
 	}
 
-	return len(s)
+	return len(s), false
+}
+
+// endsOpen reports whether s ends inside a string, a quoted name, a dollar quote or a
+// block comment, so that the line after it is still part of the value. A plain string
+// is read with standard_conforming_strings on: the server writes E'…' when it is off.
+func endsOpen(s string) bool {
+	for i := 0; i < len(s); {
+		afterName := i > 0 && isNameByte(s[i-1])
+
+		var (
+			n      int
+			closed = true
+		)
+
+		switch c := s[i]; {
+		case c == '\'':
+			n, closed = quotedSpan(s[i:])
+
+		case !afterName && stringPrefix(s[i:]) > 0:
+			prefix := stringPrefix(s[i:])
+
+			if c == 'E' || c == 'e' {
+				n, closed = escapedSpan(s[i+prefix:])
+			} else {
+				n, closed = quotedSpan(s[i+prefix:])
+			}
+
+			n += prefix
+
+		case c == '"':
+			n, closed = quotedIdentifierSpan(s[i:])
+
+		case c == '$' && !afterName && dollarTag(s[i:]) != "":
+			tag := dollarTag(s[i:])
+
+			end := strings.Index(s[i+len(tag):], tag)
+			n, closed = 2*len(tag)+end, end >= 0
+
+		case strings.HasPrefix(s[i:], "--"):
+			// A line comment ends with its line.
+			n = strings.IndexByte(s[i:], '\n')
+			if n < 0 {
+				return false
+			}
+
+		case strings.HasPrefix(s[i:], "/*"):
+			n, closed = blockComment(s[i:])
+
+		case isNameStart(c):
+			n = 1
+			for i+n < len(s) && isNameByte(s[i+n]) {
+				n++
+			}
+
+		default:
+			n = 1
+		}
+
+		if !closed {
+			return true
+		}
+
+		i += n
+	}
+
+	return false
 }
 
 // quotedIdentifierLength is the length of the quoted identifier s opens with, a doubled

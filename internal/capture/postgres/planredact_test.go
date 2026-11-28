@@ -790,6 +790,63 @@ func TestRedactPlanEntryReplacesTheCommentsInItsQueryText(t *testing.T) {
 	assert.Equal(t, 4, redacted)
 }
 
+// As EXPLAIN and auto_explain print a constant holding a line break (17.12).
+func TestRedactPlanReadsAConstantAcrossItsLineBreaks(t *testing.T) {
+	text := "Seq Scan on qa_orders  (cost=0.00..43.00 rows=1 width=17)\n" +
+		"  Filter: ((note = 'line1\n" +
+		"line2 alice@example.com'::text) AND (qty = 5))\n" +
+		"  ->  Index Scan using qa_orders_pkey on qa_orders  (cost=0.28..8.29 rows=1 width=4)"
+
+	got, redacted := redactPlan(text)
+
+	assert.Equal(t, "Seq Scan on qa_orders  (cost=0.00..43.00 rows=1 width=17)\n"+
+		"  Filter: ((note = '<redacted>'::text) AND (qty = <redacted>))\n"+
+		"  ->  Index Scan using qa_orders_pkey on qa_orders  (cost=0.28..8.29 rows=1 width=4)", got,
+		"the value runs on to where its constant closes, and the node after it stays")
+	assert.Equal(t, 2, redacted)
+
+	xml := "<explain xmlns=\"http://www.postgresql.org/2009/explain\">\n" +
+		"  <Query>\n    <Plan>\n      <Node-Type>Sort</Node-Type>\n" +
+		"      <Output>\n" +
+		"        <Item>((note || 'a\n" +
+		"alice@example.com'::text))</Item>\n" +
+		"        <Item>id</Item>\n" +
+		"      </Output>\n" +
+		"      <Sort-Key>\n" +
+		"        <Item>(note || 'b\n" +
+		"bob@example.com'::text)</Item>\n" +
+		"      </Sort-Key>\n" +
+		"    </Plan>\n  </Query>\n</explain>"
+
+	got, redacted = redactPlan(xml)
+
+	assert.NotContains(t, got, "example.com")
+	assert.Contains(t, got, "<Item>((note || '&lt;redacted&gt;'::text))</Item>\n        <Item>id</Item>")
+	assert.Contains(t, got, "<Item>(note || '&lt;redacted&gt;'::text)</Item>\n      </Sort-Key>")
+	assert.Equal(t, 2, redacted)
+
+	logged := "2026-11-27 10:52:16.609 UTC [135] LOG:  duration: 0.003 ms  plan:\n" +
+		"\tQuery Text: SELECT * FROM t WHERE note = $1 \n" +
+		"\tQuery Parameters: $1 = 'pline1\n" +
+		"\tpline2 alice@example.com'\n" +
+		"\tSeq Scan on t  (cost=0.00..19.75 rows=4 width=76)\n" +
+		"\t  Filter: (note = 'pline1\n" +
+		"\tpline2 alice@example.com'::text)\n"
+
+	out, redacted := loggedPlanRedaction.event([]byte(logged), logFormatStderr)
+
+	assert.NotContains(t, string(out), "example.com")
+	assert.Contains(t, string(out), "\tQuery Parameters: $1 = '<redacted>'\n\tSeq Scan on t")
+	assert.Equal(t, 2, redacted)
+}
+
+func TestRedactPlanReplacesAnItemThePlanLeavesOpen(t *testing.T) {
+	got, redacted := redactXMLItem("        <Item>(note || 'a\nalice@example.com", "Output")
+
+	assert.Equal(t, "        <Item>(note || '&lt;redacted&gt;'", got)
+	assert.Equal(t, 1, redacted)
+}
+
 func TestRedactPlanKeepsEveryLineButTheExpressions(t *testing.T) {
 	got, redacted := redactPlan(measuredVerbosePlans)
 
