@@ -531,6 +531,8 @@ func TestRedactMessage(t *testing.T) {
 		{`malformed array literal: "{1,2"`, `malformed array literal: "<redacted>"`},
 		{`invalid byte sequence for encoding "UTF8": 0xff 0xfe`, `invalid byte sequence for encoding "UTF8": <redacted>`},
 		{`unterminated quoted string at or near "'abc" at character 8`, `unterminated quoted string at or near "<redacted>" at character 8`},
+		{`unterminated /* comment at or near "/* user=alice" at character 10`, `unterminated /* comment at or near "<redacted>" at character 10`},
+		{`unterminated quoted identifier at or near ""ssn = '123-45-6789'" at character 8`, `unterminated quoted identifier at or near "<redacted>" at character 8`},
 		{`syntax error at or near "'secret'" at character 15`, `syntax error at or near "<redacted>" at character 15`},
 		{`syntax error at or near "42"`, `syntax error at or near "<redacted>"`},
 		{`invalid value for parameter "work_mem": "lots"`, `invalid value for parameter "work_mem": "<redacted>"`},

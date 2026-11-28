@@ -136,7 +136,7 @@ var messageValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^malformed (?:array|range|multirange|record) literal: "(.*)"$`),
 	regexp.MustCompile(`(?s)^invalid byte sequence for encoding "[^"]+": (.+)$`),
 	regexp.MustCompile(`(?s)^character with byte sequence (.+) in encoding "[^"]+" has no equivalent in encoding "[^"]+"$`),
-	regexp.MustCompile(`(?s)^unterminated (?:quoted string|dollar-quoted string|bit string literal|hexadecimal string literal) at or near "(.*)"$`),
+	regexp.MustCompile(`(?s)^unterminated (?:quoted string|dollar-quoted string|bit string literal|hexadecimal string literal|/\* comment|quoted identifier) at or near "(.*)"$`),
 	regexp.MustCompile(`(?s)^trailing junk after (?:numeric literal|parameter) at or near "(.*)"$`),
 	regexp.MustCompile(`(?s)^syntax error at or near "((?:[EeBbXxNn]|[Uu]&)?'.*|\$.*|[0-9.].*)"$`),
 	regexp.MustCompile(`(?s)^invalid value for parameter "[^"]+": "(.*)"$`),

@@ -765,8 +765,9 @@ replaced whole, never dropped. What goes and what stays:
   go whole.
 - **An error's values go, its names stay.** `Key (id)=(<redacted>) already
   exists`, `Failing row contains (<redacted>)`, `invalid input syntax for type
-  integer: "<redacted>"`. PostgreSQL quotes names and values alike, so values in a
-  message are found by a list of known message shapes, and `relation "orders"`,
+  integer: "<redacted>"`, and what the parser quotes of a string, a comment or a
+  quoted name it found unterminated. PostgreSQL quotes names and values alike, so
+  values in a message are found by a list of known message shapes, and `relation "orders"`,
   `database "…"` and `constraint "…"` stay.
 - **A plan keeps its shape.** Node names, costs, row estimates, settings and the
   query identifier stay; the constants in every expression — `Filter`, `Index
