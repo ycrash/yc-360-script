@@ -782,7 +782,9 @@ replaced whole, never dropped. What goes and what stays:
   (`parameters: p = '<redacted>'`). Any other message or `DETAIL` that ends on a
   quoted text after a colon loses that text too (`invalid size: "<redacted>"`),
   since that is where the server puts input it could not read; a name that ends
-  a message this way, such as a locale's or an option's, goes with it. PostgreSQL quotes names and values alike, so
+  a message this way, such as a locale's or an option's, goes with it. In a
+  `DETAIL` in no listed shape every rule that fits applies together: a key's
+  values wherever `(…)=(…)` stands, and a quoted text at its end. PostgreSQL quotes names and values alike, so
   values in a message are found by a list of known message shapes, and `relation "orders"`,
   `database "…"` and `constraint "…"` stay.
 - **A plan keeps its shape.** Node names, costs, row estimates, settings and the

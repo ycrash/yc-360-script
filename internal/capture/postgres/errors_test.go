@@ -806,6 +806,27 @@ func TestRedactDetail(t *testing.T) {
 			want:   `Invalid size unit: "<redacted>".`,
 		},
 		{name: "a quoted name inside a sentence stays", detail: `Column "id" is an identity column defined as GENERATED ALWAYS.`, want: `Column "id" is an identity column defined as GENERATED ALWAYS.`},
+		{
+			// measured on 17.12: an integrity violation raised with a DETAIL of its own
+			name: "a key's value and a quoted value at the end, in no shape listed", sqlstate: "23505",
+			detail: `Row (id)=(5309201) conflicts with policy: "alice"`,
+			want:   `Row (id)=(<redacted>) conflicts with policy: "<redacted>"`,
+		},
+		{
+			name:   "the same where the log gives no code",
+			detail: `Row (id)=(5309201) conflicts with policy: "alice"`,
+			want:   `Row (id)=(<redacted>) conflicts with policy: "<redacted>"`,
+		},
+		{
+			name:   "a parenthesis in the quoted value does not end the key's",
+			detail: `Row (id)=(5309201) conflicts with policy: "a)lice"`,
+			want:   `Row (id)=(<redacted>) conflicts with policy: "<redacted>"`,
+		},
+		{
+			name: "an integrity violation with only a quoted value at the end goes whole", sqlstate: "23514",
+			detail: `Violates policy: "alice"`,
+			want:   `<redacted>`,
+		},
 		{name: "a server's own explanation", sqlstate: "55006", detail: "There are 2 other sessions using the database.", want: "There are 2 other sessions using the database."},
 		{name: "an application's own RAISE detail", sqlstate: "P0001", detail: "balance 99.50", want: "balance 99.50"},
 	} {

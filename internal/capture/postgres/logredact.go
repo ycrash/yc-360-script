@@ -210,10 +210,10 @@ var detailValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^Expected .*, but found "(.*)"\.$`),
 	regexp.MustCompile(`(?s)^Escape sequence "(.*)" is invalid\.$`),
 	regexp.MustCompile(`(?s)^line \d+: (.*)$`),
-
-	// Last, as for a message: any other DETAIL that ends on a quoted text after a colon.
-	regexp.MustCompile(`(?s)^.*?: "(.*)"\.?$`),
 }
+
+// detailTail is, as for a message, any other DETAIL that ends on a quoted text after a colon.
+var detailTail = []*regexp.Regexp{regexp.MustCompile(`(?s)^.*?: "(.*)"\.?$`)}
 
 // strictParameters opens the DETAIL plpgsql.print_strict_params writes: a function's
 // variables, or its USING values, at an INTO STRICT failure.
@@ -230,18 +230,29 @@ func redactDetail(sqlstate, text string) (string, int) {
 		}
 	}
 
-	// A key in a shape not listed, a translated one among them: its values run from
-	// the first ")=(" to the last ")".
-	if at := strings.Index(text, ")=("); at >= 0 {
-		if end := strings.LastIndexByte(text, ')'); end >= at+3 {
-			return text[:at+3] + redactedValue + text[end:], 1
-		}
-	}
+	// In no shape listed, every rule that fits applies: a quoted text at the end, then a
+	// key's values wherever "(…)=(…)" stands, a translated one among them.
+	redacted, quoted := redactShapes(detailTail, text)
+	redacted, key := redactKey(redacted)
 
 	// An integrity violation's DETAIL names the key or row that broke it, in whatever
-	// language the server writes, so one in no shape above is replaced whole.
-	if strings.HasPrefix(sqlstate, "23") || sqlstate == "44000" {
+	// language the server writes, so one that shows no key is replaced whole.
+	if key == 0 && (strings.HasPrefix(sqlstate, "23") || sqlstate == "44000") {
 		return redactedValue, 1
+	}
+
+	return redacted, quoted + key
+}
+
+// redactKey replaces a key's values: from the first ")=(" to the last ")".
+func redactKey(text string) (string, int) {
+	at := strings.Index(text, ")=(")
+	if at < 0 {
+		return text, 0
+	}
+
+	if end := strings.LastIndexByte(text, ')'); end >= at+3 {
+		return text[:at+3] + redactedValue + text[end:], 1
 	}
 
 	return text, 0
