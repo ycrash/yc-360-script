@@ -767,7 +767,9 @@ replaced whole, never dropped. What goes and what stays:
   public.users WHERE ((email = '<redacted>'))`. A `COPY` value or input line, the
   input a JSON error stopped at, and a portal's bind values (`$1 = '<redacted>'`)
   go whole. A value that holds a line break is read across it, so a line inside
-  it that starts the way a frame does (`while …`, `COPY …`) is still the value.
+  it that starts the way a frame does (`while …`, `COPY …`) is still the value; so
+  is a line of the SQL itself that starts that way, since a quoted frame ends only
+  on its closing quote.
 - **An error's values go, its names stay.** `Key (id)=(<redacted>) already
   exists`, `Failing row contains (<redacted>)`, `invalid input syntax for type
   integer: "<redacted>"`, and what the parser quotes of a string, a comment or a

@@ -469,11 +469,10 @@ func sqlFrame(lines []string, i int) (frame string, open, end int, closing strin
 			continue
 		}
 
-		// The SQL runs on to the next frame, past a line that only opens like one while
-		// the SQL is inside a string or comment.
+		// The SQL runs on to the next frame, past a line of its own that only opens like one.
 		end = i + 1
 		for end < len(lines) && (!contextFrame.MatchString(lines[end]) ||
-			endsOpen(strings.TrimSuffix(strings.Join(lines[i:end], "\n")[at[1]:], sql.close))) {
+			!frameCloses(strings.Join(lines[i:end], "\n")[at[1]:], sql.close)) {
 			end++
 		}
 
@@ -481,6 +480,14 @@ func sqlFrame(lines []string, i int) (frame string, open, end int, closing strin
 	}
 
 	return lines[i], 0, i + 1, ""
+}
+
+// frameCloses reports SQL that ends where its frame does: on the frame's closing quote,
+// where it has one, and outside any string or comment.
+func frameCloses(sql, closing string) bool {
+	body, closed := strings.CutSuffix(sql, closing)
+
+	return closed && !endsOpen(body)
 }
 
 // parameterName is one "$<n> = " of a parameter list.

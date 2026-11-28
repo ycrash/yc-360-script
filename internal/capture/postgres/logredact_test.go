@@ -180,6 +180,15 @@ func TestRedactContextReplacesSQLAndDataAndKeepsNames(t *testing.T) {
 			redacted: 3,
 		},
 		{
+			// measured on postgres:17.12, 2026-11-28: a second statement in the string EXECUTE ran
+			name: "a line of the SQL that opens like a frame, outside any string, is still the SQL",
+			context: "SQL statement \"SELECT 1/0;\nCOPY g_jobs TO PROGRAM 'echo alice@example.com'\"\n" +
+				"PL/pgSQL function inline_code_block line 1 at EXECUTE",
+			want: "SQL statement \"SELECT <redacted>/<redacted>;\nCOPY g_jobs TO PROGRAM '<redacted>'\"\n" +
+				"PL/pgSQL function inline_code_block line 1 at EXECUTE",
+			redacted: 3,
+		},
+		{
 			name:     "and so is one in a bind value",
 			context:  "unnamed portal parameter $1 = 'a\nwhile card 4111'\nSQL function \"f\" statement 1",
 			want:     "unnamed portal parameter $1 = '<redacted>'\nSQL function \"f\" statement 1",
