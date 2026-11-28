@@ -168,8 +168,16 @@ func redactValues(s string) (string, int) {
 			i += len(comment)
 
 		case c == '`':
-			n := quotedLength(s[i:], '`', false)
-			out.WriteString(s[i : i+n])
+			n, closed := quotedSpan(s[i:], '`', false)
+
+			if closed {
+				out.WriteString(s[i : i+n])
+			} else {
+				// A name the text leaves open may hold what follows it, so it goes to the end.
+				out.WriteString("`" + redactedValue)
+				redacted++
+			}
+
 			i += n
 
 		case c == '\'' || c == '"':
@@ -281,6 +289,13 @@ func literalPrefix(s string) int {
 // quotedLength is the length of the quoted text opening s, quotes included;
 // unterminated, it runs to the end.
 func quotedLength(s string, quote byte, backslash bool) int {
+	n, _ := quotedSpan(s, quote, backslash)
+
+	return n
+}
+
+// quotedSpan is quotedLength and whether the text closes.
+func quotedSpan(s string, quote byte, backslash bool) (int, bool) {
 	for i := 1; i < len(s); i++ {
 		switch {
 		case backslash && s[i] == '\\':
@@ -290,11 +305,11 @@ func quotedLength(s string, quote byte, backslash bool) int {
 			i++
 
 		case s[i] == quote:
-			return i + 1
+			return i + 1, true
 		}
 	}
 
-	return len(s)
+	return len(s), false
 }
 
 // numberLength is the length of the number opening s, including 0x and 0b forms.

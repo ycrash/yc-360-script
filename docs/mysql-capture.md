@@ -363,8 +363,8 @@ optimizer hint (`/*+ … */`) names tables, indexes and settings, and stays wher
 MySQL reads one, directly after `SELECT`, `INSERT`, `REPLACE`, `UPDATE` or
 `DELETE`; anywhere else `/*+` is a comment and loses its text. An
 executable comment (`/*! … */`) is SQL the server runs, and loses its values as
-the rest of the statement does. A string or a comment the end of the text leaves
-open is replaced to the end. Where a
+the rest of the statement does. A string, a comment or a backtick name the end
+of the text leaves open is replaced to the end. Where a
 string ends depends on the session's `NO_BACKSLASH_ESCAPES`, which no statement
 records: `'O\'Brien'` is one string with it off and a string and a word with it
 on. A string the two readings end at different quotes, as they do that one, is
