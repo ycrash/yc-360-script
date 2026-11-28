@@ -376,7 +376,9 @@ two words, also where one of them sits in an executable comment (`CREATE
 /*!50000 USER */ …`). MySQL 8.4 and 9 hand the agent such a statement already
 rewritten, without the comment and with the password as `<secret>`, in the session
 list, the digest sample and a prepared statement's text alike.
-InnoDB's dumps print each locked row's bytes as hex and text; both are replaced.
+InnoDB's dumps print each locked row's bytes as hex and text; both are replaced,
+as far as they go where the cap on one captured value cut the report inside them
+(the block then carries `text_cut=1` and the report ends `...`).
 A statement in them is redacted as a whole, however many lines it runs over. It
 ends only at a line InnoDB writes, such as `RECORD LOCKS space id …`, `*** (1)
 HOLDS THE LOCK(S):` or a section heading, matched whole, so a line of the

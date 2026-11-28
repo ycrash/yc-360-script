@@ -233,10 +233,20 @@ func (b *BufferPool) Sample(ctx context.Context, q Querier, w io.Writer, s Sampl
 		report = res.rows[0][2]
 	}
 
+	// The cap's mark is no part of the report: it goes back on after the redaction, so the
+	// row field or statement the cap cut is read to where its text really ends.
+	mark := ""
+	fields := []dbcore.HeaderField{}
+
+	if res.textCut > 0 {
+		report, mark = strings.TrimSuffix(report, "..."), "..."
+		fields = append(fields, kv("text_cut", strconv.Itoa(res.textCut)))
+	}
+
 	body, redacted := redactMonitorText(report)
 
 	return writeTextBlock(w, artifact, s, statement, res.reads, dbcore.StatusOK,
-		[]dbcore.HeaderField{kv("redacted", strconv.Itoa(redacted))}, []byte(body))
+		append(fields, kv("redacted", strconv.Itoa(redacted))), []byte(body+mark))
 }
 
 // writeTextBlock writes a header with bytes= and the body, newline-terminated.

@@ -488,9 +488,30 @@ func isNameByte(c byte) bool {
 }
 
 // recordField is a record field in an InnoDB lock report; its hex and text are row values.
+// A report cut by the cap on one value can end anywhere in the last one.
 //
 //	0: len 8; hex 8000000000000001; asc         ;;
-var recordField = regexp.MustCompile(`^(\s*\d+: len \d+; hex )\S*(; asc ).*$`)
+var recordField = regexp.MustCompile(`^(\s*\d+: len \d+; hex )([0-9a-fA-F]*)(.*)$`)
+
+// redactRecordField replaces a record field's bytes in both forms, as far as the line has
+// them, and reports whether it replaced anything.
+func redactRecordField(m []string) (string, bool) {
+	const text = "; asc "
+
+	switch head, bytes, rest := m[1], m[2], m[3]; {
+	case strings.HasPrefix(rest, text) && strings.HasSuffix(rest, ";"):
+		return head + redactedValue + text + redactedValue + ";;", true
+
+	case strings.HasPrefix(rest, text):
+		return head + redactedValue + text + redactedValue, true
+
+	case bytes != "":
+		return head + redactedValue, true
+
+	default:
+		return m[0], false
+	}
+}
 
 // monitorLines are the lines InnoDB writes after a transaction's statement, matched whole:
 // a line of the statement's own that only starts the same way doesn't end it.
@@ -540,8 +561,14 @@ func redactMonitorText(text string) (string, int) {
 	for i, line := range lines {
 		if m := recordField.FindStringSubmatch(line); m != nil {
 			endStatement()
-			out = append(out, m[1]+redactedValue+m[2]+redactedValue+";;")
-			redacted++
+
+			field, replaced := redactRecordField(m)
+			out = append(out, field)
+
+			if replaced {
+				redacted++
+			}
+
 			inStatement = false
 
 			continue

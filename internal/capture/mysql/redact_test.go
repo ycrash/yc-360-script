@@ -1,9 +1,14 @@
 package mysql
 
 import (
+	"bytes"
+	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRedactStatementKeepsTheStatementAndReplacesItsValues(t *testing.T) {
@@ -361,4 +366,46 @@ func TestRedactServerMessageReplacesWhatIsQuotedAndKeepsTheTemplate(t *testing.T
 		assert.Equal(t, tt.want, got, tt.name)
 		assert.Equal(t, tt.redacted, redacted, tt.name)
 	}
+}
+
+// As 8.4.13 printed a locked row, with the report cut where the agent's cap on one value
+// fell: inside the row's bytes, before the text form that normally follows them.
+func TestRedactMonitorTextReplacesARowFieldTheCapCut(t *testing.T) {
+	head := "Record lock, heap no 2 PHYSICAL RECORD: n_fields 4; compact format; info bits 0\n" +
+		" 0: len 4; hex 80000010; asc     ;;\n" +
+		" 1: len 6; hex 0000000007b2; asc       ;;\n" +
+		" 2: len 7; hex 0100000137036d; asc     7 m;;\n"
+
+	redactedHead := "Record lock, heap no 2 PHYSICAL RECORD: n_fields 4; compact format; info bits 0\n" +
+		" 0: len 4; hex <redacted>; asc <redacted>;;\n" +
+		" 1: len 6; hex <redacted>; asc <redacted>;;\n" +
+		" 2: len 7; hex <redacted>; asc <redacted>;;\n"
+
+	for name, tc := range map[string]struct{ last, want string }{
+		"in the hex":            {" 3: len 30; hex 67713533302d73322d726f77", " 3: len 30; hex <redacted>"},
+		"right after the hex":   {" 3: len 30; hex 67713533302d73322d726f772d31362d41414141;", " 3: len 30; hex <redacted>"},
+		"in the text form":      {" 3: len 30; hex 67713533302d7332; asc alice@exam", " 3: len 30; hex <redacted>; asc <redacted>"},
+		"before any byte":       {" 3: len 30; hex ", " 3: len 30; hex "},
+		"a whole field":         {" 3: len 5; hex 616c696365; asc alice;;", " 3: len 5; hex <redacted>; asc <redacted>;;"},
+		"a field cut by InnoDB": {" 3: len 30; hex 6771; asc gq; (total 76 bytes);", " 3: len 30; hex <redacted>; asc <redacted>;;"},
+	} {
+		got, _ := redactMonitorText(head + tc.last)
+
+		assert.Equal(t, redactedHead+tc.want, got, name)
+	}
+}
+
+// The whole path: a status report longer than the cap on one value, cut inside a row's bytes.
+func TestBufferPoolRedactsAReportTheCapCut(t *testing.T) {
+	report := strings.Repeat("-", DefaultMaxText-40) + "\n 3: len 30; hex 67713533302d73322d726f772d31362d4141414141414141; asc gq530-s2-row;;\n"
+
+	q := (&fakeQuerier{}).on("SHOW ENGINE INNODB STATUS", fakeResult{columns: bufferPoolColumns, rows: [][]any{{"InnoDB", "", report}}})
+
+	var out bytes.Buffer
+
+	require.NoError(t, (&BufferPool{Interval: time.Minute}).Sample(context.Background(), q, &out, testSample(1, 2)))
+
+	assert.NotContains(t, out.String(), "67713533")
+	assert.Contains(t, out.String(), "\n 3: len 30; hex <redacted>...\n", "the cut field's bytes go, and the cap's mark stays")
+	assert.Contains(t, out.String(), " text_cut=1 redacted=1 ")
 }
