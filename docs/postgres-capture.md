@@ -757,8 +757,9 @@ replaced whole, never dropped. What goes and what stays:
   report not in the order the server writes one — its statements not following
   its lock waits, or written in another language — keeps only its lock waits, and
   its statements go whole.
-- **`CONTEXT` keeps its frames.** The SQL a function ran, an expression or an
-  assignment keeps its shape the same way: `SQL statement "INSERT INTO p VALUES
+- **`CONTEXT` keeps its frames.** The SQL a function ran, an expression (a frame
+  the server names `SQL expression` up to 17 and `PL/pgSQL expression` from 18) or
+  an assignment keeps its shape the same way: `SQL statement "INSERT INTO p VALUES
   (<redacted>)"`, and, in a deadlock inside a function, `SQL statement "UPDATE
   accounts SET balance = balance + amt WHERE id = dst"`, whose names are all
   variables. So does the query a `postgres_fdw` foreign table sent its server when

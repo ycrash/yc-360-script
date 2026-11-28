@@ -171,6 +171,15 @@ func TestRedactContextReplacesSQLAndDataAndKeepsNames(t *testing.T) {
 			redacted: 3,
 		},
 		{
+			// measured on postgres:18.7, 2026-11-28: 18's name for an expression's frame
+			name: "an expression a function evaluated, as 18 names it",
+			context: "PL/pgSQL expression \"length('alice@example.com') / 0 > 530906\"\n" +
+				"PL/pgSQL function inline_code_block line 1 at IF",
+			want: "PL/pgSQL expression \"length('<redacted>') / <redacted> > <redacted>\"\n" +
+				"PL/pgSQL function inline_code_block line 1 at IF",
+			redacted: 3,
+		},
+		{
 			name:     "and so is one in a bind value",
 			context:  "unnamed portal parameter $1 = 'a\nwhile card 4111'\nSQL function \"f\" statement 1",
 			want:     "unnamed portal parameter $1 = '<redacted>'\nSQL function \"f\" statement 1",

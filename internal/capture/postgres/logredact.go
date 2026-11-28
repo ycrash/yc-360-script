@@ -361,13 +361,14 @@ var (
 	}
 
 	// contextSQL are the frames that carry SQL, and what closes it: SPI's quote the SQL a
-	// function ran or an expression it evaluated, and postgres_fdw's runs unquoted to the
-	// frame's end with the SQL it sent the remote server.
+	// function ran or an expression it evaluated (SQL expression up to 17, PL/pgSQL
+	// expression from 18), and postgres_fdw's runs unquoted to the frame's end with the
+	// SQL it sent the remote server.
 	contextSQL = []struct {
 		open  *regexp.Regexp
 		close string
 	}{
-		{regexp.MustCompile(`^(?:SQL statement|SQL expression|PL/pgSQL assignment) "`), `"`},
+		{regexp.MustCompile(`^(?:SQL statement|SQL expression|PL/pgSQL expression|PL/pgSQL assignment) "`), `"`},
 		{regexp.MustCompile(`^remote SQL command: `), ""},
 	}
 
@@ -376,7 +377,7 @@ var (
 
 	// contextFrame opens a frame, which ends a replaced one's text running on.
 	contextFrame = regexp.MustCompile(`^(?:PL/pgSQL function |SQL function "|SQL statement "|SQL expression "|` +
-		`PL/pgSQL assignment "|remote SQL command: |COPY |JSON data, line |unnamed portal |portal "|while |` +
+		`PL/pgSQL expression "|PL/pgSQL assignment "|remote SQL command: |COPY |JSON data, line |unnamed portal |portal "|while |` +
 		`automatic (?:vacuum|analyze) |parallel worker|writing block |processing remote data )`)
 )
 
