@@ -152,6 +152,11 @@ var messageValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^argument "(.*)" of jsonpath item method \.\w+\(\) is invalid for type .+$`),
 	regexp.MustCompile(`(?s)^\w+ format is not recognized: "(.*)"$`),
 	regexp.MustCompile(`(?s)^duplicate JSON object key value: (.+)$`),
+
+	// Last, any other message that ends on a quoted text after a colon, which is where
+	// the server puts input it could not read. A name that ends a message this way goes
+	// with it: replacing more is the safe side.
+	regexp.MustCompile(`(?s)^.*?: "(.*)"$`),
 }
 
 // verbosePrefix is the code log_error_verbosity=verbose writes before a stderr message,
@@ -205,6 +210,9 @@ var detailValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^Expected .*, but found "(.*)"\.$`),
 	regexp.MustCompile(`(?s)^Escape sequence "(.*)" is invalid\.$`),
 	regexp.MustCompile(`(?s)^line \d+: (.*)$`),
+
+	// Last, as for a message: any other DETAIL that ends on a quoted text after a colon.
+	regexp.MustCompile(`(?s)^.*?: "(.*)"\.?$`),
 }
 
 // strictParameters opens the DETAIL plpgsql.print_strict_params writes: a function's

@@ -721,6 +721,14 @@ func TestRedactMessage(t *testing.T) {
 		{`datetime format is not recognized: "alice"`, `datetime format is not recognized: "<redacted>"`},
 		{`duplicate JSON object key value: "alice"`, `duplicate JSON object key value: <redacted>`},
 
+		// Any other message that ends on a quoted text after a colon, measured on 17.12:
+		// input the list does not name, and a name, which goes the same way.
+		{`invalid size: "12 parsecs"`, `invalid size: "<redacted>"`},
+		{`invalid regular expression option: "q"`, `invalid regular expression option: "<redacted>"`},
+		{`invalid snapshot identifier: "0000-alice"`, `invalid snapshot identifier: "<redacted>"`},
+		{`invalid size: "a: "b" c"`, `invalid size: "<redacted>"`},
+		{`unrecognized privilege type: "SELEKT"`, `unrecognized privilege type: "<redacted>"`},
+
 		// Names, and messages that quote nothing: the shapes that must not match.
 		{`syntax error at or near "SELEC" at character 1`, `syntax error at or near "SELEC" at character 1`},
 		{`duplicate key value violates unique constraint "p_pkey"`, `duplicate key value violates unique constraint "p_pkey"`},
@@ -728,6 +736,10 @@ func TestRedactMessage(t *testing.T) {
 		{`null value in column "note" of relation "c" violates not-null constraint`, `null value in column "note" of relation "c" violates not-null constraint`},
 		{`invalid input syntax for type json`, `invalid input syntax for type json`},
 		{`division by zero`, `division by zero`},
+		{`could not open file "base/5/16412": No such file or directory`, `could not open file "base/5/16412": No such file or directory`},
+		{`syntax error at or near ":" at character 9`, `syntax error at or near ":" at character 9`},
+		{`conflict detected on relation "public.t": conflict=insert_exists`, `conflict detected on relation "public.t": conflict=insert_exists`},
+		{`column "note" is of type integer but expression is of type text`, `column "note" is of type integer but expression is of type text`},
 	} {
 		t.Run(tt.message, func(t *testing.T) {
 			got, redacted := redactMessage(tt.message)
@@ -787,6 +799,13 @@ func TestRedactDetail(t *testing.T) {
 			detail: "parameters: $1 = 'alice', $2 = NULL",
 			want:   "parameters: $1 = '<redacted>', $2 = NULL",
 		},
+		{
+			// measured on 17.12, under "invalid size"
+			name:   "any other detail that ends on a quoted text after a colon",
+			detail: `Invalid size unit: "parsecs".`,
+			want:   `Invalid size unit: "<redacted>".`,
+		},
+		{name: "a quoted name inside a sentence stays", detail: `Column "id" is an identity column defined as GENERATED ALWAYS.`, want: `Column "id" is an identity column defined as GENERATED ALWAYS.`},
 		{name: "a server's own explanation", sqlstate: "55006", detail: "There are 2 other sessions using the database.", want: "There are 2 other sessions using the database."},
 		{name: "an application's own RAISE detail", sqlstate: "P0001", detail: "balance 99.50", want: "balance 99.50"},
 	} {
