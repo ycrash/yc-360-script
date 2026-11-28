@@ -743,6 +743,9 @@ func TestRedactLiterals(t *testing.T) {
 		{name: "any other text in a comment goes", in: "/* yCrash-DB-Agent user=alice */ SELECT 1", want: "/*<redacted>*/ SELECT <redacted>"},
 		{name: "comment markers inside a string or a name are not comments", in: `SELECT '-- /* x' AS "a--b/*c"`, want: `SELECT '<redacted>' AS "a--b/*c"`},
 		{name: "a quote left open runs to the end", in: `x = 'abc`, want: `x = '<redacted>'`},
+		{name: "a name left open runs to the end, since what follows it may be a value",
+			in: `SELECT "ssn = '123-45-6789'`, want: `SELECT "<redacted>"`},
+		{name: "a doubled quote at the end leaves a name open", in: `SELECT "a""`, want: `SELECT "<redacted>"`},
 
 		// standard_conforming_strings decides whether a backslash escapes a quote
 		{name: "a string the two readings end apart runs to the end", in: `x = 'O\'Brien' OR y = 1`, want: `x = '<redacted>'`},

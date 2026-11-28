@@ -378,8 +378,16 @@ func redactLiterals(s string) (string, int) {
 			}
 
 		case c == '"':
-			n := quotedIdentifierLength(s[i:])
-			out.WriteString(s[i : i+n])
+			n, closed := quotedIdentifierSpan(s[i:])
+
+			if closed {
+				out.WriteString(s[i : i+n])
+			} else {
+				// A name the text leaves open may hold what follows it, so it goes to the end.
+				out.WriteString(`"` + redactedValue + `"`)
+				redacted++
+			}
+
 			i += n
 
 		case c == '$' && i+1 < len(s) && isDigit(s[i+1]):
@@ -538,6 +546,13 @@ func escapedLength(s string) int {
 // quotedIdentifierLength is the length of the quoted identifier s opens with, a doubled
 // quote read as one inside it.
 func quotedIdentifierLength(s string) int {
+	n, _ := quotedIdentifierSpan(s)
+
+	return n
+}
+
+// quotedIdentifierSpan is quotedIdentifierLength and whether the name closes.
+func quotedIdentifierSpan(s string) (int, bool) {
 	for i := 1; i < len(s); i++ {
 		if s[i] != '"' {
 			continue
@@ -549,10 +564,10 @@ func quotedIdentifierLength(s string) int {
 			continue
 		}
 
-		return i + 1
+		return i + 1, true
 	}
 
-	return len(s)
+	return len(s), false
 }
 
 // dollarTag is the $tag$ or $$ s opens with, or empty.

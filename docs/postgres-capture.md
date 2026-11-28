@@ -743,8 +743,8 @@ replaced whole, never dropped. What goes and what stays:
   dollar-quoted string and goes whole. A comment keeps its markers and loses its
   text, `/*<redacted>*/` and `--<redacted>`, since an application can write a user
   or a request into one; a hint (`/*+ … */`) is a comment too. A comment with no
-  text, and the agent's own `/* yCrash-DB-Agent */`, stay. A string or a comment
-  the end of the text leaves open is replaced to the end. Where a plain or `N'…'`
+  text, and the agent's own `/* yCrash-DB-Agent */`, stay. A string, a comment or a
+  quoted name the end of the text leaves open is replaced to the end. Where a plain or `N'…'`
   string ends depends on the session's `standard_conforming_strings`, which no
   statement records: `'O\'Brien'` is one string with it off, and a string and a
   word with it on, the default. A string the two readings end at different
