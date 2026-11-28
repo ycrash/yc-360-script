@@ -747,6 +747,10 @@ type logTail struct {
 	pending        []byte
 	pendingIsEvent bool
 
+	// midLine: the read position is inside a line whose start was never read or was
+	// given up, so the rest of it is dropped rather than read as a line of its own.
+	midLine bool
+
 	// written counts everything this collector puts in the file, headers
 	// included, against MaxArtifactBytes.
 	written int64
@@ -1185,8 +1189,24 @@ func (t *logTail) open(source logSource, from openFrom) error {
 	t.lostPath, t.lostOffset = "", 0
 
 	t.head = t.readHead()
+	t.midLine = !t.atLineStart()
 
 	return nil
+}
+
+// atLineStart reports whether the read position follows a newline or opens the file.
+func (t *logTail) atLineStart() bool {
+	if t.offset == 0 {
+		return true
+	}
+
+	before := make([]byte, 1)
+
+	if n, _ := t.file.ReadAt(before, t.offset-1); n == 1 {
+		return before[0] == '\n'
+	}
+
+	return true
 }
 
 func (t *logTail) closeFile() {
@@ -1318,6 +1338,7 @@ func (t *logTail) readOpenFile(read *tailRead, deadline time.Time) {
 		read.scanTruncated = true
 		read.skipped += size - t.offset
 		t.offset = size
+		t.midLine = !t.atLineStart()
 
 		return
 	}
@@ -1364,6 +1385,7 @@ func (t *logTail) checkTruncation(read *tailRead, size int64) {
 
 	t.offset = 0
 	t.head = head
+	t.midLine = false
 	read.truncated = true
 }
 
@@ -1383,6 +1405,9 @@ func (t *logTail) flushPending(read *tailRead) {
 		read.carryDropped = true
 	}
 
+	// The rest of a line cut here belongs to what was just written or dropped.
+	t.midLine = t.pending[len(t.pending)-1] != '\n'
+
 	t.pending = nil
 	t.pendingIsEvent = false
 }
@@ -1400,6 +1425,16 @@ func (t *logTail) consume(read *tailRead, chunk []byte) {
 		t.pendingIsEvent = false
 
 		return
+	}
+
+	if t.midLine {
+		end := bytes.IndexByte(chunk, '\n')
+		if end < 0 {
+			return
+		}
+
+		chunk = chunk[end+1:]
+		t.midLine = false
 	}
 
 	data := chunk
@@ -1493,10 +1528,20 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 
 // matchStderrLine derives the report's prefix by finding the severity keyword.
 // Every line of a report shares the identical expanded prefix, so log_line_prefix itself never needs parsing.
+// A line that continues an entry opens none: it is a statement's, a plan's or a bind
+// value's text, where a level's keyword is part of a value.
 func (m eventMatch) matchStderrLine(line string) (prefix string, ok bool) {
+	if strings.HasPrefix(line, "\t") {
+		return "", false
+	}
+
 	at, severity, message := stderrSeverity(line)
 
 	if at < 0 || !m.matchesStderr(severity, message) {
+		return "", false
+	}
+
+	if secondary := keywordIndex(line, secondaryKeywords); secondary >= 0 && secondary < at {
 		return "", false
 	}
 

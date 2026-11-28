@@ -1091,7 +1091,10 @@ there is no zero for a report to render as "no deadlocks occurred".
 A matched record is written on the first sample after the log proves it has
 ended. In the stderr format that proof is the next record's `log_line_prefix`:
 a record may continue on indented `DETAIL`, `HINT` or `CONTEXT` lines, and only
-the next prefix says it has stopped. So on a quiet server the last record in
+the next prefix says it has stopped. A line that continues a record never starts
+one, so a level's keyword inside a statement, a plan or a bind value
+(`'ERROR: …'`) is that record's text and nothing more; the same holds for what is
+left of a line the tail cut, or opened in the middle of. So on a quiet server the last record in
 the file — a `checkpoint complete:` line with nothing logged after it — stays
 held, and the samples in between read `matched=0`, until something else is
 logged or the window closes; the closing `drain=true` read flushes whatever is

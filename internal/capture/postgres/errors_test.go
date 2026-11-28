@@ -331,6 +331,87 @@ func TestEveryErrorEntryIsCopiedByExactlyOneTail(t *testing.T) {
 	}
 }
 
+// Measured on 17.12: entries the error tail does not copy, each with a later line that
+// holds a level's keyword inside a value.
+const (
+	keywordInTimeoutStatement = "2026-11-28 04:12:33.861 UTC [98] ERROR:  canceling statement due to statement timeout\n" +
+		"2026-11-28 04:12:33.861 UTC [98] STATEMENT:  SELECT pg_sleep(2) WHERE 'ERROR: card declined' <> '' AND 530901 > 0;\n"
+
+	keywordInDeadlockReport = "2026-11-28 04:12:35.916 UTC [99] ERROR:  deadlock detected\n" +
+		"2026-11-28 04:12:35.916 UTC [99] DETAIL:  Process 99 waits for ShareLock on transaction 772; blocked by process 100.\n" +
+		"\tProcess 100 waits for ShareLock on transaction 771; blocked by process 99.\n" +
+		"\tProcess 99: UPDATE g_dl SET v = 'ERROR: card declined' WHERE id = 2;\n" +
+		"\tProcess 100: UPDATE g_dl SET v = 'FATAL: card declined' WHERE id = 1;\n" +
+		"2026-11-28 04:12:35.916 UTC [99] HINT:  See server log for query details.\n" +
+		"2026-11-28 04:12:35.916 UTC [99] CONTEXT:  while updating tuple (0,2) in relation \"g_dl\"\n" +
+		"2026-11-28 04:12:35.916 UTC [99] STATEMENT:  UPDATE g_dl SET v = 'ERROR: card declined' WHERE id = 2;\n"
+
+	keywordInLoggedStatement = "2026-11-28 04:12:35.974 UTC [101] LOG:  duration: 0.895 ms  statement: UPDATE g_jobs SET note = 'x',\n" +
+		"\t  last_error = 'PG::UniqueViolation: ERROR:  duplicate key bob@example.com' WHERE id = 530902;\n"
+
+	keywordInBindValue = "2026-11-28 04:12:35.976 UTC [101] LOG:  duration: 0.020 ms  execute <unnamed>: SELECT count(*) FROM g_jobs WHERE last_error = $1 AND id > $2\n" +
+		"2026-11-28 04:12:35.976 UTC [101] DETAIL:  Parameters: $1 = 'ERROR: card declined', $2 = '530904'\n"
+
+	keywordInLoggedPlan = "2026-11-28 04:12:36.004 UTC [102] LOG:  duration: 0.019 ms  plan:\n" +
+		"\tQuery Text: SELECT count(*) FROM g_jobs WHERE last_error = 'ERROR: card declined' AND id > 530903;\n" +
+		"\tAggregate  (cost=4.30..4.31 rows=1 width=8)\n" +
+		"\t  ->  Index Scan using g_jobs_pkey on g_jobs  (cost=0.28..4.30 rows=1 width=0)\n" +
+		"\t        Index Cond: (id > 530903)\n" +
+		"\t        Filter: (last_error = 'ERROR: card declined'::text)\n"
+)
+
+// A line that continues an entry is a statement's, a plan's or a bind value's text, so a
+// level's keyword in it opens no entry.
+func TestErrorMatchTakesNoLineOfAnotherEntry(t *testing.T) {
+	for name, log := range map[string]string{
+		"a timeout's statement":  keywordInTimeoutStatement,
+		"a deadlock's report":    keywordInDeadlockReport,
+		"a logged statement":     keywordInLoggedStatement,
+		"a logged bind value":    keywordInBindValue,
+		"a logged plan":          keywordInLoggedPlan,
+		"a line with no opening": "\t  note = 'ERROR: card declined'\n",
+	} {
+		body, matched := matchBody(logFormatStderr, errorMatch, log+measuredReload)
+
+		assert.Zero(t, matched, name)
+		assert.Empty(t, body, name)
+	}
+
+	body, matched := matchBody(logFormatStderr, checkpointMatch,
+		"2026-11-28 04:12:36.004 UTC [102] ERROR:  relation \"pglog\" does not exist at character 13\n"+
+			"2026-11-28 04:12:36.004 UTC [102] STATEMENT:  INSERT INTO pglog VALUES ('LOG:  checkpoint complete: wrote 5 buffers')\n"+
+			measuredReload)
+	assert.Zero(t, matched, "the checkpoint tail, which copies what it takes as written")
+	assert.Empty(t, body)
+}
+
+// An entry cut at the line cap is still that entry: the lines after the cut open nothing.
+func TestErrorMatchTakesNothingFromTheRestOfACutEntry(t *testing.T) {
+	var log strings.Builder
+
+	log.WriteString("2026-11-28 04:12:36.336 UTC [103] ERROR:  division by zero\n" +
+		"2026-11-28 04:12:36.336 UTC [103] STATEMENT:  SELECT 1/0,\n")
+
+	for i := range MaxEventLines + 60 {
+		if i == MaxEventLines+30 {
+			log.WriteString("\t  'ERROR: card declined',\n")
+
+			continue
+		}
+
+		log.WriteString("\t  'filler',\n")
+	}
+
+	log.WriteString("\t  1;\n")
+
+	read := &tailRead{redaction: &logRedaction{}}
+	events, _, _, matched := matchEvents([]byte(log.String()+measuredReload), logFormatStderr, errorMatch, read)
+
+	require.Equal(t, 1, matched, "the entry, up to the cap")
+	assert.Equal(t, MaxEventLines, strings.Count(string(events[0]), "\n"))
+	assert.NotContains(t, string(events[0]), "card declined")
+}
+
 // Constructed, not measured: a PANIC takes the server down, and the matrix servers are shared.
 func TestErrorMatchTakesAPanic(t *testing.T) {
 	panicLine := "2026-09-27 01:51:00.000 UTC [31] PANIC:  could not write to file \"pg_wal/xlogtemp.31\": No space left on device\n"

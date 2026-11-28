@@ -1572,3 +1572,68 @@ func TestTailReadEventsStopsAtItsDeadline(t *testing.T) {
 	events, _ = tail.readEvents(context.Background(), q, time.Time{})
 	assert.Len(t, events, 2)
 }
+
+// A line longer than one read is cut where the read ended; what is left of it is the
+// same statement's text, not a line of its own.
+func TestTailDropsTheRestOfALineItCut(t *testing.T) {
+	dir := newLogDir(t)
+	dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+
+	q := deniedQuerier(dir.settings())
+
+	tail := newLogTail("pg_errors", errorMatch)
+	tail.redaction = &logRedaction{}
+
+	require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+	defer tail.closeFile()
+
+	dir.append("2026-08-15 10:00:35.000 UTC [7] ERROR:  division by zero\n" +
+		"2026-08-15 10:00:35.000 UTC [7] STATEMENT:  INSERT INTO t VALUES (1/0, '" + strings.Repeat("a", logReadChunk) +
+		"'), (2, 'ERROR: card declined'), (3, 'last');\n" + unrelatedTraffic)
+
+	events, read := tail.readEvents(context.Background(), q, time.Time{})
+
+	require.Len(t, events, 1, "the entry, cut")
+	assert.True(t, read.partial)
+	assert.NotContains(t, string(events[0]), "card declined")
+	assert.Contains(t, string(events[0]), "INSERT INTO t VALUES (<redacted>/<redacted>, '<redacted>")
+}
+
+// The window can open, and a skipped scan can land, inside a line the server is still
+// writing; the rest of that line is dropped with the start the tail never read.
+func TestTailStartsReadingAtALineStart(t *testing.T) {
+	dir := newLogDir(t)
+	dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+
+	q := deniedQuerier(dir.settings())
+
+	tail := newLogTail("pg_errors", errorMatch)
+	tail.redaction = &logRedaction{}
+
+	dir.append("2026-08-15 10:00:35.000 UTC [7] LOG:  statement: INSERT INTO t VALUES ('first'")
+	require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+	defer tail.closeFile()
+
+	dir.append(", 'ERROR: card declined');\n" + measuredUniqueViolation + unrelatedTraffic)
+
+	events, _ := tail.readEvents(context.Background(), q, time.Time{})
+
+	require.Len(t, events, 1, "the entry after the line the window opened in")
+	assert.NotContains(t, string(events[0]), "card declined")
+	assert.Contains(t, string(events[0]), "duplicate key value")
+
+	dir.append(strings.Repeat("2026-08-15 10:00:36.000 UTC [1] LOG:  noise\n", (MaxScanBytes/43)+64) +
+		"2026-08-15 10:00:37.000 UTC [7] LOG:  statement: INSERT INTO t VALUES ('second'")
+
+	events, read := tail.readEvents(context.Background(), q, time.Time{})
+
+	require.True(t, read.scanTruncated)
+	assert.Empty(t, events)
+
+	dir.append(", 'ERROR: card declined');\n" + unrelatedTraffic)
+
+	events, _ = tail.readEvents(context.Background(), q, time.Time{})
+	assert.Empty(t, events, "the rest of the line the skipped scan landed in")
+}
