@@ -372,7 +372,10 @@ on. A string the two readings end at different quotes, as they do that one, is
 replaced to the end of the statement as an open one is, since in one of them what follows it is a
 value. A statement that sets a credential - `CREATE USER`, `ALTER USER`, `SET
 PASSWORD`, `CHANGE REPLICATION SOURCE` and the like - is replaced past its first
-two words.
+two words, also where one of them sits in an executable comment (`CREATE
+/*!50000 USER */ …`). MySQL 8.4 and 9 hand the agent such a statement already
+rewritten, without the comment and with the password as `<secret>`, in the session
+list, the digest sample and a prepared statement's text alike.
 InnoDB's dumps print each locked row's bytes as hex and text; both are replaced.
 A statement in them is redacted as a whole, however many lines it runs over. It
 ends only at a line InnoDB writes, such as `RECORD LOCKS space id …`, `*** (1)

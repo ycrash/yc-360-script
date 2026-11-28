@@ -114,6 +114,14 @@ func TestRedactStatementReplacesACredentialStatementWhole(t *testing.T) {
 		{"CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD='p'", "CHANGE REPLICATION <redacted>", 1},
 		{"START REPLICA USER='r' PASSWORD='p'", "START REPLICA <redacted>", 1},
 		{"CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (PASSWORD 'p')", "CREATE SERVER <redacted>", 1},
+
+		// The two words can sit in an executable comment, whose body MySQL runs (8.4.13 and
+		// 9.7.4 accept each of these).
+		{"CREATE /*!50000 USER */ app IDENTIFIED BY 's3cret' PASSWORD EXPIRE INTERVAL 90 DAY", "CREATE /*!50000 USER */ <redacted>", 1},
+		{"/*!50000 CREATE USER app IDENTIFIED BY 's3cret' */", "/*!50000 CREATE USER <redacted>", 1},
+		{"SET /*!50000 PASSWORD */ FOR app = 'n3w'", "SET /*!50000 PASSWORD */ <redacted>", 1},
+		{"ALTER /*!80000 USER*/ app IDENTIFIED BY 's3cret'", "ALTER /*!80000 USER*/ <redacted>", 1},
+		{"/* admin */ /*!50000 ALTER */ /* ops */ USER app IDENTIFIED BY 'p'", "/*<redacted>*/ /*!50000 ALTER */ /*<redacted>*/ USER <redacted>", 3},
 	}
 
 	for _, tt := range tests {

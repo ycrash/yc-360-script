@@ -38,10 +38,8 @@ var credentialStatements = [][]string{
 
 // credentialStatement reports a credential-setting statement and the head it keeps.
 func credentialStatement(s string) (string, bool) {
-	start := skipSpaceAndComments(s, 0)
-
 	words := make([]string, 0, 2)
-	at := start
+	at := skipToWord(s, 0)
 
 	for len(words) < 2 && at < len(s) {
 		n := nameLength(s[at:])
@@ -50,7 +48,7 @@ func credentialStatement(s string) (string, bool) {
 		}
 
 		words = append(words, strings.ToUpper(s[at:at+n]))
-		at = skipSpaceAndComments(s, at+n)
+		at = skipToWord(s, at+n)
 	}
 
 	for _, statement := range credentialStatements {
@@ -60,6 +58,28 @@ func credentialStatement(s string) (string, bool) {
 	}
 
 	return "", false
+}
+
+// skipToWord steps over whitespace, plain comments and the markers of an executable
+// comment, whose body MySQL reads as SQL: CREATE /*!50000 USER */ is CREATE USER.
+func skipToWord(s string, i int) int {
+	for {
+		i = skipSpaceAndComments(s, i)
+
+		switch {
+		case strings.HasPrefix(s[i:], "/*!"):
+			i += 3
+			for i < len(s) && isDigit(s[i]) {
+				i++
+			}
+
+		case strings.HasPrefix(s[i:], "*/"):
+			i += 2
+
+		default:
+			return i
+		}
+	}
 }
 
 // skipSpaceAndComments steps over whitespace and plain comments from i.
