@@ -817,7 +817,7 @@ func numberLength(s string) int {
 		}
 
 		if j < len(s) && isDigit(s[j]) {
-			for j < len(s) && isDigit(s[j]) {
+			for j < len(s) && (isDigit(s[j]) || s[j] == '_') {
 				j++
 			}
 

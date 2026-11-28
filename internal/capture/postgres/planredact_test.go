@@ -740,6 +740,8 @@ func TestRedactLiterals(t *testing.T) {
 		{name: "a line comment at the end", in: "SELECT 1 -- user alice", want: "SELECT <redacted> --<redacted>"},
 		{name: "a line comment keeps the line's carriage return", in: "SELECT 1 -- note\r\nFROM t", want: "SELECT <redacted> --<redacted>\r\nFROM t"},
 		{name: "comments with no text stay", in: "SELECT /**/ 1 /* */ --\nFROM t --", want: "SELECT /**/ <redacted> /* */ --\nFROM t --"},
+		{name: "an exponent's digits can be grouped too", in: "SELECT 1e1_0, 1.5e0_1, 2E+1_000, 3e-0_5 FROM t", want: "SELECT <redacted>, <redacted>, <redacted>, <redacted> FROM t"},
+		{name: "an underscore after the e is no exponent", in: "SELECT 1e_5", want: "SELECT <redacted>e_5"},
 		{name: "the agent's own comment stays", in: "/* yCrash-DB-Agent */ SELECT 1", want: "/* yCrash-DB-Agent */ SELECT <redacted>"},
 		{name: "any other text in a comment goes", in: "/* yCrash-DB-Agent user=alice */ SELECT 1", want: "/*<redacted>*/ SELECT <redacted>"},
 		{
