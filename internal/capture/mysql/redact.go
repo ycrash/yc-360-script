@@ -247,12 +247,11 @@ func redactedComment(comment, opening, closing string) (string, int) {
 	return opening + redactedValue + closing, 1
 }
 
-// redactedLiteral replaces the literal opening s, keeping its quotes.
+// redactedLiteral replaces the literal opening s, keeping its quotes. One that runs to the
+// end of the text, left open or read two ways, gets no closing quote: the text never
+// closed it.
 func redactedLiteral(s string, quote byte) string {
-	n := literalLength(s, quote)
-	closed := n >= 2 && s[n-1] == quote
-
-	if closed {
+	if _, closed := literalSpan(s, quote); closed {
 		return string(quote) + redactedValue + string(quote)
 	}
 
@@ -262,12 +261,21 @@ func redactedLiteral(s string, quote byte) string {
 // literalLength is the length of the literal opening s. If it ends differently with
 // and without NO_BACKSLASH_ESCAPES ('C:\dir\', 'O\'Brien'), it runs to the end.
 func literalLength(s string, quote byte) int {
-	n := quotedLength(s, quote, true)
-	if quotedLength(s, quote, false) != n {
-		return len(s)
-	}
+	n, _ := literalSpan(s, quote)
 
 	return n
+}
+
+// literalSpan is literalLength and whether both readings close the literal there.
+func literalSpan(s string, quote byte) (int, bool) {
+	n, closed := quotedSpan(s, quote, true)
+
+	m, plainClosed := quotedSpan(s, quote, false)
+	if m != n {
+		return len(s), false
+	}
+
+	return n, closed && plainClosed
 }
 
 // literalPrefix is the length of a literal prefix: X, B, N, or an introducer like _utf8mb4.

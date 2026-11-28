@@ -1089,7 +1089,7 @@ func TestQueryCellReplacesEveryValue(t *testing.T) {
 		{"a DO block's body", "DO $$ BEGIN EXECUTE 'CREATE ROLE r PASSWORD ''secret'''; END $$",
 			"DO $$<redacted>$$", 1},
 		{"a literal the text cut off", "ALTER ROLE app PASSWORD 'secr",
-			"ALTER ROLE app PASSWORD '<redacted>'", 1},
+			"ALTER ROLE app PASSWORD '<redacted>", 1},
 		{"the agent's own statement keeps its marker", statementMarker + "SELECT 1",
 			statementMarker + "SELECT <redacted>", 1},
 		{"normalized text", "SELECT * FROM orders WHERE id = $1", "SELECT * FROM orders WHERE id = $1", 0},
@@ -1116,7 +1116,7 @@ func TestQueryCellRedactsWhatTheCapCutAndKeepsItsMarker(t *testing.T) {
 
 	assert.True(t, cut)
 	assert.Equal(t, 1, redacted, "a literal the cap split is still a value")
-	assert.Equal(t, "ALTER ROLE app PASSWORD '<redacted>'...", cell,
+	assert.Equal(t, "ALTER ROLE app PASSWORD '<redacted>...", cell,
 		"the cap's marker stays last, so a cut cell still says it was cut")
 
 	cell, _, redacted = queryCell("SELECT 1 /* " + strings.Repeat("s", DefaultMaxQueryText))

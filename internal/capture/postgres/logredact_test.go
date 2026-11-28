@@ -65,7 +65,7 @@ func TestRedactContextReplacesSQLAndDataAndKeepsNames(t *testing.T) {
 			name: "a string the two readings end apart runs to the frame's end",
 			context: "SQL statement \"UPDATE t SET note = 'C:\\' WHERE id = 1\"\n" +
 				"PL/pgSQL function f() line 2 at SQL statement",
-			want: "SQL statement \"UPDATE t SET note = '<redacted>'\"\n" +
+			want: "SQL statement \"UPDATE t SET note = '<redacted>\"\n" +
 				"PL/pgSQL function f() line 2 at SQL statement",
 			redacted: 1,
 		},
@@ -228,7 +228,7 @@ func TestRedactDeadlockReport(t *testing.T) {
 	assert.Equal(t, 4, redacted)
 
 	got, redacted = redactDeadlockReport(waits + "\nProcess 112: UPDATE t SET note = 'cut off by track_activity_query_size\nProcess 105: SELECT 1")
-	assert.Equal(t, waits+"\nProcess 112: UPDATE t SET note = '<redacted>'\nProcess 105: SELECT <redacted>", got,
+	assert.Equal(t, waits+"\nProcess 112: UPDATE t SET note = '<redacted>\nProcess 105: SELECT <redacted>", got,
 		"a statement cut inside a value loses the rest of it and not the next process")
 	assert.Equal(t, 2, redacted)
 
@@ -444,4 +444,14 @@ func readCSVRecord(t *testing.T, record string) []string {
 	require.NoError(t, err)
 
 	return fields
+}
+
+func TestRedactParameterValuesClosesOnlyAValueTheTextCloses(t *testing.T) {
+	got, redacted := redactParameterValues("$1 = 'it''s', $2 = NULL, $3 = '42'")
+	assert.Equal(t, "$1 = '<redacted>', $2 = NULL, $3 = '<redacted>'", got)
+	assert.Equal(t, 2, redacted)
+
+	got, redacted = redactParameterValues("$1 = 'cut off by log_parameter_max_length_on")
+	assert.Equal(t, "$1 = '<redacted>", got, "a value the text leaves open gets no closing quote")
+	assert.Equal(t, 1, redacted)
 }

@@ -742,22 +742,25 @@ func TestRedactLiterals(t *testing.T) {
 		{name: "the agent's own comment stays", in: "/* yCrash-DB-Agent */ SELECT 1", want: "/* yCrash-DB-Agent */ SELECT <redacted>"},
 		{name: "any other text in a comment goes", in: "/* yCrash-DB-Agent user=alice */ SELECT 1", want: "/*<redacted>*/ SELECT <redacted>"},
 		{name: "comment markers inside a string or a name are not comments", in: `SELECT '-- /* x' AS "a--b/*c"`, want: `SELECT '<redacted>' AS "a--b/*c"`},
-		{name: "a quote left open runs to the end", in: `x = 'abc`, want: `x = '<redacted>'`},
+		{name: "a quote left open runs to the end", in: `x = 'abc`, want: `x = '<redacted>`},
+		{name: "so does an escape string, with no closing quote either", in: `x = E'abc`, want: `x = E'<redacted>`},
+		{name: "and a dollar quote, with no closing tag", in: "DO $$ BEGIN PERFORM 1", want: "DO $$<redacted>"},
+		{name: "a closed string keeps both quotes", in: `x = 'abc' AND y = 'd'`, want: `x = '<redacted>' AND y = '<redacted>'`},
 		{name: "a name left open runs to the end, since what follows it may be a value",
-			in: `SELECT "ssn = '123-45-6789'`, want: `SELECT "<redacted>"`},
-		{name: "a doubled quote at the end leaves a name open", in: `SELECT "a""`, want: `SELECT "<redacted>"`},
+			in: `SELECT "ssn = '123-45-6789'`, want: `SELECT "<redacted>`},
+		{name: "a doubled quote at the end leaves a name open", in: `SELECT "a""`, want: `SELECT "<redacted>`},
 
 		// standard_conforming_strings decides whether a backslash escapes a quote
-		{name: "a string the two readings end apart runs to the end", in: `x = 'O\'Brien' OR y = 1`, want: `x = '<redacted>'`},
-		{name: "a backslash before its closing quote", in: `x = 'a\' AND y = 2`, want: `x = '<redacted>'`},
-		{name: "a backslash before a doubled quote", in: `x = 'a\'' AND y = 1`, want: `x = '<redacted>'`},
-		{name: "a national string reads both ways too", in: `x = N'O\'Brien' OR y = 1`, want: `x = N'<redacted>'`},
+		{name: "a string the two readings end apart runs to the end", in: `x = 'O\'Brien' OR y = 1`, want: `x = '<redacted>`},
+		{name: "a backslash before its closing quote", in: `x = 'a\' AND y = 2`, want: `x = '<redacted>`},
+		{name: "a backslash before a doubled quote", in: `x = 'a\'' AND y = 1`, want: `x = '<redacted>`},
+		{name: "a national string reads both ways too", in: `x = N'O\'Brien' OR y = 1`, want: `x = N'<redacted>`},
 		{name: "an escaped backslash ends both readings at one quote", in: `x = 'C:\\' AND y = 2`, want: `x = '<redacted>' AND y = <redacted>`},
 		{name: "a backslash with no quote after it", in: `x = 'a\b' AND y = 2`, want: `x = '<redacted>' AND y = <redacted>`},
 		{name: "an escape string reads one way", in: `x = E'O\'Brien' OR y = 1`, want: `x = E'<redacted>' OR y = <redacted>`},
 		{name: "a Unicode string reads one way", in: `x = U&'\0041' AND y = 1`, want: `x = U&'<redacted>' AND y = <redacted>`},
 		{name: "a dollar-quoted string reads one way", in: `x = $$a\$$ AND y = 1`, want: `x = $$<redacted>$$ AND y = <redacted>`},
-		{name: "a plan's constant ending in a backslash runs to the end", in: `((note)::text = 'C:\'::text)`, want: `((note)::text = '<redacted>'`},
+		{name: "a plan's constant ending in a backslash runs to the end", in: `((note)::text = 'C:\'::text)`, want: `((note)::text = '<redacted>`},
 
 		// measured on postgres:18, 2026-09-27: a Query Text over four lines
 		{
@@ -918,7 +921,7 @@ func TestRedactPlanReplacesGroupingSetKeysAndSamplingArguments(t *testing.T) {
 func TestRedactPlanReplacesAnItemThePlanLeavesOpen(t *testing.T) {
 	got, redacted := redactXMLItem("        <Item>(note || 'a\nalice@example.com", "Output")
 
-	assert.Equal(t, "        <Item>(note || '&lt;redacted&gt;'", got)
+	assert.Equal(t, "        <Item>(note || '&lt;redacted&gt;", got)
 	assert.Equal(t, 1, redacted)
 }
 

@@ -364,11 +364,12 @@ MySQL reads one, directly after `SELECT`, `INSERT`, `REPLACE`, `UPDATE` or
 `DELETE`; anywhere else `/*+` is a comment and loses its text. An
 executable comment (`/*! … */`) is SQL the server runs, and loses its values as
 the rest of the statement does. A string, a comment or a backtick name the end
-of the text leaves open is replaced to the end. Where a
+of the text leaves open is replaced to the end, and keeps only its opening quote
+or marker (`'<redacted>`, `/*<redacted>`), since the text never closed it. Where a
 string ends depends on the session's `NO_BACKSLASH_ESCAPES`, which no statement
 records: `'O\'Brien'` is one string with it off and a string and a word with it
 on. A string the two readings end at different quotes, as they do that one, is
-replaced to the end of the statement, since in one of them what follows it is a
+replaced to the end of the statement as an open one is, since in one of them what follows it is a
 value. A statement that sets a credential - `CREATE USER`, `ALTER USER`, `SET
 PASSWORD`, `CHANGE REPLICATION SOURCE` and the like - is replaced past its first
 two words.

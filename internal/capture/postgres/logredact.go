@@ -508,23 +508,18 @@ func redactParameterValues(s string) (string, int) {
 			continue
 		}
 
-		out.WriteString("'" + redactedValue + "'")
+		n, closed := quotedSpan(s)
+
+		out.WriteString(redactedString(closed))
 		redacted++
 
-		s = s[quotedLength(s):]
+		s = s[n:]
 	}
 }
 
-// quotedLength is the length of the SQL string literal s opens with, both quotes
-// included and a doubled quote read as one inside it; an unterminated one runs to
-// the end.
-func quotedLength(s string) int {
-	n, _ := quotedSpan(s)
-
-	return n
-}
-
-// quotedSpan is quotedLength and whether the literal closes.
+// quotedSpan is the length of the SQL string literal s opens with, both quotes included
+// and a doubled quote read as one inside it, and whether it closes; an unterminated one
+// runs to the end.
 func quotedSpan(s string) (int, bool) {
 	for i := 1; i < len(s); i++ {
 		if s[i] != '\'' {

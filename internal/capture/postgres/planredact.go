@@ -413,26 +413,34 @@ func redactLiterals(s string) (string, int) {
 
 		switch c := s[i]; {
 		case c == '\'':
-			out.WriteString("'" + redactedValue + "'")
+			n, closed := plainStringSpan(s[i:])
+
+			out.WriteString(redactedString(closed))
 			redacted++
-			i += plainStringLength(s[i:])
+			i += n
 
 		case !afterName && stringPrefix(s[i:]) > 0:
 			prefix := stringPrefix(s[i:])
 
-			out.WriteString(s[i:i+prefix] + "'" + redactedValue + "'")
-			redacted++
+			var (
+				n      int
+				closed bool
+			)
 
 			switch c {
 			case 'E', 'e':
-				i += prefix + escapedLength(s[i+prefix:])
+				n, closed = escapedSpan(s[i+prefix:])
 
 			case 'N', 'n':
-				i += prefix + plainStringLength(s[i+prefix:])
+				n, closed = plainStringSpan(s[i+prefix:])
 
 			default:
-				i += prefix + quotedLength(s[i+prefix:])
+				n, closed = quotedSpan(s[i+prefix:])
 			}
+
+			out.WriteString(s[i:i+prefix] + redactedString(closed))
+			redacted++
+			i += prefix + n
 
 		case c == '"':
 			n, closed := quotedIdentifierSpan(s[i:])
@@ -441,7 +449,7 @@ func redactLiterals(s string) (string, int) {
 				out.WriteString(s[i : i+n])
 			} else {
 				// A name the text leaves open may hold what follows it, so it goes to the end.
-				out.WriteString(`"` + redactedValue + `"`)
+				out.WriteString(`"` + redactedValue)
 				redacted++
 			}
 
@@ -462,12 +470,13 @@ func redactLiterals(s string) (string, int) {
 			body := s[i+len(tag):]
 			end := strings.Index(body, tag)
 
-			out.WriteString(tag + redactedValue + tag)
 			redacted++
 
 			if end < 0 {
+				out.WriteString(tag + redactedValue)
 				i = len(s)
 			} else {
+				out.WriteString(tag + redactedValue + tag)
 				i += len(tag) + end + len(tag)
 			}
 
@@ -567,26 +576,32 @@ func stringPrefix(s string) int {
 	return 0
 }
 
-// plainStringLength is the length of the '…' or N'…' literal s opens with, or all of s
-// when standard_conforming_strings, which the text doesn't record, could end it elsewhere.
-func plainStringLength(s string) int {
-	n := quotedLength(s)
-	if escapedLength(s) != n {
-		return len(s)
+// plainStringSpan is the length of the '…' or N'…' literal s opens with, or all of s when
+// standard_conforming_strings, which the text doesn't record, could end it elsewhere; and
+// whether both readings close it there.
+func plainStringSpan(s string) (int, bool) {
+	n, closed := quotedSpan(s)
+
+	m, escapedClosed := escapedSpan(s)
+	if m != n {
+		return len(s), false
 	}
 
-	return n
+	return n, closed && escapedClosed
 }
 
-// escapedLength is the length of the E'…' literal s opens with, where a backslash
-// escapes the character after it.
-func escapedLength(s string) int {
-	n, _ := escapedSpan(s)
+// redactedString is a replaced string literal. One that runs to the end of the text,
+// left open or read two ways, gets no closing quote: the text never closed it.
+func redactedString(closed bool) string {
+	if closed {
+		return "'" + redactedValue + "'"
+	}
 
-	return n
+	return "'" + redactedValue
 }
 
-// escapedSpan is escapedLength and whether the literal closes.
+// escapedSpan is the length of the E'…' literal s opens with, where a backslash escapes
+// the character after it, and whether it closes.
 func escapedSpan(s string) (int, bool) {
 	for i := 1; i < len(s); i++ {
 		switch s[i] {
