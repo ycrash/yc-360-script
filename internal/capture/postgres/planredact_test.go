@@ -742,6 +742,13 @@ func TestRedactLiterals(t *testing.T) {
 		{name: "comments with no text stay", in: "SELECT /**/ 1 /* */ --\nFROM t --", want: "SELECT /**/ <redacted> /* */ --\nFROM t --"},
 		{name: "the agent's own comment stays", in: "/* yCrash-DB-Agent */ SELECT 1", want: "/* yCrash-DB-Agent */ SELECT <redacted>"},
 		{name: "any other text in a comment goes", in: "/* yCrash-DB-Agent user=alice */ SELECT 1", want: "/*<redacted>*/ SELECT <redacted>"},
+		{
+			// as pg_stat_statements on 18.7 writes a list it kept one constant of
+			name: "pg_stat_statements' own mark for the rest of a list stays",
+			in:   "SELECT * FROM t WHERE id IN ($1 /*, ... */) AND note = $2 AND qty = 5",
+			want: "SELECT * FROM t WHERE id IN ($1 /*, ... */) AND note = $2 AND qty = <redacted>",
+		},
+		{name: "a comment that only resembles it goes", in: "SELECT 1 /*, ... alice */ /* , ... */", want: "SELECT <redacted> /*<redacted>*/ /*<redacted>*/"},
 		{name: "comment markers inside a string or a name are not comments", in: `SELECT '-- /* x' AS "a--b/*c"`, want: `SELECT '<redacted>' AS "a--b/*c"`},
 		{name: "a quote left open runs to the end", in: `x = 'abc`, want: `x = '<redacted>`},
 		{name: "so does an escape string, with no closing quote either", in: `x = E'abc`, want: `x = E'<redacted>`},

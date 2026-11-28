@@ -744,7 +744,9 @@ replaced whole, never dropped. What goes and what stays:
   dollar-quoted string and goes whole. A comment keeps its markers and loses its
   text, `/*<redacted>*/` and `--<redacted>`, since an application can write a user
   or a request into one; a hint (`/*+ … */`) is a comment too. A comment with no
-  text, and the agent's own `/* yCrash-DB-Agent */`, stay. A string, a comment or a
+  text, the agent's own `/* yCrash-DB-Agent */`, and the mark `pg_stat_statements`
+  writes from 18 for the constants of a list it kept one of (`IN ($1 /*, ... */)`,
+  the extension's own text) stay. A string, a comment or a
   quoted name the end of the text leaves open is replaced to the end, and keeps
   only its opening quote or marker (`'<redacted>`, `/*<redacted>`), since the text
   never closed it. Where a plain or `N'…'`

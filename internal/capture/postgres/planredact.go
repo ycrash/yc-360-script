@@ -747,11 +747,15 @@ func dollarTag(s string) string {
 	return ""
 }
 
+// listMark is what pg_stat_statements writes, from 18, for the constants of a list it kept
+// only the first of: IN ($1 /*, ... */). It is the extension's own text and holds no value.
+const listMark = "/*, ... */"
+
 // redactedComment replaces a comment's text and keeps its markers (closing is empty when
-// unclosed). An empty comment and the agent's own stay.
+// unclosed). An empty comment, the agent's own and pg_stat_statements' list mark stay.
 func redactedComment(comment, opening, closing string) (string, int) {
 	text := comment[len(opening) : len(comment)-len(closing)]
-	if comment == agentComment || strings.TrimSpace(text) == "" {
+	if comment == agentComment || comment == listMark || strings.TrimSpace(text) == "" {
 		return comment, 0
 	}
 
