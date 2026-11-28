@@ -751,6 +751,9 @@ type logTail struct {
 	// given up, so the rest of it is dropped rather than read as a line of its own.
 	midLine bool
 
+	// entry is the stderr entry the read position is in, as far as the tail knows it.
+	entry stderrPosition
+
 	// written counts everything this collector puts in the file, headers
 	// included, against MaxArtifactBytes.
 	written int64
@@ -801,6 +804,9 @@ type tailRead struct {
 	// replaced.
 	redaction *logRedaction
 	redacted  int
+
+	// entry is where the stderr matcher stands, carried from one read to the next.
+	entry stderrPosition
 }
 
 func (r *tailRead) body() []byte { return bytes.Join(r.events, nil) }
@@ -1189,24 +1195,64 @@ func (t *logTail) open(source logSource, from openFrom) error {
 	t.lostPath, t.lostOffset = "", 0
 
 	t.head = t.readHead()
-	t.midLine = !t.atLineStart()
+	t.findPosition(source.format)
 
 	return nil
 }
 
-// atLineStart reports whether the read position follows a newline or opens the file.
-func (t *logTail) atLineStart() bool {
+// positionLookBack is how far before the read position the tail looks for the entry it is in.
+const positionLookBack = 64 << 10
+
+// findPosition reads the lines before the read position: whether it is inside one, and,
+// in stderr, which entry it is in. A file opens between entries.
+func (t *logTail) findPosition(format logFormat) {
+	t.midLine, t.entry = false, stderrPosition{known: t.offset == 0}
+
 	if t.offset == 0 {
-		return true
+		return
 	}
 
-	before := make([]byte, 1)
+	before := make([]byte, min(t.offset, positionLookBack))
 
-	if n, _ := t.file.ReadAt(before, t.offset-1); n == 1 {
-		return before[0] == '\n'
+	n, _ := t.file.ReadAt(before, t.offset-int64(len(before)))
+	if n < len(before) {
+		return
 	}
 
-	return true
+	t.midLine = before[n-1] != '\n'
+
+	if format != logFormatStderr {
+		return
+	}
+
+	// The look-back opens the file, or else inside a line, which says nothing.
+	at := stderrPosition{known: int64(n) == t.offset}
+
+	if !at.known {
+		start := bytes.IndexByte(before, '\n')
+		if start < 0 {
+			return
+		}
+
+		before = before[start+1:]
+	}
+
+	for len(before) > 0 {
+		line, rest, whole := bytes.Cut(before, []byte("\n"))
+		if !whole {
+			at = at.after(string(line))
+
+			break
+		}
+
+		if entry, opens := openStderrEntry(string(line), at); opens {
+			at = stderrPosition{prefix: entry.prefix, known: true}
+		}
+
+		before = rest
+	}
+
+	t.entry = at
 }
 
 func (t *logTail) closeFile() {
@@ -1338,7 +1384,7 @@ func (t *logTail) readOpenFile(read *tailRead, deadline time.Time) {
 		read.scanTruncated = true
 		read.skipped += size - t.offset
 		t.offset = size
-		t.midLine = !t.atLineStart()
+		t.findPosition(t.source.format)
 
 		return
 	}
@@ -1385,7 +1431,7 @@ func (t *logTail) checkTruncation(read *tailRead, size int64) {
 
 	t.offset = 0
 	t.head = head
-	t.midLine = false
+	t.midLine, t.entry = false, stderrPosition{known: true}
 	read.truncated = true
 }
 
@@ -1406,7 +1452,10 @@ func (t *logTail) flushPending(read *tailRead) {
 	}
 
 	// The rest of a line cut here belongs to what was just written or dropped.
-	t.midLine = t.pending[len(t.pending)-1] != '\n'
+	if cut := t.pending[bytes.LastIndexByte(t.pending, '\n')+1:]; len(cut) > 0 {
+		t.midLine = true
+		t.entry = t.entry.after(string(cut))
+	}
 
 	t.pending = nil
 	t.pendingIsEvent = false
@@ -1442,7 +1491,11 @@ func (t *logTail) consume(read *tailRead, chunk []byte) {
 		data = append(bytes.Clone(t.pending), chunk...)
 	}
 
+	read.entry = t.entry
+
 	events, pending, pendingIsEvent, matched := matchEvents(data, t.source.format, t.match, read)
+
+	t.entry = read.entry
 
 	read.events = append(read.events, events...)
 	read.matched += matched
@@ -1471,9 +1524,9 @@ func matchEvents(data []byte, format logFormat, m eventMatch, read *tailRead) (
 	return matchStderr(data, m, read)
 }
 
-// matchStderr's boundary rule: an event is the primary line plus every following TAB-continued or secondary-field line, stopping at the first that's neither.
+// matchStderr's boundary rule: an entry is its first line plus every following TAB-continued or secondary-field line, stopping at the first that's neither.
 // Continuation lines are TAB-prefixed regardless of log_line_prefix (measured); the report continues past DETAIL into HINT/CONTEXT/STATEMENT, the two lines a DBA reads first.
-// Ambiguous lines are treated as part of the current event: over-copying loses nothing, under-copying loses evidence permanently.
+// Every entry's bounds are followed, the ones the matcher doesn't take included, so a line is only ever read as part of the entry it belongs to.
 func matchStderr(data []byte, m eventMatch, read *tailRead) (
 	events [][]byte, pending []byte, pendingIsEvent bool, matched int,
 ) {
@@ -1481,7 +1534,6 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 		inEvent    bool
 		eventStart int
 		eventLines int
-		prefix     string
 	)
 
 	pos := 0
@@ -1496,26 +1548,33 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 		line := string(data[lineStart : lineEnd-1])
 		pos = lineEnd
 
-		if inEvent {
-			if !isNewStderrEntry(line, prefix) {
-				eventLines++
-
-				if eventLines >= MaxEventLines || lineEnd-eventStart >= MaxEventBytes {
-					events = appendEvent(events, data[eventStart:lineEnd], logFormatStderr, read)
-					matched++
-					inEvent = false
-				}
-
+		entry, opens := openStderrEntry(line, read.entry)
+		if !opens {
+			if !inEvent {
 				continue
 			}
 
+			eventLines++
+
+			if eventLines >= MaxEventLines || lineEnd-eventStart >= MaxEventBytes {
+				events = appendEvent(events, data[eventStart:lineEnd], logFormatStderr, read)
+				matched++
+				inEvent = false
+			}
+
+			continue
+		}
+
+		if inEvent {
 			events = appendEvent(events, data[eventStart:lineStart], logFormatStderr, read)
 			matched++
 			inEvent = false
 		}
 
-		if found, ok := m.matchStderrLine(line); ok {
-			inEvent, eventStart, eventLines, prefix = true, lineStart, 1, found
+		read.entry = stderrPosition{prefix: entry.prefix, known: true}
+
+		if m.matchesStderr(entry.severity, entry.message) {
+			inEvent, eventStart, eventLines = true, lineStart, 1
 		}
 	}
 
@@ -1526,26 +1585,108 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 	return events, bytes.Clone(data[pos:]), false, matched
 }
 
-// matchStderrLine derives the report's prefix by finding the severity keyword.
-// Every line of a report shares the identical expanded prefix, so log_line_prefix itself never needs parsing.
-// A line that continues an entry opens none: it is a statement's, a plan's or a bind
-// value's text, where a level's keyword is part of a value.
-func (m eventMatch) matchStderrLine(line string) (prefix string, ok bool) {
+// stderrPosition is where a tail stands in a stderr log: the expanded log_line_prefix of
+// the entry its last line belongs to, and whether it knows that entry at all. It does not
+// right after opening in the middle of a file whose earlier lines told it nothing.
+type stderrPosition struct {
+	prefix string
+	known  bool
+}
+
+// stderrEntry is an entry's first line as read: the prefix before its level, the level,
+// and the message after it.
+type stderrEntry struct {
+	prefix, severity, message string
+}
+
+// openStderrEntry reads line as an entry's first line, false when it continues the entry
+// at. A continuing line is TAB-indented, or carries its entry's prefix and then a field's
+// keyword: a level's keyword in a statement, or a field's keyword in another session's
+// prefix (%a, %u and %d are the client's text), changes neither.
+func openStderrEntry(line string, at stderrPosition) (stderrEntry, bool) {
 	if strings.HasPrefix(line, "\t") {
-		return "", false
+		return stderrEntry{}, false
 	}
 
-	at, severity, message := stderrSeverity(line)
+	if n := prefixLength(line, at.prefix); at.known && n >= 0 {
+		rest := line[n:]
 
-	if at < 0 || !m.matchesStderr(severity, message) {
-		return "", false
+		if _, ok := keywordAt(rest, secondaryKeywords); ok {
+			return stderrEntry{}, false
+		}
+
+		for _, keyword := range severityKeywords {
+			if message, ok := keywordAt(rest, []string{keyword}); ok {
+				return stderrEntry{prefix: line[:n], severity: keyword, message: message}, true
+			}
+		}
 	}
 
-	if secondary := keywordIndex(line, secondaryKeywords); secondary >= 0 && secondary < at {
-		return "", false
+	level, severity, message := stderrSeverity(line)
+	if level < 0 {
+		return stderrEntry{}, false
 	}
 
-	return line[:at], true
+	// A field's keyword first: the field of an entry that opened before the tail's first
+	// line, unless the tail knows the entry it is in, which this line then does not carry.
+	if field := keywordIndex(line, secondaryKeywords); field >= 0 && field < level && !at.known {
+		return stderrEntry{}, false
+	}
+
+	return stderrEntry{prefix: line[:level], severity: severity, message: message}, true
+}
+
+// after is the position once line, a line the tail gives up before its end, is passed:
+// unknown when the part read does not say whether it opens an entry or continues this one.
+func (at stderrPosition) after(line string) stderrPosition {
+	if entry, opens := openStderrEntry(line, at); opens {
+		return stderrPosition{prefix: entry.prefix, known: true}
+	}
+
+	if strings.HasPrefix(line, "\t") {
+		return at
+	}
+
+	if n := prefixLength(line, at.prefix); at.known && n >= 0 {
+		if _, ok := keywordAt(line[n:], secondaryKeywords); ok {
+			return at
+		}
+	}
+
+	return stderrPosition{}
+}
+
+// prefixLength is how much of line is prefix, a run of digits equal to any other: %l
+// numbers each line of an entry apart. -1 when line does not open with prefix.
+func prefixLength(line, prefix string) int {
+	i, j := 0, 0
+
+	for j < len(prefix) {
+		if i >= len(line) {
+			return -1
+		}
+
+		if isDigit(prefix[j]) && isDigit(line[i]) {
+			for j < len(prefix) && isDigit(prefix[j]) {
+				j++
+			}
+
+			for i < len(line) && isDigit(line[i]) {
+				i++
+			}
+
+			continue
+		}
+
+		if line[i] != prefix[j] {
+			return -1
+		}
+
+		i++
+		j++
+	}
+
+	return i
 }
 
 // stderrSeverity finds the earliest severity keyword in a line and returns where it
@@ -1569,35 +1710,6 @@ func stderrSeverity(line string) (at int, severity, message string) {
 	}
 
 	return at, severity, message
-}
-
-// isNewStderrEntry: a line without the report's prefix is a different entry by construction (the prefix holds a timestamp), judged by scanning the whole line.
-// Secondary keyword checked first so text like "...ERROR:" inside a DETAIL line doesn't falsely end the event.
-func isNewStderrEntry(line, prefix string) bool {
-	if strings.HasPrefix(line, "\t") {
-		return false
-	}
-
-	if strings.HasPrefix(line, prefix) {
-		rest := line[len(prefix):]
-
-		if _, ok := keywordAt(rest, secondaryKeywords); ok {
-			return false
-		}
-
-		_, ok := keywordAt(rest, severityKeywords)
-
-		return ok
-	}
-
-	severity := keywordIndex(line, severityKeywords)
-	secondary := keywordIndex(line, secondaryKeywords)
-
-	if secondary >= 0 && (severity < 0 || secondary < severity) {
-		return false
-	}
-
-	return severity >= 0
 }
 
 // csvlog column indices, stable across PG 14-18 (26 columns; the two added in 14 are the last two).

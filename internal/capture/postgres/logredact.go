@@ -676,17 +676,17 @@ func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f st
 	return redacted
 }
 
-// stderrFieldLine reports whether a line opens a secondary field, as isNewStderrEntry
-// reads one: at the entry's own prefix, or, on a line without it, at the earliest
-// keyword, since %l in log_line_prefix numbers each line of an entry apart.
+// stderrFieldLine reports whether a line opens a secondary field, as openStderrEntry
+// reads one: at the entry's own prefix, whose digits %l changes from line to line, or,
+// on a line without it, at the earliest keyword.
 func stderrFieldLine(body, prefix string) (kind logField, head, text string, ok bool) {
 	if strings.HasPrefix(body, "\t") {
 		return 0, "", "", false
 	}
 
-	at := len(prefix)
+	at := prefixLength(body, prefix)
 
-	if !strings.HasPrefix(body, prefix) {
+	if at < 0 {
 		at = keywordIndex(body, secondaryKeywords)
 		if at < 0 {
 			return 0, "", "", false

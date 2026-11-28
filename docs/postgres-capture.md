@@ -1106,7 +1106,14 @@ a record may continue on indented `DETAIL`, `HINT` or `CONTEXT` lines, and only
 the next prefix says it has stopped. A line that continues a record never starts
 one, so a level's keyword inside a statement, a plan or a bind value
 (`'ERROR: …'`) is that record's text and nothing more; the same holds for what is
-left of a line the tail cut, or opened in the middle of. So on a quiet server the last record in
+left of a line the tail cut, or opened in the middle of. The tail follows every
+record's bounds, the ones it does not copy included, and learns the record it opens
+in from the lines just before the window. A field's keyword in another session's
+prefix, which `%a`, `%u` and `%d` take from the client (an `application_name` of
+`worker DETAIL:`), therefore neither hides that session's records nor merges them
+into the one before. A *level's* keyword there (`worker ERROR:`) still does hide
+them in the stderr format, since nothing tells it from the record's own; csvlog and
+jsonlog carry the level in its own field and are not affected. So on a quiet server the last record in
 the file — a `checkpoint complete:` line with nothing logged after it — stays
 held, and the samples in between read `matched=0`, until something else is
 logged or the window closes; the closing `drain=true` read flushes whatever is

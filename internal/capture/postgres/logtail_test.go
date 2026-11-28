@@ -1637,3 +1637,51 @@ func TestTailStartsReadingAtALineStart(t *testing.T) {
 	events, _ = tail.readEvents(context.Background(), q, time.Time{})
 	assert.Empty(t, events, "the rest of the line the skipped scan landed in")
 }
+
+// The tail learns which entry it opens in from the lines before the window, so the first
+// entry it reads is taken even when its prefix holds a field's keyword.
+func TestTailLearnsTheEntryItOpensIn(t *testing.T) {
+	dir := newLogDir(t)
+	dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+
+	q := deniedQuerier(dir.settings())
+
+	tail := newLogTail("pg_errors", errorMatch)
+	tail.redaction = &logRedaction{}
+
+	dir.append(plainPrefixLog)
+	require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+	defer tail.closeFile()
+
+	dir.append(keywordPrefixErrors + plainPrefixLog)
+
+	events, _ := tail.readEvents(context.Background(), q, time.Time{})
+
+	require.Len(t, events, 2)
+	assert.Contains(t, string(events[0]), `"g_px_only_one"`)
+	assert.NotContains(t, string(bytes.Join(events, nil)), "alice")
+}
+
+// A window that opens between the lines of an entry reads its remaining lines as that
+// entry's, whatever their text holds.
+func TestTailOpensInsideAnEntry(t *testing.T) {
+	dir := newLogDir(t)
+	dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+
+	q := deniedQuerier(dir.settings())
+
+	tail := newLogTail("pg_errors", errorMatch)
+	tail.redaction = &logRedaction{}
+
+	dir.append(plainPrefixLog + "2026-11-28 14:09:26.946 UTC [74] worker DETAIL: LOG:  duration: 3.100 ms  statement: UPDATE jobs\n")
+	require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+	defer tail.closeFile()
+
+	dir.append("\t  SET last_error = 'ERROR: alice';\n" +
+		"2026-11-28 14:09:26.946 UTC [74] worker DETAIL: DETAIL:  Parameters: $1 = 'ERROR: alice'\n" + plainPrefixLog)
+
+	events, _ := tail.readEvents(context.Background(), q, time.Time{})
+	assert.Empty(t, events)
+}

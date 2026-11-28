@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -410,6 +411,93 @@ func TestErrorMatchTakesNothingFromTheRestOfACutEntry(t *testing.T) {
 	require.Equal(t, 1, matched, "the entry, up to the cap")
 	assert.Equal(t, MaxEventLines, strings.Count(string(events[0]), "\n"))
 	assert.NotContains(t, string(events[0]), "card declined")
+}
+
+// Measured on 17.12 with application_name 'worker DETAIL:' and %a in log_line_prefix: the
+// expanded prefix holds a field's keyword before the level's. The second prefix has %l too,
+// which numbers each line of an entry apart.
+const (
+	plainPrefixError = "2026-11-28 14:09:26.917 UTC [73] psql ERROR:  division by zero\n" +
+		"2026-11-28 14:09:26.917 UTC [73] psql STATEMENT:  SELECT 1/0;\n"
+
+	keywordPrefixErrors = "2026-11-28 14:09:26.946 UTC [74] worker DETAIL: ERROR:  duplicate key value violates unique constraint \"g_px_only_one\"\n" +
+		"2026-11-28 14:09:26.946 UTC [74] worker DETAIL: DETAIL:  Key (id)=(530971) already exists.\n" +
+		"2026-11-28 14:09:26.946 UTC [74] worker DETAIL: STATEMENT:  INSERT INTO g_px VALUES (530971, 'alice@example.com');\n" +
+		"2026-11-28 14:09:26.948 UTC [74] worker DETAIL: ERROR:  invalid input syntax for type integer: \"ERROR: alice\" at character 8\n" +
+		"2026-11-28 14:09:26.948 UTC [74] worker DETAIL: STATEMENT:  SELECT 'ERROR: alice'::int;\n"
+
+	numberedPrefixError = "2026-11-28 14:11:01.216 UTC [95-1] psql ERROR:  division by zero\n" +
+		"2026-11-28 14:11:01.216 UTC [95-2] psql STATEMENT:  SELECT 1/0;\n"
+
+	numberedKeywordPrefixErrors = "2026-11-28 14:11:01.243 UTC [96-1] worker DETAIL: ERROR:  duplicate key value violates unique constraint \"g_px_only_one\"\n" +
+		"2026-11-28 14:11:01.243 UTC [96-2] worker DETAIL: DETAIL:  Key (id)=(530971) already exists.\n" +
+		"2026-11-28 14:11:01.243 UTC [96-3] worker DETAIL: STATEMENT:  INSERT INTO g_px VALUES (530971, 'alice@example.com');\n" +
+		"2026-11-28 14:11:01.244 UTC [96-4] worker DETAIL: ERROR:  invalid input syntax for type integer: \"ERROR: alice\" at character 8\n" +
+		"2026-11-28 14:11:01.244 UTC [96-5] worker DETAIL: STATEMENT:  SELECT 'ERROR: alice'::int;\n"
+
+	plainPrefixLog    = "2026-11-28 14:09:20.000 UTC [62]  LOG:  checkpoint starting: time\n"
+	numberedPrefixLog = "2026-11-28 14:11:00.000 UTC [62-7]  LOG:  checkpoint starting: time\n"
+)
+
+// An entry is its first line and the lines that carry its prefix and then a field's
+// keyword. A field's keyword inside another session's prefix makes its entries neither
+// part of the entry before nor less than entries.
+func TestErrorMatchTakesAnEntryWhosePrefixHoldsAFieldKeyword(t *testing.T) {
+	for name, tc := range map[string]struct {
+		log     string
+		entries int
+	}{
+		"after a line that is no error":       {plainPrefixLog + keywordPrefixErrors, 2},
+		"after another session's error":       {plainPrefixError + keywordPrefixErrors, 3},
+		"numbered, after a line no error":     {numberedPrefixLog + numberedKeywordPrefixErrors, 2},
+		"numbered, after another's error":     {numberedPrefixError + numberedKeywordPrefixErrors, 3},
+		"where the file opens with the entry": {keywordPrefixErrors, 2},
+	} {
+		read := &tailRead{redaction: &logRedaction{}}
+		read.entry.known = name == "where the file opens with the entry"
+
+		events, _, _, matched := matchEvents([]byte(tc.log+plainPrefixLog), logFormatStderr, errorMatch, read)
+		body := string(bytes.Join(events, nil))
+
+		assert.Equal(t, tc.entries, matched, name)
+		assert.Equal(t, 1, strings.Count(body, `"g_px_only_one"`), name)
+		assert.Contains(t, body, "DETAIL:  Key (id)=(<redacted>) already exists.", name)
+		assert.Contains(t, body, "STATEMENT:  INSERT INTO g_px VALUES (<redacted>, '<redacted>');", name)
+		assert.Contains(t, body, `invalid input syntax for type integer: "<redacted>" at character 8`, name)
+		assert.Contains(t, body, "STATEMENT:  SELECT '<redacted>'::int;", name)
+		assert.NotContains(t, body, "alice", name)
+		assert.NotContains(t, body, "530971", name)
+	}
+}
+
+// Before the tail has read any entry's first line it cannot tell such an entry from the
+// field of one that opened earlier, so it takes neither.
+func TestErrorMatchTakesNoAmbiguousLineBeforeItKnowsAnEntry(t *testing.T) {
+	read := &tailRead{redaction: &logRedaction{}}
+
+	events, _, _, matched := matchEvents([]byte(keywordPrefixErrors+plainPrefixLog), logFormatStderr, errorMatch, read)
+	assert.Zero(t, matched)
+	assert.Empty(t, events)
+
+	events, _, _, matched = matchEvents([]byte(keywordPrefixErrors+plainPrefixLog), logFormatStderr, errorMatch, read)
+	assert.Equal(t, 2, matched, "the same lines once an entry is known")
+	assert.NotContains(t, string(bytes.Join(events, nil)), "alice")
+}
+
+func TestPrefixLengthComparesDigitRunsAsEqual(t *testing.T) {
+	for _, tc := range []struct {
+		line, prefix string
+		want         int
+	}{
+		{"2026-11-28 14:11:01.243 UTC [96-3] worker STATEMENT:  x", "2026-11-28 14:11:01.243 UTC [96-1] worker ", 42},
+		{"2026-11-28 14:11:02.001 UTC [1043-12] worker STATEMENT:  x", "2026-11-28 14:11:01.243 UTC [96-1] worker ", 45},
+		{"2026-11-28 14:11:01.243 UTC [96-3] psql STATEMENT:  x", "2026-11-28 14:11:01.243 UTC [96-1] worker ", -1},
+		{"\tcontinued", "2026-11-28 14:11:01.243 UTC [96-1] ", -1},
+		{"STATEMENT:  x", "", 0},
+		{"short", "longer prefix ", -1},
+	} {
+		assert.Equal(t, tc.want, prefixLength(tc.line, tc.prefix), tc.line)
+	}
 }
 
 // Constructed, not measured: a PANIC takes the server down, and the matrix servers are shared.
