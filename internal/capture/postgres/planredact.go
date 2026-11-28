@@ -120,8 +120,9 @@ func planFormat(lines []string) func([]string) ([]string, int) {
 }
 
 // redactTextPlan: a property is one line, except auto_explain's Query Text, whose SQL
-// keeps its own line breaks and runs to the parameters or the plan's first node. A
-// Query Text with no node after it is taken to run to the end.
+// keeps its own line breaks and runs to the parameters or the plan's first node, past a
+// line that only looks like one while the SQL is inside a string or comment. A Query Text
+// with no node after it is taken to run to the end.
 func redactTextPlan(lines []string) ([]string, int) {
 	out := make([]string, 0, len(lines))
 	redacted := 0
@@ -138,12 +139,10 @@ func redactTextPlan(lines []string) ([]string, int) {
 		end := i + 1
 
 		if label == "Query Text" {
-			for end < len(lines) && !planNode.MatchString(lines[end]) &&
-				!strings.HasPrefix(strings.TrimSpace(lines[end]), planParametersLabel+": ") {
+			for end < len(lines) && (!endsQueryText(lines[end]) || endsOpen(value)) {
+				value += "\n" + lines[end]
 				end++
 			}
-
-			value = strings.Join(append([]string{value}, lines[i+1:end]...), "\n")
 		}
 
 		// A constant can hold a line break, and the lines after it are still the value.
@@ -161,6 +160,12 @@ func redactTextPlan(lines []string) ([]string, int) {
 	}
 
 	return out, redacted
+}
+
+// endsQueryText reports a line that follows auto_explain's Query Text in a text plan:
+// the parameters, or the plan's first node.
+func endsQueryText(line string) bool {
+	return planNode.MatchString(line) || strings.HasPrefix(strings.TrimSpace(line), planParametersLabel+": ")
 }
 
 // redactJSONPlan: every string on a listed property's line is one value, a list's

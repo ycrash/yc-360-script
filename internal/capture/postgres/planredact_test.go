@@ -926,6 +926,38 @@ func TestRedactPlanReplacesAnItemThePlanLeavesOpen(t *testing.T) {
 	assert.Equal(t, 1, redacted)
 }
 
+// As 17.12 logged a statement whose string holds a line that looks like a plan's node and
+// closes on it: the SQL runs on to the first node line it is not inside a string at.
+func TestRedactPlanReadsAQueryTextPastANodeLineInsideAString(t *testing.T) {
+	plan := "Query Text: SELECT count(*) FROM g_jobs WHERE note = 'Seq Scan on t\n" +
+		"  x  (cost=0.00..1.00 rows=1)' OR note = 'alice@example.com'\n" +
+		"   OR note = 'bob@example.com' OR id = 530905;\n" +
+		"Aggregate  (cost=51.01..51.02 rows=1 width=8)\n" +
+		"  ->  Seq Scan on g_jobs  (cost=0.00..51.00 rows=4 width=0)\n" +
+		"        Filter: ((note = 'Seq Scan on t\n" +
+		"  x  (cost=0.00..1.00 rows=1)'::text) OR (note = 'alice@example.com'::text) OR (id = 530905))"
+
+	got, redacted := redactPlan(plan)
+
+	assert.Equal(t, "Query Text: SELECT count(*) FROM g_jobs WHERE note = '<redacted>' OR note = '<redacted>'\n"+
+		"   OR note = '<redacted>' OR id = <redacted>;\n"+
+		"Aggregate  (cost=51.01..51.02 rows=1 width=8)\n"+
+		"  ->  Seq Scan on g_jobs  (cost=0.00..51.00 rows=4 width=0)\n"+
+		"        Filter: ((note = '<redacted>'::text) OR (note = '<redacted>'::text) OR (id = <redacted>))", got)
+	assert.Equal(t, 7, redacted)
+
+	parameters := "Query Text: SELECT '\nQuery Parameters: $1 = 5', note FROM t WHERE id = $1\n" +
+		"Query Parameters: $1 = '7'\n" +
+		"Seq Scan on t  (cost=0.00..19.75 rows=4 width=76)"
+
+	got, redacted = redactPlan(parameters)
+
+	assert.Equal(t, "Query Text: SELECT '<redacted>', note FROM t WHERE id = $1\n"+
+		"Query Parameters: $1 = '<redacted>'\n"+
+		"Seq Scan on t  (cost=0.00..19.75 rows=4 width=76)", got, "a parameters line inside a string is the string's too")
+	assert.Equal(t, 2, redacted)
+}
+
 // A logged plan past the tail's byte cap is cut wherever the cap fell. A JSON or YAML line
 // cut inside its string is still a value: replaced as far as it goes, and left open.
 func TestRedactPlanReplacesAStringTheCutLeftOpen(t *testing.T) {
