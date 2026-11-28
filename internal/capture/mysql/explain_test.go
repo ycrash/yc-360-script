@@ -445,10 +445,7 @@ func TestExplainSkipsAPreparedStatementsSample(t *testing.T) {
 // name, so every column of a table the plan builds for the statement is replaced.
 func TestRedactPlanReplacesTheColumnsOfATableTheStatementBuilt(t *testing.T) {
 	for _, name := range []string{"plan_derived_my84.json", "plan_derived_my9.json"} {
-		plan, err := os.ReadFile(filepath.Join("testdata", name))
-		require.NoError(t, err)
-
-		got, _ := redactPlan(string(plan))
+		got, _ := redactPlan(readPlan(t, name))
 
 		for _, value := range []string{"alice", "4111", "bob@example.com", "max(id)", "concat(status"} {
 			assert.NotContains(t, got, value, name)
@@ -461,10 +458,7 @@ func TestRedactPlanReplacesTheColumnsOfATableTheStatementBuilt(t *testing.T) {
 		assert.Contains(t, got, "\"note\"", name)
 	}
 
-	old, err := os.ReadFile(filepath.Join("testdata", "plan_derived_my84.json"))
-	require.NoError(t, err)
-
-	got, n := redactPlan(string(old))
+	got, n := redactPlan(readPlan(t, "plan_derived_my84.json"))
 
 	assert.Contains(t, got, "\"used_columns\": [\n              \"<redacted>\",\n              \"<redacted>\",\n              \"<redacted>\"\n            ],")
 	assert.Contains(t, got, "\"attached_condition\": \"((`d`.`<redacted>` <> '<redacted>') and (`d`.`<redacted>` is not null))\"")
@@ -472,10 +466,7 @@ func TestRedactPlanReplacesTheColumnsOfATableTheStatementBuilt(t *testing.T) {
 	assert.Contains(t, got, "\"attached_condition\": \"(`gq`.`t`.`note` <> '<redacted>')\"", "a base table's column, qualified by its schema, stays")
 	assert.Equal(t, strings.Count(got, redactedValue), n)
 
-	current, err := os.ReadFile(filepath.Join("testdata", "plan_derived_my9.json"))
-	require.NoError(t, err)
-
-	got, n = redactPlan(string(current))
+	got, n = redactPlan(readPlan(t, "plan_derived_my9.json"))
 
 	assert.Contains(t, got, "select `t`.`id` AS `<redacted>`,`d`.`<redacted>` AS `<redacted>`,`d`.`<redacted>` AS `<redacted>`,")
 	assert.Contains(t, got, "\"condition\": \"((d.`<redacted>` <> '<redacted>') and (d.`<redacted>` is not null))\"")
@@ -484,6 +475,56 @@ func TestRedactPlanReplacesTheColumnsOfATableTheStatementBuilt(t *testing.T) {
 	assert.Contains(t, got, "\"lookup_references\": [\n              \"d.<redacted>\"\n            ],")
 	assert.Contains(t, got, "\"condition\": \"(t.note <> '<redacted>')\"", "a base table's column stays")
 	assert.Equal(t, strings.Count(got, redactedValue), n)
+}
+
+func readPlan(t *testing.T, name string) string {
+	t.Helper()
+
+	plan, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+
+	return string(plan)
+}
+
+// As my84 (8.4.13) and my9 (9.7.4) planned a statement that gives one alias, d, to a derived
+// table in one query block and to a base table in another. The derived table's columns go;
+// the base table's are the schema's and stay.
+func TestRedactPlanKeepsABaseTablesColumnsUnderAnAliasADerivedTableShares(t *testing.T) {
+	got, n := redactPlan(readPlan(t, "plan_alias_reuse_my84.json"))
+
+	assert.NotContains(t, got, "alice")
+	assert.NotContains(t, got, "bob@")
+	assert.Contains(t, got, "\"used_columns\": [\n          \"<redacted>\",\n          \"<redacted>\",\n          \"<redacted>\"\n        ],", "the derived table's")
+	assert.Contains(t, got, "\"used_key_parts\": [\n                  \"id\"\n                ],", "the base table's")
+	assert.Contains(t, got, "\"used_columns\": [\n                  \"id\",\n                  \"note\",\n                  \"status\"\n                ],")
+	assert.Contains(t, got, "<in_optimizer>(`d`.`<redacted>`,<exists>(<primary_index_lookup>(<cache>(`d`.`<redacted>`) in g_t on PRIMARY where "+
+		"((`gq`.`d`.`status` = '<redacted>') and (`gq`.`d`.`note` <> '<redacted>')))))")
+	assert.Equal(t, strings.Count(got, redactedValue), n)
+
+	got, n = redactPlan(readPlan(t, "plan_alias_reuse_my9.json"))
+
+	assert.NotContains(t, got, "alice")
+	assert.NotContains(t, got, "bob@")
+	assert.Contains(t, got, "\"used_columns\": [\n              \"<redacted>\",\n              \"<redacted>\",\n              \"<redacted>\"\n            ],", "the derived table's")
+	assert.Contains(t, got, "\"used_columns\": [\n                      \"id\",\n                      \"note\",\n                      \"status\"\n                    ],", "the base table's")
+	assert.Contains(t, got, "\"condition\": \"((d.`status` = '<redacted>') and (d.note <> '<redacted>'))\"",
+		"a column the base table is known to have stays under the shared alias")
+	assert.Contains(t, got, "\"filter_columns\": [\n                  \"d.`status`\",\n                  \"d.note\"\n                ]")
+	assert.Contains(t, got, "\"lookup_condition\": \"id = <cache>(d.<redacted>)\"", "one it is not known to have goes")
+	assert.Contains(t, got, "\"operation\": \"Sort: d.`<redacted>`\"")
+	assert.Equal(t, strings.Count(got, redactedValue), n)
+}
+
+// As both servers planned a recursive CTE: the part that reads the CTE back names it with
+// no plan of its own under it, and its columns are still the statement's.
+func TestRedactPlanReplacesTheColumnsOfARecursiveCTEWhereItReadsItself(t *testing.T) {
+	for _, name := range []string{"plan_recursive_my84.json", "plan_recursive_my9.json"} {
+		got, n := redactPlan(readPlan(t, name))
+
+		assert.NotContains(t, got, "alice", name)
+		assert.Equal(t, 2, strings.Count(got, `"table_name": "r"`), name)
+		assert.Equal(t, strings.Count(got, redactedValue), n, name)
+	}
 }
 
 // A column the statement names can be a plain word, as 'alice' AS `alice` is, and MySQL 9

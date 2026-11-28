@@ -1,0 +1,61 @@
+{
+  "query": "with recursive `r` as (/* select#2 */ select 1 AS `1`,'alice@example.com' AS `alice@example.com` union all /* select#3 */ select (`r`.`1` + 1) AS ```1`` + 1`,`r`.`alice@example.com` AS `alice@example.com` from `r` where (`r`.`1` < 5)) /* select#1 */ select `r`.`1` AS `1`,`r`.`alice@example.com` AS `alice@example.com` from `r`",
+  "query_plan": {
+    "inputs": [
+      {
+        "cte": true,
+        "inputs": [
+          {
+            "operation": "Rows fetched before execution",
+            "access_type": "rows_fetched_before_execution",
+            "estimated_rows": 1.0,
+            "estimated_total_cost": 0.0,
+            "estimated_first_row_cost": 0.0
+          },
+          {
+            "inputs": [
+              {
+                "operation": "Scan new records on r",
+                "table_name": "r",
+                "access_type": "scan_new_records",
+                "used_columns": [
+                  "1",
+                  "alice@example.com"
+                ],
+                "estimated_rows": 2.0,
+                "estimated_total_cost": 2.725
+              }
+            ],
+            "heading": "Repeat until convergence",
+            "condition": "(r.`1` < 5)",
+            "operation": "Filter: (r.`1` < 5)",
+            "access_type": "filter",
+            "estimated_rows": 1.0,
+            "filter_columns": [
+              "r.`1`"
+            ],
+            "estimated_total_cost": 2.725
+          }
+        ],
+        "operation": "Materialize recursive CTE r",
+        "recursive": true,
+        "access_type": "materialize",
+        "estimated_rows": 2.0,
+        "estimated_total_cost": 3.1858294930875575,
+        "estimated_first_row_cost": 3.1858294930875575
+      }
+    ],
+    "operation": "Table scan on r",
+    "table_name": "r",
+    "access_type": "table",
+    "used_columns": [
+      "1",
+      "alice@example.com"
+    ],
+    "estimated_rows": 2.0,
+    "estimated_total_cost": 5.710829493087557,
+    "estimated_first_row_cost": 4.448329493087558
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

@@ -396,7 +396,8 @@ none after its own text, so `'alice'` would come back as `` AS `alice` ``. The
 columns of a table the plan builds for the statement - a derived table, a CTE or
 a temporary table - are named by the statement in the same way, so the plan's
 lists of them and every reference to one (`` `d`.`<redacted>` ``, `d.<redacted>`)
-are replaced, and the table's own name kept; a base table's columns stay. A key a later version
+are replaced, and the table's own name kept; a base table's columns stay, also
+where another part of the statement gives a derived table the same alias. A key a later version
 adds is replaced until it is known to hold only names. When `EXPLAIN` fails on
 a sample, the server's message can quote the statement, so the block's `error=`
 is redacted as a replica's error is, from its first quote to its last. Each block counts its

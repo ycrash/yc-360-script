@@ -416,36 +416,61 @@ var (
 	planReferenceKeys = map[string]bool{"ref": true, "lookup_references": true}
 )
 
-// ownTables finds the tables a plan builds for its statement: a derived table, a CTE or a
-// temporary one. The statement names their columns, one without an alias after its
-// expression's text, so those names can hold values. It returns the tables' names and
-// which of the plan's objects, counted in the order they open, describe such a table.
-func ownTables(plan string) (names map[string]bool, nodes map[int]bool) {
+// planTables is what a first pass over a plan learns about the tables in it.
+type planTables struct {
+	// own names the tables the plan builds for its statement: a derived table, a CTE or a
+	// temporary one. The statement names their columns, one without an alias after its
+	// expression's text, so those names can hold values. ownNodes are the plan's objects
+	// that describe such a table, counted in the order objects open.
+	own      map[string]bool
+	ownNodes map[int]bool
+
+	// base holds the columns each base table is known to have, under the name the plan
+	// qualifies them with. A query block can give a base table the alias another block
+	// gives a derived one, and these columns are the schema's.
+	base map[string]map[string]bool
+}
+
+// planTable is one object of a plan that reads a table, as the object describes itself.
+type planTable struct {
+	ordinal      int
+	table, alias string
+	columns      []string
+
+	// nested: a plan sits under it. schema: it names the table's schema, which only the
+	// second JSON format does. operation: it is a node of that format. recursive: its
+	// query block, in the first format, is a CTE's recursive part.
+	nested, schema, operation, recursive bool
+}
+
+func readPlanTables(plan string) planTables {
 	type frame struct {
 		object bool
 		key    string
+		table  planTable
 
-		// What the object says of itself: the table it reads, whether a plan is nested
-		// under it, and whether the table has a schema.
-		ordinal        int
-		table          string
-		nested, schema bool
+		queryBlock, recursive bool
 	}
 
-	var stack []frame
-
-	tables := map[int]string{}
-	names = map[string]bool{}
-	ordinal := 0
+	var (
+		stack   []frame
+		found   []planTable
+		ordinal int
+	)
 
 	for i := 0; i < len(plan); {
 		switch c := plan[i]; c {
 		case '{', '[':
 			f := frame{object: c == '{'}
 
+			if top := len(stack) - 1; top >= 0 {
+				f.key = stack[top].key
+				f.queryBlock = f.object && stack[top].object && f.key == "query_block"
+			}
+
 			if f.object {
 				ordinal++
-				f.ordinal = ordinal
+				f.key, f.table.ordinal = "", ordinal
 			}
 
 			stack = append(stack, f)
@@ -456,13 +481,16 @@ func ownTables(plan string) (names map[string]bool, nodes map[int]bool) {
 				f := stack[top]
 				stack = stack[:top]
 
-				if f.table != "" {
-					tables[f.ordinal] = f.table
+				if f.table.table != "" {
+					for at := len(stack) - 1; at >= 0; at-- {
+						if stack[at].queryBlock {
+							f.table.recursive = stack[at].recursive
 
-					// A derived table or CTE carries its own plan; a temporary table's name is bracketed.
-					if f.nested && !f.schema || strings.HasPrefix(f.table, "<") {
-						names[f.table] = true
+							break
+						}
 					}
+
+					found = append(found, f.table)
 				}
 			}
 
@@ -474,29 +502,41 @@ func ownTables(plan string) (names map[string]bool, nodes map[int]bool) {
 			i = end
 
 			top := len(stack) - 1
-			if top < 0 || !stack[top].object {
+			if top < 0 {
 				continue
 			}
 
 			var text string
 			_ = json.Unmarshal([]byte(token), &text)
 
-			if followedByColon(plan, i) {
-				stack[top].key = text
+			f := &stack[top]
+
+			switch {
+			case f.object && followedByColon(plan, i):
+				f.key = text
 
 				switch text {
 				case "materialized_from_subquery", "inputs":
-					stack[top].nested = true
+					f.table.nested = true
 
 				case "schema_name":
-					stack[top].schema = true
+					f.table.schema = true
+
+				case "operation":
+					f.table.operation = true
+
+				case "recursive":
+					f.recursive = true
 				}
 
-				continue
-			}
+			case f.object && f.key == "table_name":
+				f.table.table = text
 
-			if stack[top].key == "table_name" {
-				stack[top].table = text
+			case f.object && f.key == "alias":
+				f.table.alias = text
+
+			case !f.object && planColumnKeys[f.key] && top > 0 && stack[top-1].object:
+				stack[top-1].table.columns = append(stack[top-1].table.columns, text)
 			}
 
 		default:
@@ -504,26 +544,54 @@ func ownTables(plan string) (names map[string]bool, nodes map[int]bool) {
 		}
 	}
 
-	nodes = map[int]bool{}
+	tables := planTables{own: map[string]bool{}, ownNodes: map[int]bool{}, base: map[string]map[string]bool{}}
 
-	for at, table := range tables {
-		if names[table] {
-			nodes[at] = true
+	// A derived table or a CTE carries the plan that fills it, and a temporary table's
+	// name is bracketed.
+	built := func(t planTable) bool {
+		return t.nested && !t.schema || strings.HasPrefix(t.table, "<")
+	}
+
+	for _, t := range found {
+		if built(t) {
+			tables.own[t.table] = true
 		}
 	}
 
-	return names, nodes
+	for _, t := range found {
+		// Where a CTE reads itself it has no plan under it, only its name.
+		if built(t) || tables.own[t.table] && !t.schema && (t.recursive || t.operation) {
+			tables.ownNodes[t.ordinal] = true
+
+			continue
+		}
+
+		name := t.alias
+		if name == "" {
+			name = t.table
+		}
+
+		if tables.base[name] == nil {
+			tables.base[name] = map[string]bool{}
+		}
+
+		for _, column := range t.columns {
+			tables.base[name][column] = true
+		}
+	}
+
+	return tables
 }
 
-// ownColumns matches a column qualified by one of names, as each plan format writes one:
-// `d`.`max(id)`, d.`max(id)` or d.total. Nil when there are no names.
-func ownColumns(names map[string]bool) *regexp.Regexp {
-	if len(names) == 0 {
+// ownColumn matches a column qualified by one of the plan's own tables, as each plan
+// format writes one: `d`.`max(id)`, d.`max(id)` or d.total. Nil when there are none.
+func (t planTables) ownColumn() *regexp.Regexp {
+	if len(t.own) == 0 {
 		return nil
 	}
 
-	quoted := make([]string, 0, len(names))
-	for name := range names {
+	quoted := make([]string, 0, len(t.own))
+	for name := range t.own {
 		quoted = append(quoted, regexp.QuoteMeta(name))
 	}
 
@@ -531,36 +599,50 @@ func ownColumns(names map[string]bool) *regexp.Regexp {
 
 	const nameChar = `[0-9A-Za-z_$\x{80}-\x{10FFFF}]`
 
-	return regexp.MustCompile("(^|[^0-9A-Za-z_$`.\\x{80}-\\x{10FFFF}])(`?(?:" + strings.Join(quoted, "|") + ")`?\\.)" +
+	return regexp.MustCompile("(^|[^0-9A-Za-z_$`.\\x{80}-\\x{10FFFF}])(`?)(" + strings.Join(quoted, "|") + ")(`?\\.)" +
 		"(`(?:[^`]|``)*`|" + nameChar + "+)")
 }
 
-// redactOwnColumns replaces each column columns matches and keeps the table it belongs to.
-func redactOwnColumns(columns *regexp.Regexp, s string) (string, int) {
-	if columns == nil {
+// redactColumns replaces each column that reference matches and keeps the table it is
+// qualified with. A column a base table of that name is known to have stays.
+func (t planTables) redactColumns(reference *regexp.Regexp, s string) (string, int) {
+	if reference == nil {
 		return s, 0
 	}
 
 	n := 0
 
-	s = columns.ReplaceAllStringFunc(s, func(reference string) string {
-		parts := columns.FindStringSubmatch(reference)
-		n++
+	s = reference.ReplaceAllStringFunc(s, func(found string) string {
+		parts := reference.FindStringSubmatch(found)
+		table, column := parts[3], parts[5]
 
-		if strings.HasPrefix(parts[3], "`") {
-			return parts[1] + parts[2] + "`" + redactedValue + "`"
+		quoted := strings.HasPrefix(column, "`")
+		if quoted {
+			column = strings.ReplaceAll(column[1:len(column)-1], "``", "`")
 		}
 
-		return parts[1] + parts[2] + redactedValue
+		if t.base[table][column] {
+			return found
+		}
+
+		n++
+
+		if quoted {
+			return parts[1] + parts[2] + table + parts[4] + "`" + redactedValue + "`"
+		}
+
+		return parts[1] + parts[2] + table + parts[4] + redactedValue
 	})
 
 	return s, n
 }
 
-// redactReference replaces the column of a table.column reference to one of names.
-func redactReference(reference string, names map[string]bool) (string, int) {
-	for name := range names {
-		if strings.HasPrefix(reference, name+".") {
+// redactReference replaces the column of a table.column reference to one of the plan's
+// own tables, as a lookup lists one, with no quoting.
+func (t planTables) redactReference(reference string) (string, int) {
+	for name := range t.own {
+		column, found := strings.CutPrefix(reference, name+".")
+		if found && !t.base[name][column] {
 			return name + "." + redactedValue, 1
 		}
 	}
@@ -597,8 +679,8 @@ func redactPlan(plan string) (string, int) {
 
 	var stack []frame
 
-	names, nodes := ownTables(plan)
-	columns := ownColumns(names)
+	tables := readPlanTables(plan)
+	reference := tables.ownColumn()
 
 	redacted := 0
 	ordinal := 0
@@ -614,7 +696,7 @@ func redactPlan(plan string) (string, int) {
 
 			if f.object {
 				ordinal++
-				f.own = nodes[ordinal]
+				f.own = tables.ownNodes[ordinal]
 			}
 
 			stack = append(stack, f)
@@ -659,10 +741,10 @@ func redactPlan(plan string) (string, int) {
 					text, n = redactedValue, 1
 
 				case planReferenceKeys[key]:
-					text, n = redactReference(text, names)
+					text, n = tables.redactReference(text)
 
 				default:
-					text, n = redactOwnColumns(columns, text)
+					text, n = tables.redactColumns(reference, text)
 				}
 
 				redacted += n
@@ -692,7 +774,7 @@ func redactPlan(plan string) (string, int) {
 				n += aliases
 			}
 
-			replaced, own := redactOwnColumns(columns, replaced)
+			replaced, own := tables.redactColumns(reference, replaced)
 			n += own
 
 			redacted += n
