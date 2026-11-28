@@ -522,3 +522,26 @@ func TestRedactPlanReplacesAnUnquotedColumnOfATableTheStatementBuilt(t *testing.
 	assert.Contains(t, got, `"operation": "Table scan on d"`)
 	assert.Equal(t, 6, n)
 }
+
+// The statement EXPLAIN runs is the application's, and the server's message can quote it:
+// as my84 (8.4.13) refused a sample written under another sql_mode.
+func TestExplainRedactsTheErrorItsStatementGot(t *testing.T) {
+	sq := &SlowQueries{Interval: time.Minute, read: 1}
+	sq.latest = []explainCandidate{{
+		schema: "app", digest: "d1", text: `SELECT note FROM t WHERE note = 'x\' AND 'alice@example.com' <> 'y' LIMIT 1`,
+	}}
+
+	q := (&fakeQuerier{}).
+		on("@@performance_schema_max_sql_text_length", fakeResult{columns: []string{"v"}, rows: [][]any{{1024}}}).
+		on("EXPLAIN FORMAT=JSON", fakeResult{err: serverError(1064, "You have an error in your SQL syntax; check the manual that "+
+			"corresponds to your MySQL server version for the right syntax to use near 'alice@example.com' <> 'y' LIMIT 1' at line 1")})
+
+	var out bytes.Buffer
+
+	require.NoError(t, NewExplain("all", sq, time.Minute, "").Sample(context.Background(), q, &out, testSample(1, 2)))
+
+	assert.NotContains(t, out.String(), "alice")
+	assert.Contains(t, out.String(), "status=ERROR")
+	assert.Contains(t, out.String(), `for the right syntax to use near '<redacted>"`)
+	assert.Contains(t, out.String(), " redacted=1 ")
+}

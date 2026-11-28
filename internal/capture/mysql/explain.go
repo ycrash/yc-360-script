@@ -198,7 +198,11 @@ func (e *Explain) explain(ctx context.Context, q Querier, w io.Writer, artifact 
 			append(fields, kv("reason", reasonPermissionDenied), kv("error", s.ErrorText(err))), nil)
 
 	case err != nil:
-		return writeTextBlock(w, artifact, s, b, reads, explainStatus(err), append(fields, kv("error", s.ErrorText(err))), nil)
+		// The statement is the application's, and the server's message can quote it.
+		text, redacted := redactServerMessage(s.ErrorText(err))
+
+		return writeTextBlock(w, artifact, s, b, reads, explainStatus(err),
+			append(fields, kv("error", text), kv("redacted", strconv.Itoa(redacted))), nil)
 	}
 
 	var plan string
