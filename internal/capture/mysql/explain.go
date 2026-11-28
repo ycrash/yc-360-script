@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -385,6 +386,24 @@ var planNameKeys = map[string]bool{
 	"data_read_per_join": true, "filtered": true,
 }
 
+// rewrittenAlias is a select-list alias in the statement MySQL 9's plan rewrites. MySQL
+// names an expression without an alias after its own text, so a value in it comes back
+// as a name: 'alice' AS `alice`.
+var rewrittenAlias = regexp.MustCompile("(?i)\\bAS `(?:[^`]|``)*`")
+
+// redactAliases replaces every alias in a rewritten statement; the expressions stay.
+func redactAliases(s string) (string, int) {
+	n := 0
+
+	s = rewrittenAlias.ReplaceAllStringFunc(s, func(alias string) string {
+		n++
+
+		return alias[:len("AS ")] + "`" + redactedValue + "`"
+	})
+
+	return s, n
+}
+
 // redactPlan redacts a JSON plan's strings outside planNameKeys, keeping its layout
 // and numbers.
 func redactPlan(plan string) (string, int) {
@@ -453,6 +472,14 @@ func redactPlan(plan string) (string, int) {
 			}
 
 			replaced, n := redactStatement(text)
+
+			if stack[top].key == "query" {
+				var aliases int
+
+				replaced, aliases = redactAliases(replaced)
+				n += aliases
+			}
+
 			redacted += n
 
 			if n == 0 {

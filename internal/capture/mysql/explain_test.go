@@ -386,6 +386,28 @@ const planV2 = `{
   "json_schema_version": "2.0"
 }`
 
+// As my9 (9.7.4) rewrote SELECT SLEEP(2), 'alice@example.com': an expression without an
+// alias is named after its own text.
+func TestRedactPlanReplacesTheAliasesOfTheRewrittenQuery(t *testing.T) {
+	plan := `{
+  "query": "/* select#1 */ select sleep(2) AS ` + "`SLEEP(2)`,'alice@example.com' AS `alice@example.com`" + `",
+  "query_plan": {
+    "operation": "Rows fetched before execution",
+    "access_type": "rows_fetched_before_execution"
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}`
+
+	got, n := redactPlan(plan)
+
+	assert.NotContains(t, got, "alice")
+	assert.NotContains(t, got, "SLEEP(2)")
+	assert.Contains(t, got, `"query": "/*<redacted>*/ select sleep(<redacted>) AS `+"`<redacted>`,'<redacted>' AS `<redacted>`"+`",`)
+	assert.Contains(t, got, `"operation": "Rows fetched before execution"`, "only the rewritten query has aliases")
+	assert.Equal(t, 5, n)
+}
+
 func TestRedactPlanReplacesValuesWhereverTheFormatPutsThem(t *testing.T) {
 	got, n := redactPlan(planV2)
 
@@ -396,11 +418,12 @@ func TestRedactPlanReplacesValuesWhereverTheFormatPutsThem(t *testing.T) {
 	assert.Contains(t, got, `"operation": "Filter: (orders.`+"`status`"+` = '<redacted>')"`)
 	assert.Contains(t, got, "= '<redacted>'))\",\n  \"query_plan\"", "the rewritten query keeps its shape")
 	assert.Contains(t, got, `"query": "/*<redacted>*/ select `, "less the text of its comments, MySQL's own included")
+	assert.Contains(t, got, "select `yc_app`.`orders`.`id` AS `<redacted>` from", "and its aliases, the expressions kept")
 	assert.Contains(t, got, `"index_name": "orders_customer_idx",`)
 	assert.Contains(t, got, "\"key_columns\": [\n          \"customer_id\"\n        ],", "names, and the layout, are kept")
 	assert.Contains(t, got, `"json_schema_version": "2.0"`)
 	assert.Contains(t, got, `"estimated_rows": 10.0,`)
-	assert.Equal(t, 7, n)
+	assert.Equal(t, 8, n)
 
 	unchanged := `{"query_block": {"select_id": 1, "message": "No tables used"}}`
 	got, n = redactPlan(unchanged)
