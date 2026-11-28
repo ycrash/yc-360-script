@@ -40,8 +40,8 @@ var (
 	xmlPlanProperty  = regexp.MustCompile(`^(\s*)<(` + planLabelPattern("-") + `)>(.*)$`)
 
 	// yamlListItem is one element of a YAML list property: a JSON-escaped string, or a
-	// list of them for one grouping set's keys.
-	yamlListItem = regexp.MustCompile(`^(\s*- )(".*"|\[.*\])$`)
+	// list of them for one grouping set's keys. A cut plan can leave either open.
+	yamlListItem = regexp.MustCompile(`^(\s*- )(".*|\[.*)$`)
 
 	// Grouping sets list each set's keys as a list with no label of its own, under
 	// Group Keys or Hash Keys; XML gives each key its own Group-Key element instead.
@@ -210,6 +210,8 @@ func redactJSONPlan(lines []string) ([]string, int) {
 }
 
 // redactJSONStrings rewrites each JSON string in s through redact and copies the rest.
+// A string the text leaves open, where a cut fell inside it, is rewritten as far as it
+// goes and gets no closing quote.
 func redactJSONStrings(s string, redact func(string) (string, int)) (string, int) {
 	var out strings.Builder
 
@@ -225,9 +227,17 @@ func redactJSONStrings(s string, redact func(string) (string, int)) (string, int
 
 		end, ok := jsonStringEnd([]byte(s), at)
 		if !ok {
-			out.WriteString(s)
+			text, n := redact(unescapeJSON([]byte(s[at+1:])))
+			if n == 0 {
+				out.WriteString(s)
 
-			return out.String(), redacted
+				return out.String(), redacted
+			}
+
+			out.WriteString(s[:at])
+			out.WriteString(strings.TrimSuffix(escapeJSON(text), `"`))
+
+			return out.String(), redacted + n
 		}
 
 		text, n := redact(unescapeJSON([]byte(s[at+1 : end-1])))

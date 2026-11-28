@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -923,6 +924,65 @@ func TestRedactPlanReplacesAnItemThePlanLeavesOpen(t *testing.T) {
 
 	assert.Equal(t, "        <Item>(note || '&lt;redacted&gt;", got)
 	assert.Equal(t, 1, redacted)
+}
+
+// A logged plan past the tail's byte cap is cut wherever the cap fell. A JSON or YAML line
+// cut inside its string is still a value: replaced as far as it goes, and left open.
+func TestRedactPlanReplacesAStringTheCutLeftOpen(t *testing.T) {
+	for name, tc := range map[string]struct{ plan, want string }{
+		"a JSON plan's Query Text": {
+			"{\n  \"Query Text\": \"INSERT INTO t VALUES (7, 'alice@example.com'), (8, 'bob@exam...",
+			"{\n  \"Query Text\": \"INSERT INTO t VALUES (<redacted>, '<redacted>'), (<redacted>, '<redacted>",
+		},
+		"a JSON plan's expression": {
+			"{\n  \"Plan\": {\n    \"Node Type\": \"Seq Scan\",\n    \"Filter\": \"((qty = 5) AND (note = 'alice@exam...",
+			"{\n  \"Plan\": {\n    \"Node Type\": \"Seq Scan\",\n    \"Filter\": \"((qty = <redacted>) AND (note = '<redacted>",
+		},
+		"a JSON plan's list": {
+			"{\n  \"Plan\": {\n    \"Output\": [\"id\", \"(note || 'alice@example.com'::text)\", \"(note || 'bob@exam...",
+			"{\n  \"Plan\": {\n    \"Output\": [\"id\", \"(note || '<redacted>'::text)\", \"(note || '<redacted>",
+		},
+		"a YAML plan's Query Text": {
+			"Query Text: \"INSERT INTO t VALUES (7, 'alice@example.com'), (8, 'bob@exam...",
+			"Query Text: \"INSERT INTO t VALUES (<redacted>, '<redacted>'), (<redacted>, '<redacted>",
+		},
+		"a YAML plan's list item": {
+			"Query Text: \"SELECT 1\"\nPlan: \n  Output: \n    - \"id\"\n    - \"(note || 'alice@exam...",
+			"Query Text: \"SELECT <redacted>\"\nPlan: \n  Output: \n    - \"id\"\n    - \"(note || '<redacted>",
+		},
+		"a cut outside any value": {
+			"{\n  \"Query Text\": \"SELECT id, note FROM t WHERE note IS NOT NULL ORDER BY...",
+			"{\n  \"Query Text\": \"SELECT id, note FROM t WHERE note IS NOT NULL ORDER BY...",
+		},
+	} {
+		got, _ := redactPlan(tc.plan)
+
+		assert.Equal(t, tc.want, got, name)
+	}
+
+	// Through the tail: one entry whose Query Text line alone is past the cap.
+	var statement strings.Builder
+
+	for i := 0; statement.Len() < MaxEventBytes+4096; i++ {
+		fmt.Fprintf(&statement, "(%d, 'alice%d@example.com'), ", i, i)
+	}
+
+	log := "2026-11-28 04:12:36.004 UTC [102] LOG:  duration: 812.400 ms  plan:\n" +
+		"\t{\n" +
+		"\t  \"Query Text\": \"INSERT INTO t VALUES " + statement.String() + "(0, 'last')\",\n" +
+		"\t  \"Plan\": {\n\t    \"Node Type\": \"ModifyTable\"\n\t  }\n\t}\n" + unrelatedTraffic
+
+	read := &tailRead{}
+	entries, _, _, matched := matchEvents([]byte(log), logFormatStderr, explainMatch, read)
+
+	require.Equal(t, 1, matched)
+	require.Equal(t, 1, read.eventsTruncated)
+
+	out, redacted := loggedPlanRedaction.event(entries[0], logFormatStderr)
+
+	assert.NotContains(t, string(out), "example.com")
+	assert.Greater(t, redacted, 1000)
+	assert.Contains(t, string(out), "\"Query Text\": \"INSERT INTO t VALUES (<redacted>, '<redacted>'), (<redacted>, '<redacted>'), ")
 }
 
 func TestRedactPlanKeepsEveryLineButTheExpressions(t *testing.T) {

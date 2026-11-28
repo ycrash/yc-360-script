@@ -781,7 +781,9 @@ replaced whole, never dropped. What goes and what stays:
   `(status = '<redacted>'::text)`, `(id = <redacted>)`. `$1` parameters stay. This
   holds in every tier and in `auto_explain`'s text, JSON, XML and YAML formats. A
   constant that holds a line break carries its expression over the lines it
-  takes, and is replaced across them. In an XML plan the placeholder is escaped,
+  takes, and is replaced across them. A logged plan longer than the tail's
+  `MaxEventBytes` is cut there, and a string the cut leaves open, in any format,
+  is replaced as far as it goes. In an XML plan the placeholder is escaped,
   `&lt;redacted&gt;`, as the server escapes any `<`.
 - In csvlog and jsonlog only the fields that changed are encoded again, the way the
   server encodes them; everything else in the record is as read.
