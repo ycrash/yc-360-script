@@ -772,7 +772,8 @@ replaced whole, never dropped. What goes and what stays:
   `database "…"` and `constraint "…"` stay.
 - **A plan keeps its shape.** Node names, costs, row estimates, settings and the
   query identifier stay; the constants in every expression — `Filter`, `Index
-  Cond`, `Sort Key`, `Output` and the rest — and in `auto_explain`'s `Query Text`
+  Cond`, `Sort Key`, `Output`, a grouping set's keys, `TABLESAMPLE`'s arguments
+  and the rest — and in `auto_explain`'s `Query Text`
   and `Query Parameters` are replaced, their types kept:
   `(status = '<redacted>'::text)`, `(id = <redacted>)`. `$1` parameters stay. This
   holds in every tier and in `auto_explain`'s text, JSON, XML and YAML formats. A

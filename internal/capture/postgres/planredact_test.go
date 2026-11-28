@@ -840,6 +840,81 @@ func TestRedactPlanReadsAConstantAcrossItsLineBreaks(t *testing.T) {
 	assert.Equal(t, 2, redacted)
 }
 
+// As 17.12 writes grouping sets' keys and TABLESAMPLE's arguments outside text format.
+func TestRedactPlanReplacesGroupingSetKeysAndSamplingArguments(t *testing.T) {
+	jsonPlan := `[
+  {
+    "Plan": {
+      "Node Type": "Aggregate",
+      "Strategy": "Hashed",
+      "Grouping Sets": [
+        {
+          "Hash Keys": [
+            ["substr(\"*VALUES*\".column1, 1, 3)"]
+          ]
+        },
+        {
+          "Group Keys": [
+            ["(substr(\"*VALUES*\".column1, 1, 3))", "((\"*VALUES*\".column2 || 'z'::text))"],
+            []
+          ]
+        }
+      ],
+      "Planned Partitions": 0,
+      "Sampling Method": "system",
+      "Sampling Parameters": ["'10'::real"],
+      "Repeatable Seed": "'42'::double precision"
+    }
+  }
+]`
+
+	got, redacted := redactPlan(jsonPlan)
+
+	assert.Contains(t, got, `            ["substr(\"*VALUES*\".column1, <redacted>, <redacted>)"]`+"\n          ]")
+	assert.Contains(t, got, `            ["(substr(\"*VALUES*\".column1, <redacted>, <redacted>))", "((\"*VALUES*\".column2 || '<redacted>'::text))"],`+"\n            []")
+	assert.Contains(t, got, `"Planned Partitions": 0,`, "the keys end where their list does")
+	assert.Contains(t, got, `"Sampling Method": "system",`)
+	assert.Contains(t, got, `"Sampling Parameters": ["'<redacted>'::real"],`)
+	assert.Contains(t, got, `"Repeatable Seed": "'<redacted>'::double precision"`)
+	assert.Equal(t, 7, redacted)
+
+	yamlPlan := `- Plan: 
+    Node Type: "Aggregate"
+    Grouping Sets: 
+      - Hash Keys: 
+          - ["(\"*VALUES*\".column2 = 'vip'::text)"]
+      - Group Keys: 
+          - ["(substr(\"*VALUES*\".column1, 1, 3))"]
+          - []
+    Planned Partitions: 0
+    Sampling Method: "system"
+    Sampling Parameters: 
+      - "'10'::real"
+    Repeatable Seed: "'42'::double precision"`
+
+	got, redacted = redactPlan(yamlPlan)
+
+	assert.Contains(t, got, `          - ["(\"*VALUES*\".column2 = '<redacted>'::text)"]`)
+	assert.Contains(t, got, `          - ["(substr(\"*VALUES*\".column1, <redacted>, <redacted>))"]`+"\n          - []\n    Planned Partitions: 0")
+	assert.Contains(t, got, `      - "'<redacted>'::real"`)
+	assert.Contains(t, got, `    Repeatable Seed: "'<redacted>'::double precision"`)
+	assert.Equal(t, 5, redacted)
+
+	xmlPlan := "<explain xmlns=\"http://www.postgresql.org/2009/explain\">\n  <Query>\n    <Plan>\n" +
+		"      <Node-Type>Sample Scan</Node-Type>\n" +
+		"      <Sampling-Method>system</Sampling-Method>\n" +
+		"      <Sampling-Parameters>\n        <Item>'10'::real</Item>\n      </Sampling-Parameters>\n" +
+		"      <Repeatable-Seed>'42'::double precision</Repeatable-Seed>\n" +
+		"    </Plan>\n  </Query>\n</explain>"
+
+	got, redacted = redactPlan(xmlPlan)
+
+	assert.Contains(t, got, "<Item>'&lt;redacted&gt;'::real</Item>")
+	assert.Contains(t, got, "<Repeatable-Seed>'&lt;redacted&gt;'::double precision</Repeatable-Seed>")
+	assert.Contains(t, got, "<Sampling-Method>system</Sampling-Method>")
+	assert.Equal(t, 2, redacted)
+}
+
 func TestRedactPlanReplacesAnItemThePlanLeavesOpen(t *testing.T) {
 	got, redacted := redactXMLItem("        <Item>(note || 'a\nalice@example.com", "Output")
 

@@ -12,8 +12,12 @@ var planExpressionLabels = []string{
 	"Filter", "Index Cond", "Recheck Cond", "Join Filter", "Hash Cond", "Merge Cond",
 	"TID Cond", "One-Time Filter", "Run Condition", "Order By", "Sort Key", "Presorted Key",
 	"Group Key", "Hash Key", "Cache Key", "Output", "Function Call", "Table Function Call",
-	"Sampling", "Conflict Filter", "Window", "Remote SQL", "Query Text",
+	"Sampling", "Sampling Parameters", "Repeatable Seed", "Conflict Filter", "Window", "Remote SQL",
+	"Query Text",
 }
+
+// groupingKeyLabel is how a grouping set's keys are redacted, as Group Key is.
+const groupingKeyLabel = "Group Key"
 
 // planParametersLabel is auto_explain's list of the execution's bind values.
 const planParametersLabel = "Query Parameters"
@@ -35,8 +39,14 @@ var (
 	jsonPlanProperty = regexp.MustCompile(`^(\s*)"(` + planLabelPattern(" ") + `)": (.*)$`)
 	xmlPlanProperty  = regexp.MustCompile(`^(\s*)<(` + planLabelPattern("-") + `)>(.*)$`)
 
-	// yamlListItem is one element of a YAML list property, a JSON-escaped string.
-	yamlListItem = regexp.MustCompile(`^(\s*- )(".*")$`)
+	// yamlListItem is one element of a YAML list property: a JSON-escaped string, or a
+	// list of them for one grouping set's keys.
+	yamlListItem = regexp.MustCompile(`^(\s*- )(".*"|\[.*\])$`)
+
+	// Grouping sets list each set's keys as a list with no label of its own, under
+	// Group Keys or Hash Keys; XML gives each key its own Group-Key element instead.
+	jsonGroupingKeys = regexp.MustCompile(`^\s*"(?:Group|Hash) Keys": \[\s*$`)
+	yamlGroupingKeys = regexp.MustCompile(`^\s*(?:- )?(?:Group|Hash) Keys:\s*$`)
 
 	// planNode is a text plan's node line, which ends auto_explain's Query Text: every
 	// node carries its costs.
@@ -158,9 +168,31 @@ func redactTextPlan(lines []string) ([]string, int) {
 func redactJSONPlan(lines []string) ([]string, int) {
 	out := make([]string, len(lines))
 	redacted := 0
+	grouping := false
 
 	for i, line := range lines {
 		out[i] = line
+
+		// A grouping set's keys: one list a line, up to the line that closes them.
+		if grouping {
+			trimmed := strings.TrimSpace(line)
+
+			if strings.HasPrefix(trimmed, "[") {
+				value, n := redactJSONStrings(line, func(s string) (string, int) { return planValue(groupingKeyLabel, s) })
+				out[i] = value
+				redacted += n
+
+				continue
+			}
+
+			grouping = false
+		}
+
+		if jsonGroupingKeys.MatchString(line) {
+			grouping = true
+
+			continue
+		}
 
 		match := jsonPlanProperty.FindStringSubmatchIndex(line)
 		if match == nil {
@@ -233,6 +265,12 @@ func redactYAMLPlan(lines []string) ([]string, int) {
 			}
 
 			list = ""
+		}
+
+		if yamlGroupingKeys.MatchString(line) {
+			list = groupingKeyLabel
+
+			continue
 		}
 
 		match := yamlPlanProperty.FindStringSubmatch(line)
