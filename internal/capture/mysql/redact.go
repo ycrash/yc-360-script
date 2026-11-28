@@ -104,7 +104,38 @@ func skipSpaceAndComments(s string, i int) int {
 	return i
 }
 
-func redactValues(s string) (string, int) {
+func redactValues(s string) (string, int) { return redactText(s, false) }
+
+// redactPlanText is redactValues for a string of a plan. MySQL writes those itself, and
+// numbers the statement's query blocks in them, /* select#2 */ and select #2: no value,
+// and what ties a step of the plan to its part of the statement. Both stay.
+func redactPlanText(s string) (string, int) { return redactText(s, true) }
+
+// blockComment is the comment MySQL opens a query block with in a plan.
+var blockComment = regexp.MustCompile(`^/\* select#\d+ \*/$`)
+
+// blockReferenceLength is the length of the "#2" at s[i:] when it follows "select ", as a
+// plan refers to a query block, and 0 otherwise.
+func blockReferenceLength(s string, i int) int {
+	const word = "select "
+
+	if i < len(word) || !strings.EqualFold(s[i-len(word):i], word) {
+		return 0
+	}
+
+	n := 1
+	for i+n < len(s) && isDigit(s[i+n]) {
+		n++
+	}
+
+	if n == 1 {
+		return 0
+	}
+
+	return n
+}
+
+func redactText(s string, plan bool) (string, int) {
 	var out strings.Builder
 
 	out.Grow(len(s))
@@ -156,6 +187,11 @@ func redactValues(s string) (string, int) {
 			out.WriteString(s[i : i+n])
 			i += n
 
+		case plan && strings.HasPrefix(s[i:], "/*") && blockComment.MatchString(s[i:i+blockCommentLength(s[i:])]):
+			n := blockCommentLength(s[i:])
+			out.WriteString(s[i : i+n])
+			i += n
+
 		case strings.HasPrefix(s[i:], "/*"):
 			n := blockCommentLength(s[i:])
 
@@ -167,6 +203,11 @@ func redactValues(s string) (string, int) {
 			text, k := redactedComment(s[i:i+n], "/*", closing)
 			out.WriteString(text)
 			redacted += k
+			i += n
+
+		case plan && c == '#' && blockReferenceLength(s, i) > 0:
+			n := blockReferenceLength(s, i)
+			out.WriteString(s[i : i+n])
 			i += n
 
 		case c == '#' || lineComment(s[i:]):

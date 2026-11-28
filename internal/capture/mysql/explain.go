@@ -662,8 +662,8 @@ func quoteJSON(s string) string {
 }
 
 // redactPlan redacts a JSON plan's strings outside planNameKeys, keeping its layout
-// and numbers, and the columns of the tables the plan builds for the statement wherever
-// they are named.
+// and numbers and MySQL's own numbering of the query blocks, and the columns of the
+// tables the plan builds for the statement wherever they are named.
 func redactPlan(plan string) (string, int) {
 	var out strings.Builder
 
@@ -765,7 +765,7 @@ func redactPlan(plan string) (string, int) {
 				continue
 			}
 
-			replaced, n := redactStatement(text)
+			replaced, n := redactPlanText(text)
 
 			if stack[top].key == "query" {
 				var aliases int

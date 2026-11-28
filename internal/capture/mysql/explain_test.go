@@ -406,9 +406,9 @@ func TestRedactPlanReplacesTheAliasesOfTheRewrittenQuery(t *testing.T) {
 
 	assert.NotContains(t, got, "alice")
 	assert.NotContains(t, got, "SLEEP(2)")
-	assert.Contains(t, got, `"query": "/*<redacted>*/ select sleep(<redacted>) AS `+"`<redacted>`,'<redacted>' AS `<redacted>`"+`",`)
+	assert.Contains(t, got, `"query": "/* select#1 */ select sleep(<redacted>) AS `+"`<redacted>`,'<redacted>' AS `<redacted>`"+`",`)
 	assert.Contains(t, got, `"operation": "Rows fetched before execution"`, "only the rewritten query has aliases")
-	assert.Equal(t, 5, n)
+	assert.Equal(t, 4, n)
 }
 
 func TestRedactPlanReplacesValuesWhereverTheFormatPutsThem(t *testing.T) {
@@ -420,13 +420,13 @@ func TestRedactPlanReplacesValuesWhereverTheFormatPutsThem(t *testing.T) {
 	assert.Contains(t, got, `"lookup_condition": "customer_id = <redacted>"`)
 	assert.Contains(t, got, `"operation": "Filter: (orders.`+"`status`"+` = '<redacted>')"`)
 	assert.Contains(t, got, "= '<redacted>'))\",\n  \"query_plan\"", "the rewritten query keeps its shape")
-	assert.Contains(t, got, `"query": "/*<redacted>*/ select `, "less the text of its comments, MySQL's own included")
+	assert.Contains(t, got, `"query": "/* select#1 */ select `, "with MySQL's own number for the query block")
 	assert.Contains(t, got, "select `yc_app`.`orders`.`id` AS `<redacted>` from", "and its aliases, the expressions kept")
 	assert.Contains(t, got, `"index_name": "orders_customer_idx",`)
 	assert.Contains(t, got, "\"key_columns\": [\n          \"customer_id\"\n        ],", "names, and the layout, are kept")
 	assert.Contains(t, got, `"json_schema_version": "2.0"`)
 	assert.Contains(t, got, `"estimated_rows": 10.0,`)
-	assert.Equal(t, 8, n)
+	assert.Equal(t, 7, n)
 
 	unchanged := `{"query_block": {"select_id": 1, "message": "No tables used"}}`
 	got, n = redactPlan(unchanged)
@@ -525,6 +525,40 @@ func TestRedactPlanReplacesTheColumnsOfARecursiveCTEWhereItReadsItself(t *testin
 		assert.Equal(t, 2, strings.Count(got, `"table_name": "r"`), name)
 		assert.Equal(t, strings.Count(got, redactedValue), n, name)
 	}
+}
+
+// MySQL numbers a statement's query blocks in the plan it writes, as my84 (8.4.13) and my9
+// (9.7.4) did here: no value, and a "#" in a plan is not a comment's.
+func TestRedactPlanKeepsMySQLsNumberingOfTheQueryBlocks(t *testing.T) {
+	got, _ := redactPlan(readPlan(t, "plan_alias_reuse_my9.json"))
+
+	assert.Contains(t, got, `"query": "/* select#1 */ select /*+ NO_SEMIJOIN(@`+"`select#3`"+`) */ `)
+	assert.Contains(t, got, "(/* select#2 */ select '<redacted>' AS `<redacted>`,")
+	assert.Contains(t, got, `"heading": "Select #3 (subquery in condition; dependent)"`)
+	assert.Contains(t, got, `"condition": "<in_optimizer>(d.<redacted>,<exists>(select #3))"`)
+	assert.Contains(t, got, `"operation": "Filter: <in_optimizer>(d.<redacted>,<exists>(select #3))"`)
+
+	condition := "(`gq`.`t`.`note` > (/* select#2 */ select max(`gq`.`x`.`note`) from `gq`.`g_t` `x` " +
+		"where ((`gq`.`x`.`status` = 'paid') and (`gq`.`x`.`id` < `gq`.`t`.`id`))))"
+
+	got, n := redactPlanText(condition)
+
+	assert.Equal(t, strings.Replace(condition, "'paid'", "'<redacted>'", 1), got, "as 8.4 writes a subquery into a condition")
+	assert.Equal(t, 1, n)
+
+	for _, tc := range []struct{ in, want string }{
+		{"/* select#2 by alice */ select 1", "/*<redacted>*/ select <redacted>"},
+		{"/*select#2*/ select 1", "/*<redacted>*/ select <redacted>"},
+		{"select 1 # alice", "select <redacted> #<redacted>"},
+		{"select #alice", "select #<redacted>"},
+		{"x = y #3", "x = y #<redacted>"},
+	} {
+		got, _ := redactPlanText(tc.in)
+		assert.Equal(t, tc.want, got, "any other comment loses its text")
+	}
+
+	got, _ = redactStatement("/* select#2 */ select 1 FROM t WHERE (select #3)")
+	assert.Equal(t, "/*<redacted>*/ select <redacted> FROM t WHERE (select #<redacted>", got, "and in a statement these are the client's comments")
 }
 
 // A column the statement names can be a plain word, as 'alice' AS `alice` is, and MySQL 9

@@ -392,8 +392,11 @@ transaction to skip or repair. A statement-based failure's `Query: '…'` keeps 
 statement, with the values replaced as above. A plan keeps its table, index and column
 names, its access types, and its costs and row estimates; every other string in
 it has its values replaced - the conditions, each step's operation, and the
-rewritten statement MySQL 9's plan format carries whole, whose comments lose
-their text as any statement's do, MySQL's own `/* select#1 */` included. Its
+rewritten statement MySQL 9's plan format carries whole. MySQL writes a plan's
+text itself, without the client's comments, and numbers the statement's query
+blocks in it: `/* select#2 */` opens a block, and `select #2` or a `Select #2
+(subquery in condition)` heading refers to one. Those numbers are no values and
+tie each step to its part of the statement, so they stay. Its
 aliases go too, `` AS `<redacted>` ``, since MySQL names an expression that has
 none after its own text, so `'alice'` would come back as `` AS `alice` ``. The
 columns of a table the plan builds for the statement - a derived table, a CTE or
