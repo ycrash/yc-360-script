@@ -255,9 +255,13 @@ func redactText(s string, plan bool) (string, int) {
 			i += prefix + literalLength(s[i+prefix:], quote)
 
 		case !afterName && (isDigit(c) || (c == '.' && i+1 < len(s) && isDigit(s[i+1]))):
-			// MySQL allows names starting with a digit, like 1st_quarter.
+			// MySQL allows names starting with a digit, like 1st_quarter. Digits with an
+			// exponent are a number whatever follows them (1e3abc is 1e3, then abc),
+			// except right after an unquoted qualifier's dot, where the server reads a name.
 			n := numberLength(s[i:])
-			if word := nameLength(s[i:]); word > n {
+			qualified := i > 1 && s[i-1] == '.' && isNameByte(s[i-2])
+
+			if word := nameLength(s[i:]); word > n && (qualified || exponentLength(s[i:]) == 0) {
 				out.WriteString(s[i : i+word])
 				i += word
 
@@ -426,6 +430,24 @@ func numberLength(s string) int {
 
 			n = m
 		}
+	}
+
+	return n
+}
+
+// exponentLength is the length of the digits and exponent opening s (1e3), zero if s opens
+// with anything else. The server reads those as a number even when a word follows directly.
+func exponentLength(s string) int {
+	n := 0
+	for n < len(s) && isDigit(s[n]) {
+		n++
+	}
+
+	if n == 0 || n+1 >= len(s) || (s[n] != 'e' && s[n] != 'E') || !isDigit(s[n+1]) {
+		return 0
+	}
+
+	for n++; n < len(s) && isDigit(s[n]); n++ {
 	}
 
 	return n

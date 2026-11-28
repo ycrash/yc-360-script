@@ -355,7 +355,10 @@ the window. On Amazon RDS and Aurora the log is not a file the agent can read.
 Statement text keeps its statement and loses its values, in every file that
 carries it: `PROCESSLIST_INFO`, `query_sample_text`, `SQL_TEXT`, and the
 statements in deadlock reports and `SHOW ENGINE INNODB STATUS`. A string becomes
-`'<redacted>'` inside its own quotes and prefix, a number `<redacted>`. A comment
+`'<redacted>'` inside its own quotes and prefix, a number `<redacted>`. A name
+that starts with digits (`1st_quarter`) stays; digits with an exponent are a
+number even with a word directly after them (`1e3abc` is `1e3`, then `abc`), as
+the server reads them. A comment
 keeps its markers and loses its text, `/*<redacted>*/`, `#<redacted>` and
 `-- <redacted>`, since an application can write a user or a request into one; a
 comment with no text, and the agent's own `/* yCrash-DB-Agent */`, stay. An
