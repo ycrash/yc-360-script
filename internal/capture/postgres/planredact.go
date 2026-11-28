@@ -48,9 +48,10 @@ var (
 	jsonGroupingKeys = regexp.MustCompile(`^\s*"(?:Group|Hash) Keys": \[\s*$`)
 	yamlGroupingKeys = regexp.MustCompile(`^\s*(?:- )?(?:Group|Hash) Keys:\s*$`)
 
-	// planNode is a text plan's node line, which ends auto_explain's Query Text: every
-	// node carries its costs.
-	planNode = regexp.MustCompile(`\s\(cost=\d`)
+	// planRoot is a text plan's root node, which ends auto_explain's Query Text: a node's
+	// name at the start of a line and then its whole cost, which no line of SQL can hold
+	// outside a string or a comment.
+	planRoot = regexp.MustCompile(`^[A-Z].*  \(cost=\d+\.\d+\.\.\d+\.\d+ rows=[0-9.]+ width=\d+\)`)
 )
 
 func planLabelPattern(space string) string {
@@ -120,9 +121,8 @@ func planFormat(lines []string) func([]string) ([]string, int) {
 }
 
 // redactTextPlan: a property is one line, except auto_explain's Query Text, whose SQL
-// keeps its own line breaks and runs to the parameters or the plan's first node, past a
-// line that only looks like one while the SQL is inside a string or comment. A Query Text
-// with no node after it is taken to run to the end.
+// keeps its own line breaks and runs to the parameters or the plan's root node. A Query
+// Text with no node after it is taken to run to the end.
 func redactTextPlan(lines []string) ([]string, int) {
 	out := make([]string, 0, len(lines))
 	redacted := 0
@@ -139,10 +139,8 @@ func redactTextPlan(lines []string) ([]string, int) {
 		end := i + 1
 
 		if label == "Query Text" {
-			for end < len(lines) && (!endsQueryText(lines[end]) || endsOpen(value)) {
-				value += "\n" + lines[end]
-				end++
-			}
+			end = queryTextEnd(lines, i, value)
+			value = strings.Join(append([]string{value}, lines[i+1:end]...), "\n")
 		}
 
 		// A constant can hold a line break, and the lines after it are still the value.
@@ -162,10 +160,33 @@ func redactTextPlan(lines []string) ([]string, int) {
 	return out, redacted
 }
 
-// endsQueryText reports a line that follows auto_explain's Query Text in a text plan:
-// the parameters, or the plan's first node.
-func endsQueryText(line string) bool {
-	return planNode.MatchString(line) || strings.HasPrefix(strings.TrimSpace(line), planParametersLabel+": ")
+// queryTextEnd is the line after auto_explain's Query Text, which opens at lines[at] with
+// first. The SQL can hold a line that looks like a node's, a predicate on a column named
+// cost or a plan pasted into a comment, so the plan starts at the last line shaped like a
+// root node: nothing after the root is. The parameters are the first such line before the
+// root that the SQL does not run through.
+func queryTextEnd(lines []string, at int, first string) int {
+	root := len(lines)
+
+	for i := len(lines) - 1; i > at; i-- {
+		if planRoot.MatchString(lines[i]) {
+			root = i
+
+			break
+		}
+	}
+
+	sql := first
+
+	for i := at + 1; i < root; i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), planParametersLabel+": ") && !endsOpen(sql) {
+			return i
+		}
+
+		sql += "\n" + lines[i]
+	}
+
+	return root
 }
 
 // redactJSONPlan: every string on a listed property's line is one value, a list's

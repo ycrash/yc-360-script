@@ -793,8 +793,10 @@ replaced whole, never dropped. What goes and what stays:
   `(status = '<redacted>'::text)`, `(id = <redacted>)`. `$1` parameters stay. This
   holds in every tier and in `auto_explain`'s text, JSON, XML and YAML formats. A
   constant that holds a line break carries its expression over the lines it
-  takes, and is replaced across them; a `Query Text` runs to the plan's first
-  node, past a line of its own that only looks like one inside a string. A logged plan longer than the tail's
+  takes, and is replaced across them; a `Query Text` runs to the plan's root node,
+  the last line shaped like one, so a line of the statement that only looks like a
+  node's (a predicate on a column named `cost`, a plan pasted into a comment, a
+  string that holds one) is still the statement. A logged plan longer than the tail's
   `MaxEventBytes` is cut there, and a string the cut leaves open, in any format,
   is replaced as far as it goes. In an XML plan the placeholder is escaped,
   `&lt;redacted&gt;`, as the server escapes any `<`.

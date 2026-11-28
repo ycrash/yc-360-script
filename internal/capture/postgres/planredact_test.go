@@ -935,6 +935,65 @@ func TestRedactPlanReplacesAnItemThePlanLeavesOpen(t *testing.T) {
 	assert.Equal(t, 1, redacted)
 }
 
+// As 17.12 logged a statement with a predicate on a column named cost: a line of the SQL
+// holds " (cost=" and a digit, as a node's line does. The plan starts at its root node,
+// the last line with a node's whole cost at the start of a line.
+func TestRedactPlanReadsAQueryTextPastALineThatLooksLikeANode(t *testing.T) {
+	plan := "Query Text: SELECT id FROM g_cost\n" +
+		"WHERE (cost=5309142) AND currency='alice@example.com'\n" +
+		"ORDER BY id;\n" +
+		"Sort  (cost=1.04..1.04 rows=1 width=4)\n" +
+		"  Sort Key: id\n" +
+		"  ->  Seq Scan on g_cost  (cost=0.00..1.03 rows=1 width=4)\n" +
+		"        Filter: ((cost = 5309142) AND (currency = 'alice@example.com'::text))"
+
+	got, redacted := redactPlan(plan)
+
+	assert.Equal(t, "Query Text: SELECT id FROM g_cost\n"+
+		"WHERE (cost=<redacted>) AND currency='<redacted>'\n"+
+		"ORDER BY id;\n"+
+		"Sort  (cost=1.04..1.04 rows=1 width=4)\n"+
+		"  Sort Key: id\n"+
+		"  ->  Seq Scan on g_cost  (cost=0.00..1.03 rows=1 width=4)\n"+
+		"        Filter: ((cost = <redacted>) AND (currency = '<redacted>'::text))", got)
+	assert.Equal(t, 4, redacted)
+
+	for name, tc := range map[string]struct{ plan, want string }{
+		"a node pasted into a line comment": {
+			"Query Text: SELECT id FROM t\n" +
+				"-- Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)\n" +
+				"WHERE email = 'alice@example.com'\n" +
+				"Seq Scan on t  (cost=0.00..35.50 rows=10 width=4) (actual time=0.010..0.011 rows=1 loops=1)\n" +
+				"  Filter: (email = 'alice@example.com'::text)",
+			"Query Text: SELECT id FROM t\n" +
+				"--<redacted>\n" +
+				"WHERE email = '<redacted>'\n" +
+				"Seq Scan on t  (cost=0.00..35.50 rows=10 width=4) (actual time=0.010..0.011 rows=1 loops=1)\n" +
+				"  Filter: (email = '<redacted>'::text)",
+		},
+		"a node's whole line as a string, and the parameters after the SQL": {
+			"Query Text: SELECT $1,\n" +
+				"'Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)'\n" +
+				"Query Parameters: $1 = 'alice@example.com'\n" +
+				"Result  (cost=0.00..0.01 rows=1 width=64)",
+			"Query Text: SELECT $1,\n" +
+				"'<redacted>'\n" +
+				"Query Parameters: $1 = '<redacted>'\n" +
+				"Result  (cost=0.00..0.01 rows=1 width=64)",
+		},
+		"no plan after the SQL, which then runs to the end": {
+			"Query Text: SELECT id FROM g_cost\n" +
+				"WHERE (cost=5309142) AND currency='alice@example.com'",
+			"Query Text: SELECT id FROM g_cost\n" +
+				"WHERE (cost=<redacted>) AND currency='<redacted>'",
+		},
+	} {
+		got, _ := redactPlan(tc.plan)
+
+		assert.Equal(t, tc.want, got, name)
+	}
+}
+
 // As 17.12 logged a statement whose string holds a line that looks like a plan's node and
 // closes on it: the SQL runs on to the first node line it is not inside a string at.
 func TestRedactPlanReadsAQueryTextPastANodeLineInsideAString(t *testing.T) {
