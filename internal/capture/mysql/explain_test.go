@@ -3,7 +3,10 @@ package mysql
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -435,4 +438,87 @@ func TestExplainSkipsAPreparedStatementsSample(t *testing.T) {
 	assert.True(t, hasPlaceholder("SELECT id FROM t WHERE status = 'x' AND customer_id = ?"))
 	assert.False(t, hasPlaceholder("SELECT 'what?', `odd?name` FROM t /* why? */ WHERE a = 1 # really?"))
 	assert.False(t, hasPlaceholder("SELECT _utf8mb4'?' FROM t"))
+}
+
+// As my84 (8.4.13) and my9 (9.7.4) planned a join to a derived table whose columns have no
+// alias. MySQL names such a column after its expression's text and refers to it by that
+// name, so every column of a table the plan builds for the statement is replaced.
+func TestRedactPlanReplacesTheColumnsOfATableTheStatementBuilt(t *testing.T) {
+	for _, name := range []string{"plan_derived_my84.json", "plan_derived_my9.json"} {
+		plan, err := os.ReadFile(filepath.Join("testdata", name))
+		require.NoError(t, err)
+
+		got, _ := redactPlan(string(plan))
+
+		for _, value := range []string{"alice", "4111", "bob@example.com", "max(id)", "concat(status"} {
+			assert.NotContains(t, got, value, name)
+		}
+
+		assert.True(t, json.Valid([]byte(got)), name)
+		assert.Contains(t, got, `"table_name": "d"`, "the table's own name stays: %s", name)
+		assert.Contains(t, got, "\"used_columns\": [\n", name)
+		assert.Contains(t, got, "\"id\",\n", "a base table's columns stay: %s", name)
+		assert.Contains(t, got, "\"note\"", name)
+	}
+
+	old, err := os.ReadFile(filepath.Join("testdata", "plan_derived_my84.json"))
+	require.NoError(t, err)
+
+	got, n := redactPlan(string(old))
+
+	assert.Contains(t, got, "\"used_columns\": [\n              \"<redacted>\",\n              \"<redacted>\",\n              \"<redacted>\"\n            ],")
+	assert.Contains(t, got, "\"attached_condition\": \"((`d`.`<redacted>` <> '<redacted>') and (`d`.`<redacted>` is not null))\"")
+	assert.Contains(t, got, "\"ref\": [\n              \"d.<redacted>\"\n            ],")
+	assert.Contains(t, got, "\"attached_condition\": \"(`gq`.`t`.`note` <> '<redacted>')\"", "a base table's column, qualified by its schema, stays")
+	assert.Equal(t, strings.Count(got, redactedValue), n)
+
+	current, err := os.ReadFile(filepath.Join("testdata", "plan_derived_my9.json"))
+	require.NoError(t, err)
+
+	got, n = redactPlan(string(current))
+
+	assert.Contains(t, got, "select `t`.`id` AS `<redacted>`,`d`.`<redacted>` AS `<redacted>`,`d`.`<redacted>` AS `<redacted>`,")
+	assert.Contains(t, got, "\"condition\": \"((d.`<redacted>` <> '<redacted>') and (d.`<redacted>` is not null))\"")
+	assert.Contains(t, got, "\"operation\": \"Sort: d.`<redacted>`\"")
+	assert.Contains(t, got, "\"operation\": \"Single-row index lookup on t using PRIMARY (id = d.`<redacted>`)\"")
+	assert.Contains(t, got, "\"lookup_references\": [\n              \"d.<redacted>\"\n            ],")
+	assert.Contains(t, got, "\"condition\": \"(t.note <> '<redacted>')\"", "a base table's column stays")
+	assert.Equal(t, strings.Count(got, redactedValue), n)
+}
+
+// A column the statement names can be a plain word, as 'alice' AS `alice` is, and MySQL 9
+// then writes the reference without quotes.
+func TestRedactPlanReplacesAnUnquotedColumnOfATableTheStatementBuilt(t *testing.T) {
+	plan := `{
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "operation": "Materialize",
+            "access_type": "materialize"
+          }
+        ],
+        "operation": "Table scan on d",
+        "table_name": "d",
+        "access_type": "table",
+        "used_columns": [
+          "alice",
+          "id"
+        ]
+      }
+    ],
+    "condition": "(d.alice <> 'zz')",
+    "operation": "Filter: (d.alice <> 'zz')",
+    "access_type": "filter"
+  },
+  "json_schema_version": "2.0"
+}`
+
+	got, n := redactPlan(plan)
+
+	assert.NotContains(t, got, "alice")
+	assert.Contains(t, got, `"operation": "Filter: (d.<redacted> <> '<redacted>')"`)
+	assert.Contains(t, got, `"operation": "Table scan on d"`)
+	assert.Equal(t, 6, n)
 }

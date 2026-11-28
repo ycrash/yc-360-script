@@ -1,0 +1,101 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "15.77"
+    },
+    "ordering_operation": {
+      "using_filesort": true,
+      "cost_info": {
+        "sort_cost": "9.00"
+      },
+      "nested_loop": [
+        {
+          "table": {
+            "table_name": "d",
+            "access_type": "ALL",
+            "rows_examined_per_scan": 10,
+            "rows_produced_per_join": 8,
+            "filtered": "90.00",
+            "cost_info": {
+              "read_cost": "2.73",
+              "eval_cost": "0.90",
+              "prefix_cost": "3.62",
+              "data_read_per_join": "1K"
+            },
+            "used_columns": [
+              "alice@example.com",
+              "max(id)",
+              "concat(status, '4111')"
+            ],
+            "attached_condition": "((`d`.`alice@example.com` <> 'x') and (`d`.`max(id)` is not null))",
+            "materialized_from_subquery": {
+              "using_temporary_table": true,
+              "dependent": false,
+              "cacheable": true,
+              "query_block": {
+                "select_id": 2,
+                "cost_info": {
+                  "query_cost": "50.75"
+                },
+                "grouping_operation": {
+                  "using_temporary_table": true,
+                  "using_filesort": false,
+                  "table": {
+                    "table_name": "g_t",
+                    "access_type": "ALL",
+                    "rows_examined_per_scan": 500,
+                    "rows_produced_per_join": 500,
+                    "filtered": "100.00",
+                    "cost_info": {
+                      "read_cost": "0.75",
+                      "eval_cost": "50.00",
+                      "prefix_cost": "50.75",
+                      "data_read_per_join": "242K"
+                    },
+                    "used_columns": [
+                      "id",
+                      "status"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "table": {
+            "table_name": "t",
+            "access_type": "eq_ref",
+            "possible_keys": [
+              "PRIMARY",
+              "note"
+            ],
+            "key": "PRIMARY",
+            "used_key_parts": [
+              "id"
+            ],
+            "key_length": "4",
+            "ref": [
+              "d.max(id)"
+            ],
+            "rows_examined_per_scan": 1,
+            "rows_produced_per_join": 8,
+            "filtered": "100.00",
+            "cost_info": {
+              "read_cost": "2.25",
+              "eval_cost": "0.90",
+              "prefix_cost": "6.77",
+              "data_read_per_join": "4K"
+            },
+            "used_columns": [
+              "id",
+              "note"
+            ],
+            "attached_condition": "(`gq`.`t`.`note` <> 'bob@example.com')"
+          }
+        }
+      ]
+    }
+  }
+}

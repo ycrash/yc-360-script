@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -404,32 +405,215 @@ func redactAliases(s string) (string, int) {
 	return s, n
 }
 
+// planColumnKeys list a table's columns by name, and planReferenceKeys the columns a
+// lookup reads from other tables, as table.column with no quoting.
+var (
+	planColumnKeys    = map[string]bool{"used_columns": true, "used_key_parts": true, "key_columns": true}
+	planReferenceKeys = map[string]bool{"ref": true, "lookup_references": true}
+)
+
+// ownTables finds the tables a plan builds for its statement: a derived table, a CTE or a
+// temporary one. The statement names their columns, one without an alias after its
+// expression's text, so those names can hold values. It returns the tables' names and
+// which of the plan's objects, counted in the order they open, describe such a table.
+func ownTables(plan string) (names map[string]bool, nodes map[int]bool) {
+	type frame struct {
+		object bool
+		key    string
+
+		// What the object says of itself: the table it reads, whether a plan is nested
+		// under it, and whether the table has a schema.
+		ordinal        int
+		table          string
+		nested, schema bool
+	}
+
+	var stack []frame
+
+	tables := map[int]string{}
+	names = map[string]bool{}
+	ordinal := 0
+
+	for i := 0; i < len(plan); {
+		switch c := plan[i]; c {
+		case '{', '[':
+			f := frame{object: c == '{'}
+
+			if f.object {
+				ordinal++
+				f.ordinal = ordinal
+			}
+
+			stack = append(stack, f)
+			i++
+
+		case '}', ']':
+			if top := len(stack) - 1; top >= 0 {
+				f := stack[top]
+				stack = stack[:top]
+
+				if f.table != "" {
+					tables[f.ordinal] = f.table
+
+					// A derived table or CTE carries its own plan; a temporary table's name is bracketed.
+					if f.nested && !f.schema || strings.HasPrefix(f.table, "<") {
+						names[f.table] = true
+					}
+				}
+			}
+
+			i++
+
+		case '"':
+			end := jsonStringEnd(plan, i)
+			token := plan[i:end]
+			i = end
+
+			top := len(stack) - 1
+			if top < 0 || !stack[top].object {
+				continue
+			}
+
+			var text string
+			_ = json.Unmarshal([]byte(token), &text)
+
+			if followedByColon(plan, i) {
+				stack[top].key = text
+
+				switch text {
+				case "materialized_from_subquery", "inputs":
+					stack[top].nested = true
+
+				case "schema_name":
+					stack[top].schema = true
+				}
+
+				continue
+			}
+
+			if stack[top].key == "table_name" {
+				stack[top].table = text
+			}
+
+		default:
+			i++
+		}
+	}
+
+	nodes = map[int]bool{}
+
+	for at, table := range tables {
+		if names[table] {
+			nodes[at] = true
+		}
+	}
+
+	return names, nodes
+}
+
+// ownColumns matches a column qualified by one of names, as each plan format writes one:
+// `d`.`max(id)`, d.`max(id)` or d.total. Nil when there are no names.
+func ownColumns(names map[string]bool) *regexp.Regexp {
+	if len(names) == 0 {
+		return nil
+	}
+
+	quoted := make([]string, 0, len(names))
+	for name := range names {
+		quoted = append(quoted, regexp.QuoteMeta(name))
+	}
+
+	slices.Sort(quoted)
+
+	const nameChar = `[0-9A-Za-z_$\x{80}-\x{10FFFF}]`
+
+	return regexp.MustCompile("(^|[^0-9A-Za-z_$`.\\x{80}-\\x{10FFFF}])(`?(?:" + strings.Join(quoted, "|") + ")`?\\.)" +
+		"(`(?:[^`]|``)*`|" + nameChar + "+)")
+}
+
+// redactOwnColumns replaces each column columns matches and keeps the table it belongs to.
+func redactOwnColumns(columns *regexp.Regexp, s string) (string, int) {
+	if columns == nil {
+		return s, 0
+	}
+
+	n := 0
+
+	s = columns.ReplaceAllStringFunc(s, func(reference string) string {
+		parts := columns.FindStringSubmatch(reference)
+		n++
+
+		if strings.HasPrefix(parts[3], "`") {
+			return parts[1] + parts[2] + "`" + redactedValue + "`"
+		}
+
+		return parts[1] + parts[2] + redactedValue
+	})
+
+	return s, n
+}
+
+// redactReference replaces the column of a table.column reference to one of names.
+func redactReference(reference string, names map[string]bool) (string, int) {
+	for name := range names {
+		if strings.HasPrefix(reference, name+".") {
+			return name + "." + redactedValue, 1
+		}
+	}
+
+	return reference, 0
+}
+
+// quoteJSON encodes s as a JSON string, as the plan writes one.
+func quoteJSON(s string) string {
+	var quoted bytes.Buffer
+
+	encoder := json.NewEncoder(&quoted)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(s)
+
+	return strings.TrimSuffix(quoted.String(), "\n")
+}
+
 // redactPlan redacts a JSON plan's strings outside planNameKeys, keeping its layout
-// and numbers.
+// and numbers, and the columns of the tables the plan builds for the statement wherever
+// they are named.
 func redactPlan(plan string) (string, int) {
 	var out strings.Builder
 
 	out.Grow(len(plan))
 
-	// Each open object or array, with the key its strings fall under.
+	// Each open object or array, with the key its strings fall under and whether it
+	// describes a table the plan builds.
 	type frame struct {
 		object bool
 		key    string
+		own    bool
 	}
 
 	var stack []frame
 
+	names, nodes := ownTables(plan)
+	columns := ownColumns(names)
+
 	redacted := 0
+	ordinal := 0
 
 	for i := 0; i < len(plan); {
 		switch c := plan[i]; c {
 		case '{', '[':
-			key := ""
+			f := frame{object: c == '{'}
+
 			if len(stack) > 0 {
-				key = stack[len(stack)-1].key
+				f.key, f.own = stack[len(stack)-1].key, stack[len(stack)-1].own
 			}
 
-			stack = append(stack, frame{object: c == '{', key: key})
+			if f.object {
+				ordinal++
+				f.own = nodes[ordinal]
+			}
+
+			stack = append(stack, f)
 			out.WriteByte(c)
 			i++
 
@@ -457,14 +641,38 @@ func redactPlan(plan string) (string, int) {
 				continue
 			}
 
+			var text string
+
+			decoded := json.Unmarshal([]byte(token), &text) == nil
+
 			if top >= 0 && planNameKeys[stack[top].key] {
-				out.WriteString(token)
+				n := 0
+
+				switch key := stack[top].key; {
+				case !decoded:
+
+				case stack[top].own && planColumnKeys[key]:
+					text, n = redactedValue, 1
+
+				case planReferenceKeys[key]:
+					text, n = redactReference(text, names)
+
+				default:
+					text, n = redactOwnColumns(columns, text)
+				}
+
+				redacted += n
+
+				if n == 0 {
+					out.WriteString(token)
+				} else {
+					out.WriteString(quoteJSON(text))
+				}
 
 				continue
 			}
 
-			var text string
-			if err := json.Unmarshal([]byte(token), &text); err != nil {
+			if !decoded {
 				out.WriteString(`"` + redactedValue + `"`)
 				redacted++
 
@@ -480,6 +688,9 @@ func redactPlan(plan string) (string, int) {
 				n += aliases
 			}
 
+			replaced, own := redactOwnColumns(columns, replaced)
+			n += own
+
 			redacted += n
 
 			if n == 0 {
@@ -488,13 +699,7 @@ func redactPlan(plan string) (string, int) {
 				continue
 			}
 
-			var quoted bytes.Buffer
-
-			encoder := json.NewEncoder(&quoted)
-			encoder.SetEscapeHTML(false)
-			_ = encoder.Encode(replaced)
-
-			out.WriteString(strings.TrimSuffix(quoted.String(), "\n"))
+			out.WriteString(quoteJSON(replaced))
 
 		default:
 			out.WriteByte(c)

@@ -392,7 +392,11 @@ it has its values replaced - the conditions, each step's operation, and the
 rewritten statement MySQL 9's plan format carries whole, whose comments lose
 their text as any statement's do, MySQL's own `/* select#1 */` included. Its
 aliases go too, `` AS `<redacted>` ``, since MySQL names an expression that has
-none after its own text, so `'alice'` would come back as `` AS `alice` ``. A key a later version
+none after its own text, so `'alice'` would come back as `` AS `alice` ``. The
+columns of a table the plan builds for the statement - a derived table, a CTE or
+a temporary table - are named by the statement in the same way, so the plan's
+lists of them and every reference to one (`` `d`.`<redacted>` ``, `d.<redacted>`)
+are replaced, and the table's own name kept; a base table's columns stay. A key a later version
 adds is replaced until it is known to hold only names. Each block counts its
 replacements as `redacted=`.
 
