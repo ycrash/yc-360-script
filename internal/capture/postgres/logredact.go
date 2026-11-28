@@ -260,12 +260,7 @@ func redactDeadlockReport(text string) (string, int) {
 		end := len(rest)
 
 		if k+1 < len(pids) {
-			next := "Process " + pids[k+1] + ": "
-
-			end = 1
-			for end < len(rest) && !strings.HasPrefix(rest[end], next) {
-				end++
-			}
+			end = nextProcessLine(rest, opening, "Process "+pids[k+1]+": ")
 		}
 
 		statement, n := redactLiterals(strings.TrimPrefix(strings.Join(rest[:end], "\n"), opening))
@@ -279,6 +274,33 @@ func redactDeadlockReport(text string) (string, int) {
 	}
 
 	return strings.Join(out, "\n"), redacted
+}
+
+// nextProcessLine is the line that opens the next process's statement: the first one
+// after which the statement in rest[0] is not inside a string or comment. A statement the
+// server cut short never closes, so then it is the first line that opens like one.
+func nextProcessLine(rest []string, opening, next string) int {
+	first := -1
+
+	for end := 1; end < len(rest); end++ {
+		if !strings.HasPrefix(rest[end], next) {
+			continue
+		}
+
+		if first < 0 {
+			first = end
+		}
+
+		if !endsOpen(strings.TrimPrefix(strings.Join(rest[:end], "\n"), opening)) {
+			return end
+		}
+	}
+
+	if first < 0 {
+		return len(rest)
+	}
+
+	return first
 }
 
 // redactUnreadDeadlockReport is a report not in the order the server writes one: its

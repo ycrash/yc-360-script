@@ -735,8 +735,9 @@ alike, and each block that carries captured text counts the replacements as
 replaced whole, never dropped. What goes and what stays:
 
 - **Statements keep their shape and lose their values.** Every `STATEMENT:` and
-  `QUERY:` line, and the text after each `Process <n>: ` in a deadlock's `DETAIL`,
-  is written with each quoted string, dollar-quoted string and number replaced:
+  `QUERY:` line, and the text after each `Process <n>: ` in a deadlock's `DETAIL`
+  (which runs to the next process's line, read across a value's line breaks), is
+  written with each quoted string, dollar-quoted string and number replaced:
   `UPDATE accounts SET balance = balance + <redacted> WHERE id = <redacted>`.
   Names, keywords, casts and `$1` parameters stay, so a statement sent with bind
   parameters comes through as it was logged; a `DO` block's body is one

@@ -220,6 +220,13 @@ func TestRedactDeadlockReport(t *testing.T) {
 		"only the next process's own opening ends a statement, so a value's line that looks like one stays inside it")
 	assert.Equal(t, 2, redacted)
 
+	got, redacted = redactDeadlockReport(waits + "\nProcess 112: UPDATE t SET a = 'note\nProcess 105: x' WHERE id = 1\n" +
+		"Process 105: UPDATE t SET a = 'alice@example.com' WHERE id = 2")
+	assert.Equal(t, waits+"\nProcess 112: UPDATE t SET a = '<redacted>' WHERE id = <redacted>\n"+
+		"Process 105: UPDATE t SET a = '<redacted>' WHERE id = <redacted>", got,
+		"nor does the next process's opening inside a value")
+	assert.Equal(t, 4, redacted)
+
 	got, redacted = redactDeadlockReport(waits + "\nProcess 112: UPDATE t SET note = 'cut off by track_activity_query_size\nProcess 105: SELECT 1")
 	assert.Equal(t, waits+"\nProcess 112: UPDATE t SET note = '<redacted>'\nProcess 105: SELECT <redacted>", got,
 		"a statement cut inside a value loses the rest of it and not the next process")
