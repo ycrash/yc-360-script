@@ -160,6 +160,28 @@ func TestRedactContextReplacesSQLAndDataAndKeepsNames(t *testing.T) {
 			want:     "SQL statement \"<redacted>\"",
 			redacted: 1,
 		},
+		{
+			// measured on postgres:17.12, 2026-11-27
+			name: "a line in a string that opens like a frame is still the SQL",
+			context: "SQL statement \"INSERT INTO t (id, note) VALUES (1/0, 'Hello\n" +
+				"while driving card 4111')\"\n" +
+				"PL/pgSQL function inline_code_block line 1 at EXECUTE",
+			want: "SQL statement \"INSERT INTO t (id, note) VALUES (<redacted>/<redacted>, '<redacted>')\"\n" +
+				"PL/pgSQL function inline_code_block line 1 at EXECUTE",
+			redacted: 3,
+		},
+		{
+			name:     "and so is one in a bind value",
+			context:  "unnamed portal parameter $1 = 'a\nwhile card 4111'\nSQL function \"f\" statement 1",
+			want:     "unnamed portal parameter $1 = '<redacted>'\nSQL function \"f\" statement 1",
+			redacted: 1,
+		},
+		{
+			name:     "and in a COPY value, up to the line that closes it",
+			context:  "COPY t, line 3, column note: \"a\nwhile card 4111\"\nSQL statement \"COPY t FROM STDIN\"",
+			want:     "COPY t, line 3, column note: \"<redacted>\"\nSQL statement \"COPY t FROM STDIN\"",
+			redacted: 1,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, redacted := redactContext(tt.context)

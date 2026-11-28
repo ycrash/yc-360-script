@@ -365,13 +365,19 @@ func redactContext(text string) (string, int) {
 		out       []string
 		redacted  int
 		runningOn bool
+
+		// runningClose is what closes a replaced value, and last the line before.
+		runningClose, last string
 	)
 
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 
-		// A replaced frame's text can hold newlines; it runs until a line opens a frame.
-		if runningOn && !contextFrame.MatchString(line) {
+		// A replaced frame's text can hold newlines; it runs until a line opens a frame
+		// after the line that closed it.
+		if runningOn && (!contextFrame.MatchString(line) || !strings.HasSuffix(last, runningClose)) {
+			last = line
+
 			continue
 		}
 
@@ -395,17 +401,25 @@ func redactContext(text string) (string, int) {
 			continue
 		}
 
+		last, runningClose = line, ""
+
 		for _, frame := range contextValues {
 			if at := frame.open.FindStringIndex(line); at != nil {
 				line = line[:at[1]] + redactedValue + frame.close
 				redacted++
-				runningOn = true
+				runningOn, runningClose = true, frame.close
 
 				break
 			}
 		}
 
 		if at := contextParameters.FindStringIndex(line); at != nil && !runningOn {
+			// A bind value can hold line breaks, and a line in it can open like a frame.
+			for i+1 < len(lines) && endsOpen(line[at[1]:]) {
+				i++
+				line += "\n" + lines[i]
+			}
+
 			values, n := redactParameterValues(line[at[1]:])
 			line = line[:at[1]] + values
 			redacted += n
@@ -432,8 +446,11 @@ func sqlFrame(lines []string, i int) (frame string, open, end int, closing strin
 			continue
 		}
 
+		// The SQL runs on to the next frame, past a line that only opens like one while
+		// the SQL is inside a string or comment.
 		end = i + 1
-		for end < len(lines) && !contextFrame.MatchString(lines[end]) {
+		for end < len(lines) && (!contextFrame.MatchString(lines[end]) ||
+			endsOpen(strings.TrimSuffix(strings.Join(lines[i:end], "\n")[at[1]:], sql.close))) {
 			end++
 		}
 
