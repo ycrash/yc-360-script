@@ -618,6 +618,21 @@ func TestRedactMessage(t *testing.T) {
 		{`syntax error at or near "42"`, `syntax error at or near "<redacted>"`},
 		{`invalid value for parameter "work_mem": "lots"`, `invalid value for parameter "work_mem": "<redacted>"`},
 
+		// Measured on 17.12 and 18.7: input the datetime, text search, network and JSON
+		// readers quote.
+		{`date out of range: "5874899-05-30" at character 8`, `date out of range: "<redacted>" at character 8`},
+		{`timestamp out of range: "530998-01-01 00:00:00" at character 8`, `timestamp out of range: "<redacted>" at character 8`},
+		{`time zone displacement out of range: "2026-01-01 00:00:00+5309" at character 8`, `time zone displacement out of range: "<redacted>" at character 8`},
+		{`syntax error in tsquery: "alice & & bob"`, `syntax error in tsquery: "<redacted>"`},
+		{`no operand in tsquery: "alice &"`, `no operand in tsquery: "<redacted>"`},
+		{`syntax error in tsvector: "alice 'x" at character 8`, `syntax error in tsvector: "<redacted>" at character 8`},
+		{`invalid cidr value: "10.53.9.7/8" at character 8`, `invalid cidr value: "<redacted>" at character 8`},
+		{`invalid octet value in "macaddr" value: "08:00:2b:01:02:530" at character 8`, `invalid octet value in "macaddr" value: "<redacted>" at character 8`},
+		{`path element at position 2 is not an integer: "alice"`, `path element at position 2 is not an integer: "<redacted>"`},
+		{`argument "alice" of jsonpath item method .double() is invalid for type double precision`, `argument "<redacted>" of jsonpath item method .double() is invalid for type double precision`},
+		{`datetime format is not recognized: "alice"`, `datetime format is not recognized: "<redacted>"`},
+		{`duplicate JSON object key value: "alice"`, `duplicate JSON object key value: <redacted>`},
+
 		// Names, and messages that quote nothing: the shapes that must not match.
 		{`syntax error at or near "SELEC" at character 1`, `syntax error at or near "SELEC" at character 1`},
 		{`duplicate key value violates unique constraint "p_pkey"`, `duplicate key value violates unique constraint "p_pkey"`},
@@ -666,6 +681,23 @@ func TestRedactDetail(t *testing.T) {
 			name:   "the same without a code: stderr, where only English is matched",
 			detail: "Fehlgeschlagene Zeile enthält (2, 1, x, -5).",
 			want:   "Fehlgeschlagene Zeile enthält (2, 1, x, -5).",
+		},
+		{
+			// measured on 17.12 and 18.7: libxml's message, then the document around the error
+			name:   "an XML document's error",
+			detail: "line 1: Start tag expected, '<' not found\nalice@example.com plain text\n^",
+			want:   "line 1: <redacted>",
+		},
+		{
+			// measured on 17.12 and 18.7, under plpgsql.print_strict_params
+			name:   "a function's variables at a strict failure",
+			detail: "parameters: p = 'it''s alice', n = '530909'",
+			want:   "parameters: p = '<redacted>', n = '<redacted>'",
+		},
+		{
+			name:   "and its USING values",
+			detail: "parameters: $1 = 'alice', $2 = NULL",
+			want:   "parameters: $1 = '<redacted>', $2 = NULL",
 		},
 		{name: "a server's own explanation", sqlstate: "55006", detail: "There are 2 other sessions using the database.", want: "There are 2 other sessions using the database."},
 		{name: "an application's own RAISE detail", sqlstate: "P0001", detail: "balance 99.50", want: "balance 99.50"},

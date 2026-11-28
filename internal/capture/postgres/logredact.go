@@ -132,6 +132,7 @@ var messageValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^value "(.*)" is out of range for type [^"]+$`),
 	regexp.MustCompile(`(?s)^"(.*)" is out of range for type [^"]+$`),
 	regexp.MustCompile(`(?s)^(?:date/time|interval) field value out of range: "(.*)"$`),
+	regexp.MustCompile(`(?s)^(?:date|timestamp|time zone displacement) out of range: "(.*)"$`),
 	regexp.MustCompile(`(?s)^invalid value "(.*)" for "[^"]*"$`),
 	regexp.MustCompile(`(?s)^malformed (?:array|range|multirange|record) literal: "(.*)"$`),
 	regexp.MustCompile(`(?s)^invalid byte sequence for encoding "[^"]+": (.+)$`),
@@ -143,6 +144,14 @@ var messageValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^string is not a valid identifier: "(.*)"$`),
 	regexp.MustCompile(`(?s)^invalid hexadecimal digit: "(.*)"$`),
 	regexp.MustCompile(`(?s)^time zone "(.*)" not recognized$`),
+	regexp.MustCompile(`(?s)^(?:syntax error|no operand|value is too big|word is too long|wrong position info) in ts(?:query|vector): "(.*)"$`),
+	regexp.MustCompile(`(?s)^there is no escaped character: "(.*)"$`),
+	regexp.MustCompile(`(?s)^invalid cidr value: "(.*)"$`),
+	regexp.MustCompile(`(?s)^invalid octet value in "macaddr" value: "(.*)"$`),
+	regexp.MustCompile(`(?s)^path element at position \d+ is not an integer: "(.*)"$`),
+	regexp.MustCompile(`(?s)^argument "(.*)" of jsonpath item method \.\w+\(\) is invalid for type .+$`),
+	regexp.MustCompile(`(?s)^\w+ format is not recognized: "(.*)"$`),
+	regexp.MustCompile(`(?s)^duplicate JSON object key value: (.+)$`),
 }
 
 // verbosePrefix is the code log_error_verbosity=verbose writes before a stderr message,
@@ -184,8 +193,8 @@ func redactMessage(text string) (string, int) {
 	return code + redacted + cursor, n
 }
 
-// detailValues are the DETAIL texts that quote a key's or a row's values, or the input
-// the json parser stopped at.
+// detailValues are the DETAIL texts that quote a key's or a row's values, the input the
+// json parser stopped at, or libxml's message with the document around the error.
 var detailValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^Key \(.*?\)=\((.*)\) (?:already exists|is duplicated)\.$`),
 	regexp.MustCompile(`(?s)^Key \(.*?\)=\((.*)\) is (?:not present in|still referenced from) table ".*"\.$`),
@@ -195,11 +204,22 @@ var detailValues = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)^Token "(.*)" is invalid\.$`),
 	regexp.MustCompile(`(?s)^Expected .*, but found "(.*)"\.$`),
 	regexp.MustCompile(`(?s)^Escape sequence "(.*)" is invalid\.$`),
+	regexp.MustCompile(`(?s)^line \d+: (.*)$`),
 }
+
+// strictParameters opens the DETAIL plpgsql.print_strict_params writes: a function's
+// variables, or its USING values, at an INTO STRICT failure.
+const strictParameters = "parameters: "
 
 func redactDetail(sqlstate, text string) (string, int) {
 	if redacted, n := redactShapes(detailValues, text); n > 0 {
 		return redacted, n
+	}
+
+	if list, found := strings.CutPrefix(text, strictParameters); found {
+		if values, n := redactAssigned(variableName, list); n > 0 {
+			return strictParameters + values, n
+		}
 	}
 
 	// A key in a shape not listed, a translated one among them: its values run from
@@ -490,19 +510,28 @@ func frameCloses(sql, closing string) bool {
 	return closed && !endsOpen(body)
 }
 
-// parameterName is one "$<n> = " of a parameter list.
-var parameterName = regexp.MustCompile(`\$\d+ = `)
+// parameterName is one "$<n> = " of a parameter list, and variableName one "<name> = "
+// of a list that names variables too.
+var (
+	parameterName = regexp.MustCompile(`\$\d+ = `)
+	variableName  = regexp.MustCompile(`[^ ,=']+ = `)
+)
 
 // redactParameterValues replaces each quoted value in "$1 = '…', $2 = NULL": the
 // server doubles a quote inside a value, so a value holding ", $2 = " is still one
 // value. NULL is not a value and stays. A quote left open runs to the end.
 func redactParameterValues(s string) (string, int) {
+	return redactAssigned(parameterName, s)
+}
+
+// redactAssigned is redactParameterValues for a list whose names match name.
+func redactAssigned(name *regexp.Regexp, s string) (string, int) {
 	var out strings.Builder
 
 	redacted := 0
 
 	for {
-		at := parameterName.FindStringIndex(s)
+		at := name.FindStringIndex(s)
 		if at == nil {
 			out.WriteString(s)
 

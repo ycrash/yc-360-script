@@ -772,8 +772,12 @@ replaced whole, never dropped. What goes and what stays:
   on its closing quote.
 - **An error's values go, its names stay.** `Key (id)=(<redacted>) already
   exists`, `Failing row contains (<redacted>)`, `invalid input syntax for type
-  integer: "<redacted>"`, and what the parser quotes of a string, a comment or a
-  quoted name it found unterminated. PostgreSQL quotes names and values alike, so
+  integer: "<redacted>"`, what the parser quotes of a string, a comment or a
+  quoted name it found unterminated, the input a date, a text search query, a
+  network address or a JSON path could not be read from (`syntax error in tsquery:
+  "<redacted>"`), an XML document's error with the text around it (`line 1:
+  <redacted>`), and the variables `plpgsql.print_strict_params` lists
+  (`parameters: p = '<redacted>'`). PostgreSQL quotes names and values alike, so
   values in a message are found by a list of known message shapes, and `relation "orders"`,
   `database "…"` and `constraint "…"` stay.
 - **A plan keeps its shape.** Node names, costs, row estimates, settings and the
@@ -795,7 +799,9 @@ replaced whole, never dropped. What goes and what stays:
 **What this does not catch:** text an application writes itself — a `RAISE
 EXCEPTION` message, `DETAIL` or `HINT`, such as `customer 12345 over limit` — is in
 no shape the agent knows, and stays; so does a value an application writes into
-dynamic SQL without quoting it, which reads as a name. The
+dynamic SQL without quoting it, which reads as a name. A server message in a
+shape that is not on the agent's list, an extension's or one a later PostgreSQL
+adds, passes as written, and a `HINT` line always does. The
 message shapes are English, as the tails' matching is: a server whose `lc_messages`
 translates them writes values the shapes do not find. In csvlog and jsonlog a
 deadlock's `DETAIL` in another language is replaced whole, and so is a translated
