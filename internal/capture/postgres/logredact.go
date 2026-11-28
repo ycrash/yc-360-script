@@ -42,6 +42,16 @@ const (
 // format writes between them. sqlstate is the entry's code where the format carries
 // one, and empty where it does not.
 func (r *logRedaction) field(sqlstate string, kind logField, text string) (string, int) {
+	return r.redactField(sqlstate, kind, text, false)
+}
+
+// cutField is field for the last field of an event the tail cut at its line cap: the
+// field's value has no end, so no shape that needs one finds it.
+func (r *logRedaction) cutField(sqlstate string, kind logField, text string) (string, int) {
+	return r.redactField(sqlstate, kind, text, true)
+}
+
+func (r *logRedaction) redactField(sqlstate string, kind logField, text string, cut bool) (string, int) {
 	if text == "" {
 		return text, 0
 	}
@@ -55,7 +65,7 @@ func (r *logRedaction) field(sqlstate string, kind logField, text string) (strin
 			return redactPlanEntry(text)
 		}
 
-		return redactMessage(text)
+		return redactMessage(text, cut)
 
 	case fieldContext:
 		return redactContext(text)
@@ -65,10 +75,21 @@ func (r *logRedaction) field(sqlstate string, kind logField, text string) (strin
 			return redactDeadlockReport(text)
 		}
 
-		return redactDetail(sqlstate, text)
+		return redactDetail(sqlstate, text, cut)
 	}
 
 	return text, 0
+}
+
+// redactOpenValue replaces a cut field from where its value opens, at a quote or a
+// parenthesis, to its end; the opening stays, as an open string's quote does.
+func redactOpenValue(text string) (string, int) {
+	at := strings.IndexAny(text, `"(`)
+	if at < 0 {
+		return text, 0
+	}
+
+	return text[:at+1] + redactedValue, 1
 }
 
 // event redacts one copied event in the format it was read in.
@@ -81,7 +102,17 @@ func (r *logRedaction) event(event []byte, format logFormat) ([]byte, int) {
 		return r.jsonRecord(event)
 	}
 
-	return r.stderrEvent(event)
+	return r.stderrEvent(event, false)
+}
+
+// cutEvent is event for one the tail cut short. Only a stderr entry can be: a csvlog or
+// jsonlog record that is not whole is not split into fields at all.
+func (r *logRedaction) cutEvent(event []byte, format logFormat) ([]byte, int) {
+	if format != logFormatStderr {
+		return r.event(event, format)
+	}
+
+	return r.stderrEvent(event, true)
 }
 
 // unsplit replaces whole an event whose fields can't be told apart.
@@ -177,7 +208,7 @@ func redactErrorText(text string) (string, int) {
 		return text, 0
 	}
 
-	message, n := redactMessage(match[2])
+	message, n := redactMessage(match[2], false)
 	if n == 0 {
 		return text, 0
 	}
@@ -185,12 +216,16 @@ func redactErrorText(text string) (string, int) {
 	return match[1] + message + match[3], n
 }
 
-func redactMessage(text string) (string, int) {
+func redactMessage(text string, cut bool) (string, int) {
 	code := verbosePrefix.FindString(text)
 	body := text[len(code):]
 	cursor := cursorSuffix.FindString(body)
 
 	redacted, n := redactShapes(messageValues, body[:len(body)-len(cursor)])
+	if n == 0 && cut {
+		return redactOpenValue(text)
+	}
+
 	if n == 0 {
 		return text, 0
 	}
@@ -219,7 +254,7 @@ var detailTail = []*regexp.Regexp{regexp.MustCompile(`(?s)^.*?: "(.*)"\.?$`)}
 // variables, or its USING values, at an INTO STRICT failure.
 const strictParameters = "parameters: "
 
-func redactDetail(sqlstate, text string) (string, int) {
+func redactDetail(sqlstate, text string, cut bool) (string, int) {
 	if redacted, n := redactShapes(detailValues, text); n > 0 {
 		return redacted, n
 	}
@@ -233,7 +268,7 @@ func redactDetail(sqlstate, text string) (string, int) {
 	// In no shape listed, every rule that fits applies: a quoted text at the end, then a
 	// key's values wherever "(…)=(…)" stands, a translated one among them.
 	redacted, quoted := redactShapes(detailTail, text)
-	redacted, key := redactKey(redacted)
+	redacted, key := redactKey(redacted, cut)
 
 	// An integrity violation's DETAIL names the key or row that broke it, in whatever
 	// language the server writes, so one that shows no key is replaced whole.
@@ -241,17 +276,28 @@ func redactDetail(sqlstate, text string) (string, int) {
 		return redactedValue, 1
 	}
 
+	if quoted+key == 0 && cut {
+		return redactOpenValue(text)
+	}
+
 	return redacted, quoted + key
 }
 
-// redactKey replaces a key's values: from the first ")=(" to the last ")".
-func redactKey(text string) (string, int) {
+// redactKey replaces a key's values: from the first ")=(" to the last ")", or to the end
+// where the text has none after it or was cut.
+func redactKey(text string, cut bool) (string, int) {
 	at := strings.Index(text, ")=(")
 	if at < 0 {
 		return text, 0
 	}
 
-	if end := strings.LastIndexByte(text, ')'); end >= at+3 {
+	end := strings.LastIndexByte(text, ')')
+
+	switch {
+	case cut:
+		return text[:at+3] + redactedValue, 1
+
+	case end >= at+3:
 		return text[:at+3] + redactedValue + text[end:], 1
 	}
 
@@ -618,7 +664,7 @@ type stderrField struct {
 // line continues the field before it, and a line opening a secondary keyword starts
 // the next. A field that changed is written again, its lines joined by a newline and a
 // TAB as the server writes them; one that did not is copied.
-func (r *logRedaction) stderrEvent(event []byte) ([]byte, int) {
+func (r *logRedaction) stderrEvent(event []byte, cut bool) ([]byte, int) {
 	lines := strings.SplitAfter(string(event), "\n")
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
@@ -650,7 +696,7 @@ func (r *logRedaction) stderrEvent(event []byte) ([]byte, int) {
 		body, _ := cutTerminator(line)
 
 		if kind, head, text, ok := stderrFieldLine(body, prefix); ok {
-			redacted += r.writeStderrField(&out, sqlstate, field)
+			redacted += r.writeStderrField(&out, sqlstate, field, false)
 
 			field = stderrField{kind: kind, head: head}
 			field.raw, field.text = []string{line}, []string{text}
@@ -662,7 +708,8 @@ func (r *logRedaction) stderrEvent(event []byte) ([]byte, int) {
 		field.text = append(field.text, strings.TrimPrefix(body, "\t"))
 	}
 
-	redacted += r.writeStderrField(&out, sqlstate, field)
+	// A cut falls in the last field.
+	redacted += r.writeStderrField(&out, sqlstate, field, cut)
 
 	if redacted == 0 {
 		return event, 0
@@ -671,8 +718,8 @@ func (r *logRedaction) stderrEvent(event []byte) ([]byte, int) {
 	return out.Bytes(), redacted
 }
 
-func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f stderrField) int {
-	text, redacted := r.field(sqlstate, f.kind, strings.Join(f.text, "\n"))
+func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f stderrField, cut bool) int {
+	text, redacted := r.redactField(sqlstate, f.kind, strings.Join(f.text, "\n"), cut)
 	if redacted == 0 {
 		for _, line := range f.raw {
 			out.WriteString(line)

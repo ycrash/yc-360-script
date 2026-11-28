@@ -1444,7 +1444,10 @@ func (t *logTail) flushPending(read *tailRead) {
 	}
 
 	if t.pendingIsEvent {
-		read.events = appendEvent(read.events, t.pending, t.source.format, read)
+		// Held mid-line, the event is cut; held at a line's end, only its end is unproven.
+		cut := t.pending[len(t.pending)-1] != '\n'
+
+		read.events = appendEvent(read.events, t.pending, t.source.format, read, cut)
 		read.matched++
 		read.partial = true
 	} else {
@@ -1557,7 +1560,7 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 			eventLines++
 
 			if eventLines >= MaxEventLines || lineEnd-eventStart >= MaxEventBytes {
-				events = appendEvent(events, data[eventStart:lineEnd], logFormatStderr, read)
+				events = appendEvent(events, data[eventStart:lineEnd], logFormatStderr, read, true)
 				matched++
 				inEvent = false
 			}
@@ -1566,7 +1569,7 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 		}
 
 		if inEvent {
-			events = appendEvent(events, data[eventStart:lineStart], logFormatStderr, read)
+			events = appendEvent(events, data[eventStart:lineStart], logFormatStderr, read, false)
 			matched++
 			inEvent = false
 		}
@@ -1757,7 +1760,7 @@ func matchCSVLog(data []byte, m eventMatch, read *tailRead) (
 
 		if len(record) > csvMessageIndex &&
 			m.matchesRecord(record[csvSeverityIndex], record[csvStateIndex], record[csvMessageIndex]) {
-			events = appendEvent(events, complete[start:end], logFormatCSV, read)
+			events = appendEvent(events, complete[start:end], logFormatCSV, read, false)
 			matched++
 		}
 	}
@@ -1807,7 +1810,7 @@ func matchJSONLog(data []byte, m eventMatch, read *tailRead) (
 		}
 
 		if m.matchesRecord(entry.ErrorSeverity, entry.StateCode, entry.Message) {
-			events = appendEvent(events, data[lineStart:lineEnd], logFormatJSON, read)
+			events = appendEvent(events, data[lineStart:lineEnd], logFormatJSON, read, false)
 			matched++
 		}
 	}
@@ -1829,11 +1832,17 @@ func splitAtLastLine(data []byte) (complete, tail []byte) {
 // appendEvent redacts, then truncates in bytes, never runes: SQL_ASCII log bytes must pass through unencoded.
 // Trailing newline is for readability/grep only — bytes= is the actual parsing contract.
 // The event is copied, never aliased: readEvents' caller keeps it past the read.
-func appendEvent(events [][]byte, event []byte, format logFormat, read *tailRead) [][]byte {
+// cut says the tail ended the event at a cap, so its last field has no end.
+func appendEvent(events [][]byte, event []byte, format logFormat, read *tailRead, cut bool) [][]byte {
 	if read.redaction != nil {
 		var redacted int
 
-		event, redacted = read.redaction.event(event, format)
+		if cut {
+			event, redacted = read.redaction.cutEvent(event, format)
+		} else {
+			event, redacted = read.redaction.event(event, format)
+		}
+
 		read.redacted += redacted
 	}
 

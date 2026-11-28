@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -500,6 +501,53 @@ func TestPrefixLengthComparesDigitRunsAsEqual(t *testing.T) {
 	}
 }
 
+// A message past the tail's line cap loses its closing quote with the cut. What is left of
+// the value is still a value, and the entry after it is its own.
+func TestErrorTailRedactsAMessageTheLineCapCut(t *testing.T) {
+	var log strings.Builder
+
+	log.WriteString("2026-11-28 15:03:57.694 UTC [76] ERROR:  invalid input syntax for type integer: \"alice@example.com\n")
+
+	for i := range MaxEventLines + 50 {
+		fmt.Fprintf(&log, "\tline %d bob@example.com\n", i)
+	}
+
+	log.WriteString("\t\" at character 8\n" +
+		"2026-11-28 15:03:57.694 UTC [76] STATEMENT:  SELECT 'alice@example.com\n\tbob@example.com'::int;\n" +
+		"2026-11-28 15:03:57.695 UTC [76] ERROR:  division by zero\n" +
+		"2026-11-28 15:03:57.695 UTC [76] STATEMENT:  SELECT 1/0 WHERE 'carol@example.com' <> '';\n" +
+		measuredReload)
+
+	read := &tailRead{redaction: &logRedaction{}}
+	events, _, _, matched := matchEvents([]byte(log.String()), logFormatStderr, errorMatch, read)
+
+	require.Equal(t, 2, matched)
+	assert.Equal(t, "2026-11-28 15:03:57.694 UTC [76] ERROR:  invalid input syntax for type integer: \"<redacted>\n", string(events[0]),
+		"the error is kept, and the part of its value the cap left is replaced")
+	assert.Equal(t, "2026-11-28 15:03:57.695 UTC [76] ERROR:  division by zero\n"+
+		"2026-11-28 15:03:57.695 UTC [76] STATEMENT:  SELECT <redacted>/<redacted> WHERE '<redacted>' <> '<redacted>';\n", string(events[1]))
+}
+
+// A field the cap cut is replaced from where its value opens, whichever shape it had.
+func TestRedactCutFields(t *testing.T) {
+	for _, tc := range []struct {
+		kind     logField
+		in, want string
+	}{
+		{fieldMessage, "invalid input syntax for type json: \"{\"a\": \"alice\n\"b", "invalid input syntax for type json: \"<redacted>"},
+		{fieldMessage, "malformed array literal: \"{alice,\nbob", "malformed array literal: \"<redacted>"},
+		{fieldDetail, "Key (email, note)=(alice@example.com, line 1\nline 2", "Key (email, note)=(<redacted>"},
+		{fieldDetail, "Key (note)=(a (b) c\nline 2 alice", "Key (note)=(<redacted>"},
+		{fieldDetail, "Failing row contains (7, alice@example.com, line 1\nline 2", "Failing row contains (<redacted>"},
+		{fieldDetail, "parameters: p = 'alice\nbob", "parameters: p = '<redacted>"},
+		{fieldMessage, "division by zero", "division by zero"},
+	} {
+		got, _ := (&logRedaction{}).cutField("", tc.kind, tc.in)
+
+		assert.Equal(t, tc.want, got)
+	}
+}
+
 // Constructed, not measured: a PANIC takes the server down, and the matrix servers are shared.
 func TestErrorMatchTakesAPanic(t *testing.T) {
 	panicLine := "2026-09-27 01:51:00.000 UTC [31] PANIC:  could not write to file \"pg_wal/xlogtemp.31\": No space left on device\n"
@@ -742,7 +790,7 @@ func TestRedactMessage(t *testing.T) {
 		{`column "note" is of type integer but expression is of type text`, `column "note" is of type integer but expression is of type text`},
 	} {
 		t.Run(tt.message, func(t *testing.T) {
-			got, redacted := redactMessage(tt.message)
+			got, redacted := redactMessage(tt.message, false)
 
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, strings.Count(tt.want, redactedValue), redacted)
@@ -831,7 +879,7 @@ func TestRedactDetail(t *testing.T) {
 		{name: "an application's own RAISE detail", sqlstate: "P0001", detail: "balance 99.50", want: "balance 99.50"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, redacted := redactDetail(tt.sqlstate, tt.detail)
+			got, redacted := redactDetail(tt.sqlstate, tt.detail, false)
 
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, strings.Count(tt.want, redactedValue), redacted)

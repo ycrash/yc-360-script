@@ -1126,7 +1126,10 @@ jsonlog carry the level in its own field and are not affected. So on a quiet ser
 the file — a `checkpoint complete:` line with nothing logged after it — stays
 held, and the samples in between read `matched=0`, until something else is
 logged or the window closes; the closing `drain=true` read flushes whatever is
-still held, marked `partial_event=true` when its end was never proven. csvlog
+still held, marked `partial_event=true` when its end was never proven. A record
+longer than the tail's 200 lines is cut there; a message or `DETAIL` the cut
+falls in has lost the end of the value it quotes, so it is replaced from where
+that value opens (`invalid input syntax for type integer: "<redacted>`). csvlog
 and jsonlog records carry their own end and are not held this way. Nothing is
 lost and nothing is written twice; which sample a record appears in is governed
 by what the server logged after it, not by when it happened.
