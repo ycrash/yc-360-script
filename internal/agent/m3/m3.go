@@ -900,9 +900,11 @@ Resp: %s
 func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid int) string {
 	nodeCtx := capture.ResolveNodeCapture(pid)
 
-	outDir := filepath.Join("yc-node-m3", strconv.Itoa(pid))
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		logger.Log("WARNING: failed creating node m3 dir %s: %s", outDir, err)
+	// Each PID's Node.js files go in their own subdirectory of the cycle's.
+	nodeCctx := cctx
+	nodeCctx.Dir = filepath.Join(cctx.Dir, "yc-node-m3", strconv.Itoa(pid))
+	if err := os.MkdirAll(nodeCctx.Dir, 0o755); err != nil {
+		logger.Log("WARNING: failed creating node m3 dir %s: %s", nodeCctx.Dir, err)
 		return ""
 	}
 
@@ -923,23 +925,22 @@ func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid
 	nodeGC := &capture.NodeGC{
 		Pid:     pid,
 		Ctx:     nodeCtx,
-		OutDir:  outDir,
 		Tracker: m3.nodeGCTracker,
 		M3:      true,
 	}
 	nodeGC.SetEndpointParam("pid", pidParam)
-	runNodeM3Capture(cctx, endpoint, "GC LOG", nodeGC)
+	runNodeM3Capture(nodeCctx, endpoint, "GC LOG", nodeGC)
 
 	// Process overview for M3 samples (dt=nodepo): yCrash EE runs
 	// detectM3ProcessOverviewProblems (heap, activeResources stockpile, workers).
-	nodePO := &capture.NodeProcessOverview{Pid: pid, Ctx: nodeCtx, OutDir: outDir}
+	nodePO := &capture.NodeProcessOverview{Pid: pid, Ctx: nodeCtx}
 	nodePO.SetEndpointParam("pid", pidParam)
-	runNodeM3Capture(cctx, endpoint, "PROCESS OVERVIEW", nodePO)
+	runNodeM3Capture(nodeCctx, endpoint, "PROCESS OVERVIEW", nodePO)
 
 	// Heap summary (safe every cycle).
-	nodeHS := &capture.NodeHeapSummary{Pid: pid, Ctx: nodeCtx, OutDir: outDir}
+	nodeHS := &capture.NodeHeapSummary{Pid: pid, Ctx: nodeCtx}
 	nodeHS.SetEndpointParam("pid", pidParam)
-	runNodeM3Capture(cctx, endpoint, "HDSUB", nodeHS)
+	runNodeM3Capture(nodeCctx, endpoint, "HDSUB", nodeHS)
 
 	return stdoutPath
 }

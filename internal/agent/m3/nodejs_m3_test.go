@@ -82,17 +82,8 @@ func TestCaptureNodeM3Subfolder(t *testing.T) {
 	config.GlobalConfig.NodejsRuntimeDir = t.TempDir() // empty dir → no hook registration → tasks no-op
 	config.GlobalConfig.OnlyCapture = true             // belt-and-suspenders: no HTTP upload
 
-	// captureNodeM3 writes to a RELATIVE dir (yc-node-m3/<pid>); the real M3 flow
-	// runs inside a per-cycle capture dir, so mimic that with a temp CWD.
+	// captureNodeM3 writes to yc-node-m3/<pid> under the cycle's capture dir.
 	tmp := t.TempDir()
-	origWd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(tmp); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWd) })
 
 	app := NewM3App()
 	t.Cleanup(app.Shutdown)
@@ -105,7 +96,7 @@ func TestCaptureNodeM3Subfolder(t *testing.T) {
 		t.Errorf("expected empty stdout path for a non--trace-gc process, got %q", stdoutPath)
 	}
 	// The per-PID subfolder must exist.
-	want := filepath.Join("yc-node-m3", strconv.Itoa(pid))
+	want := filepath.Join(tmp, "yc-node-m3", strconv.Itoa(pid))
 	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
 		t.Errorf("expected per-PID subfolder %s to be created (err=%v)", want, err)
 	}
