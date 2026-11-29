@@ -1129,7 +1129,10 @@ logged or the window closes; the closing `drain=true` read flushes whatever is
 still held, marked `partial_event=true` when its end was never proven. A record
 longer than the tail's 200 lines is cut there; a message or `DETAIL` the cut
 falls in has lost the end of the value it quotes, so it is replaced from where
-that value opens (`invalid input syntax for type integer: "<redacted>`). csvlog
+that value opens (`invalid input syntax for type integer: "<redacted>`). The same
+is done for a record flushed with `partial_event=true` while the server was
+still writing it: its last message or `DETAIL` is read as cut when a quote or a
+parenthesis in it has no partner yet. csvlog
 and jsonlog records carry their own end and are not held this way. Nothing is
 lost and nothing is written twice; which sample a record appears in is governed
 by what the server logged after it, not by when it happened.

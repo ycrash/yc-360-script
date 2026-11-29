@@ -548,6 +548,31 @@ func TestRedactCutFields(t *testing.T) {
 	}
 }
 
+// An entry whose end the tail did not see is read as cut only where its last field leaves
+// a value open. One that is whole reads as any other entry does.
+func TestRedactAnEntryWhoseEndIsUnproven(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"a quoted value still open",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  invalid input syntax for type integer: \"alice@example.com\n\tbob@example.com\n",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  invalid input syntax for type integer: \"<redacted>\n"},
+		{"a key's value still open",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  duplicate key value violates unique constraint \"notes_pkey\"\n" +
+				"2026-11-28 15:03:57.694 UTC [76] DETAIL:  Key (body)=(alice@example.com\n\tbob@example.com\n",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  duplicate key value violates unique constraint \"notes_pkey\"\n" +
+				"2026-11-28 15:03:57.694 UTC [76] DETAIL:  Key (body)=(<redacted>\n"},
+		{"a whole message in no listed shape keeps the name it quotes",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  relation \"orders\" does not exist at character 15\n",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  relation \"orders\" does not exist at character 15\n"},
+		{"a whole message in a listed shape loses its value as usual",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  invalid input syntax for type integer: \"alice@example.com\"\n",
+			"2026-11-28 15:03:57.694 UTC [76] ERROR:  invalid input syntax for type integer: \"<redacted>\"\n"},
+	} {
+		got, _ := (&logRedaction{}).endedEvent([]byte(tc.in), logFormatStderr, endUnproven)
+
+		assert.Equal(t, tc.want, string(got), tc.name)
+	}
+}
+
 // Constructed, not measured: a PANIC takes the server down, and the matrix servers are shared.
 func TestErrorMatchTakesAPanic(t *testing.T) {
 	panicLine := "2026-09-27 01:51:00.000 UTC [31] PANIC:  could not write to file \"pg_wal/xlogtemp.31\": No space left on device\n"

@@ -1663,6 +1663,43 @@ func TestTailLearnsTheEntryItOpensIn(t *testing.T) {
 	assert.NotContains(t, string(bytes.Join(events, nil)), "alice")
 }
 
+// A read can end at a line break inside an entry the server is still writing. The entry is
+// written with what its open value held replaced, and the rest of it, read later, opens
+// nothing: the next entry is still captured once.
+func TestTailRedactsAnEntryTheReadEndedInside(t *testing.T) {
+	dir := newLogDir(t)
+	dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+
+	q := deniedQuerier(dir.settings())
+
+	tail := newLogTail("pg_errors", errorMatch)
+	tail.redaction = &logRedaction{}
+
+	dir.append(plainPrefixLog)
+	require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+	defer tail.closeFile()
+
+	dir.append("2026-11-28 14:09:26.946 UTC [74] ERROR:  invalid input syntax for type integer: \"alice@example.com\n" +
+		"\tbob@example.com\n")
+
+	events, read := tail.readEvents(context.Background(), q, time.Time{})
+	require.Len(t, events, 1)
+	assert.Equal(t, "2026-11-28 14:09:26.946 UTC [74] ERROR:  invalid input syntax for type integer: \"<redacted>\n", string(events[0]))
+	assert.True(t, read.partial)
+
+	dir.append("\tcarol@example.com\" at character 8\n" +
+		"2026-11-28 14:09:26.946 UTC [74] STATEMENT:  SELECT 'alice@example.com\n\tbob@example.com\n\tcarol@example.com'::int;\n" +
+		"2026-11-28 14:09:27.100 UTC [75] ERROR:  division by zero\n" +
+		"2026-11-28 14:09:27.100 UTC [75] STATEMENT:  SELECT 1/0 WHERE 'dave@example.com' <> '';\n" +
+		plainPrefixLog)
+
+	events, _ = tail.readEvents(context.Background(), q, time.Time{})
+	require.Len(t, events, 1)
+	assert.Equal(t, "2026-11-28 14:09:27.100 UTC [75] ERROR:  division by zero\n"+
+		"2026-11-28 14:09:27.100 UTC [75] STATEMENT:  SELECT <redacted>/<redacted> WHERE '<redacted>' <> '<redacted>';\n", string(events[0]))
+}
+
 // A window that opens between the lines of an entry reads its remaining lines as that
 // entry's, whatever their text holds.
 func TestTailOpensInsideAnEntry(t *testing.T) {

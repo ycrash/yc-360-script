@@ -102,17 +102,43 @@ func (r *logRedaction) event(event []byte, format logFormat) ([]byte, int) {
 		return r.jsonRecord(event)
 	}
 
-	return r.stderrEvent(event, false)
+	return r.stderrEvent(event, endWhole)
 }
 
-// cutEvent is event for one the tail cut short. Only a stderr entry can be: a csvlog or
-// jsonlog record that is not whole is not split into fields at all.
-func (r *logRedaction) cutEvent(event []byte, format logFormat) ([]byte, int) {
+// eventEnd is how the tail left an event's last field.
+type eventEnd int
+
+const (
+	// endWhole: the next entry's first line followed it.
+	endWhole eventEnd = iota
+
+	// endCut: a cap, or the read, cut it inside a line.
+	endCut
+
+	// endUnproven: the read stopped at a line's end, and the server may still be writing it.
+	endUnproven
+)
+
+// endedEvent is event for one whose end the tail did not see. Only a stderr entry's can
+// differ: a csvlog or jsonlog record that is not whole is not split into fields at all.
+func (r *logRedaction) endedEvent(event []byte, format logFormat, end eventEnd) ([]byte, int) {
 	if format != logFormatStderr {
 		return r.event(event, format)
 	}
 
-	return r.stderrEvent(event, true)
+	return r.stderrEvent(event, end)
+}
+
+// leftOpen reports a message or DETAIL whose quotes or parentheses do not pair: the value
+// one of them opened has not ended.
+func leftOpen(f stderrField) bool {
+	if f.kind != fieldMessage && f.kind != fieldDetail {
+		return false
+	}
+
+	text := strings.Join(f.text, "\n")
+
+	return strings.Count(text, `"`)%2 == 1 || strings.Count(text, "(") > strings.Count(text, ")")
 }
 
 // unsplit replaces whole an event whose fields can't be told apart.
@@ -664,7 +690,7 @@ type stderrField struct {
 // line continues the field before it, and a line opening a secondary keyword starts
 // the next. A field that changed is written again, its lines joined by a newline and a
 // TAB as the server writes them; one that did not is copied.
-func (r *logRedaction) stderrEvent(event []byte, cut bool) ([]byte, int) {
+func (r *logRedaction) stderrEvent(event []byte, end eventEnd) ([]byte, int) {
 	lines := strings.SplitAfter(string(event), "\n")
 	if lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
@@ -708,7 +734,10 @@ func (r *logRedaction) stderrEvent(event []byte, cut bool) ([]byte, int) {
 		field.text = append(field.text, strings.TrimPrefix(body, "\t"))
 	}
 
-	// A cut falls in the last field.
+	// A cut falls in the last field. One whose end is unproven is read as cut only where
+	// it leaves a value open, so an entry that is whole is redacted as any other.
+	cut := end == endCut || (end == endUnproven && leftOpen(field))
+
 	redacted += r.writeStderrField(&out, sqlstate, field, cut)
 
 	if redacted == 0 {
