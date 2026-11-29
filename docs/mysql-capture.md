@@ -385,7 +385,15 @@ as far as they go where the cap on one captured value cut the report inside them
 A statement in them is redacted as a whole, however many lines it runs over. It
 ends only at a line InnoDB writes, such as `RECORD LOCKS space id …`, `*** (1)
 HOLDS THE LOCK(S):` or a section heading, matched whole, so a line of the
-statement's own that starts the same way stays in it.
+statement's own that starts the same way stays in it. A whole such line inside a
+value of several lines, as a table of saved status reports holds, stays with the
+value too, while the statement is whole and its string, quoted name or comment is
+still open. InnoDB cuts a long statement (at 3,000 bytes; older 8.0 servers at
+600 in the transaction list, and elsewhere where 1,023 bytes end with the thread
+line), and a cut can leave a string open: a statement of one of those lengths
+ends at the next InnoDB line, so the lock lines after it are kept. A value in
+such a cut statement that holds an InnoDB line of its own is the case left: what
+follows that line in the value is copied.
 
 A replica's last errors (`Last_Error`, `Last_SQL_Error`, `Last_IO_Error`) are the
 server's messages, not SQL, and the server quotes values into them without

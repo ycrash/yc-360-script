@@ -553,6 +553,76 @@ var monitorLines = []*regexp.Regexp{
 	regexp.MustCompile(`^TOO DEEP OR LONG SEARCH IN THE LOCK TABLE WAITS-FOR GRAPH`),
 }
 
+// InnoDB prints at most monitorStatementBytes of a statement. Older 8.0 servers print 600
+// in the transaction list, and elsewhere what fits monitorBufferBytes with the thread line.
+const (
+	monitorStatementBytes = 3000
+	monitorListBytes      = 600
+	monitorBufferBytes    = 1023
+
+	// monitorCutSlack allows for the character a cut fell inside.
+	monitorCutSlack = 8
+)
+
+// monitorCut reports whether InnoDB may have cut the statement it printed under thread:
+// its length is one a cut leaves. A statement of any other length is whole.
+func monitorCut(thread, statement string) bool {
+	near := func(n, limit int) bool { return n >= limit-monitorCutSlack && n <= limit+monitorCutSlack }
+
+	n := len(statement)
+
+	return n >= monitorStatementBytes-monitorCutSlack || near(n, monitorListBytes) || near(len(thread)+1+n, monitorBufferBytes)
+}
+
+// insideValue reports whether s ends inside a string, a quoted name or a comment in both
+// ways a string reads, with and without NO_BACKSLASH_ESCAPES.
+func insideValue(s string) bool {
+	return endsInside(s, true) && endsInside(s, false)
+}
+
+func endsInside(s string, backslash bool) bool {
+	for i := 0; i < len(s); {
+		c := s[i]
+
+		switch {
+		case c == '\'' || c == '"':
+			n, closed := quotedSpan(s[i:], c, backslash)
+			if !closed {
+				return true
+			}
+
+			i += n
+
+		case c == '`':
+			n, closed := quotedSpan(s[i:], '`', false)
+			if !closed {
+				return true
+			}
+
+			i += n
+
+		case strings.HasPrefix(s[i:], "/*!"):
+			// An executable comment's body is SQL.
+			i += 3
+
+		case strings.HasPrefix(s[i:], "/*"):
+			if !blockCommentClosed(s[i:]) {
+				return true
+			}
+
+			i += blockCommentLength(s[i:])
+
+		case c == '#' || lineComment(s[i:]):
+			i += lineLength(s[i:])
+
+		default:
+			i++
+		}
+	}
+
+	return false
+}
+
 // A section heading is a title between two rules; a rule alone can be a statement's line.
 var (
 	monitorRule  = regexp.MustCompile(`^[-=]{3,}\s*$`)
@@ -567,7 +637,22 @@ func redactMonitorText(text string) (string, int) {
 	redacted := 0
 	inStatement := false
 
-	var statement []string
+	var (
+		statement []string
+		thread    string
+	)
+
+	// inValue: the statement so far is whole and ends inside a string, a quoted name or
+	// a comment, so the next line is that value's, whatever it looks like.
+	inValue := func() bool {
+		if !inStatement || len(statement) == 0 {
+			return false
+		}
+
+		text := strings.Join(statement, "\n")
+
+		return !monitorCut(thread, text) && insideValue(text)
+	}
 
 	endStatement := func() {
 		if len(statement) == 0 {
@@ -582,6 +667,12 @@ func redactMonitorText(text string) (string, int) {
 
 	for i, line := range lines {
 		if m := recordField.FindStringSubmatch(line); m != nil {
+			if inValue() {
+				statement = append(statement, line)
+
+				continue
+			}
+
 			endStatement()
 
 			field, replaced := redactRecordField(m)
@@ -599,9 +690,15 @@ func redactMonitorText(text string) (string, int) {
 		trimmed := strings.TrimLeft(line, " \t")
 
 		if isMonitorThreadLine(trimmed) {
+			if inValue() {
+				statement = append(statement, line)
+
+				continue
+			}
+
 			endStatement()
 			out = append(out, line)
-			inStatement = true
+			inStatement, thread = true, line
 
 			continue
 		}
@@ -612,7 +709,7 @@ func redactMonitorText(text string) (string, int) {
 			continue
 		}
 
-		if statementEnds(lines, i) {
+		if statementEnds(lines, i) && !inValue() {
 			endStatement()
 			out = append(out, line)
 			inStatement = false

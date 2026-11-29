@@ -376,6 +376,80 @@ func TestRedactServerMessageReplacesWhatIsQuotedAndKeepsTheTemplate(t *testing.T
 
 // As 8.4.13 printed a locked row, with the report cut where the agent's cap on one value
 // fell: inside the row's bytes, before the text form that normally follows them.
+// A value of several lines can hold lines InnoDB writes itself, as a table of saved status
+// reports does. While the statement is whole and its string is open they are the value's.
+func TestRedactMonitorTextKeepsAnInnoDBLineInsideAValueWithIt(t *testing.T) {
+	status := "---TRANSACTION 421, ACTIVE 3 sec inserting\n" +
+		"MySQL thread id 12, OS thread handle 140, query id 45 localhost root update\n" +
+		"INSERT INTO reports (body) VALUES ('first alice\n" +
+		"------------------------\n" +
+		"LATEST DETECTED DEADLOCK\n" +
+		"------------------------\n" +
+		"MySQL thread id 7, OS thread handle 139, query id 40 localhost root updating\n" +
+		"UPDATE accounts SET owner = ''bob'' WHERE id = 42\n" +
+		" 0: len 4; hex 80000007; asc carol;;\n" +
+		"last dave'), (7)\n" +
+		"------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:\n" +
+		"RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `app`.`reports` trx id 421 lock_mode X\n"
+
+	got, n := redactMonitorText(status)
+
+	assert.Equal(t, "---TRANSACTION 421, ACTIVE 3 sec inserting\n"+
+		"MySQL thread id 12, OS thread handle 140, query id 45 localhost root update\n"+
+		"INSERT INTO reports (body) VALUES ('<redacted>'), (<redacted>)\n"+
+		"------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:\n"+
+		"RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `app`.`reports` trx id 421 lock_mode X\n", got)
+	assert.Equal(t, 2, n)
+}
+
+// InnoDB cuts a long statement, and the cut can fall inside a string. The line after such a
+// statement is InnoDB's, so the lock lines that follow are kept.
+func TestRedactMonitorTextEndsAStatementInnoDBCutAtItsNextLine(t *testing.T) {
+	const thread = "MySQL thread id 12, OS thread handle 281472230543104, query id 23 localhost root update"
+
+	after := "\n------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:\n" +
+		"RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `app`.`notes` trx id 1816 lock_mode X\n" +
+		"MySQL thread id 13, OS thread handle 140, query id 24 localhost root updating\n" +
+		"UPDATE notes SET body = 'erin' WHERE id = 5\n"
+
+	for name, length := range map[string]int{
+		"at the 3000 bytes InnoDB prints":                      monitorStatementBytes,
+		"at the 600 an older server prints in its list":        monitorListBytes,
+		"where an older server's buffer ends, thread line too": monitorBufferBytes - len(thread) - 1,
+	} {
+		t.Run(name, func(t *testing.T) {
+			open := "INSERT INTO notes (body) VALUES ('alice "
+			statement := open + strings.Repeat("v", length-len(open))
+
+			got, n := redactMonitorText(thread + "\n" + statement + after)
+
+			assert.Equal(t, thread+"\nINSERT INTO notes (body) VALUES ('<redacted>"+
+				"\n------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:\n"+
+				"RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `app`.`notes` trx id 1816 lock_mode X\n"+
+				"MySQL thread id 13, OS thread handle 140, query id 24 localhost root updating\n"+
+				"UPDATE notes SET body = '<redacted>' WHERE id = <redacted>\n", got)
+			assert.Equal(t, 3, n)
+		})
+	}
+}
+
+// 'O\'Brien' is one string or a string and a word, by the session's sql_mode. Read the
+// second way the statement is closed where InnoDB's line follows it, so it ends there.
+func TestRedactMonitorTextEndsAStatementEitherReadingCloses(t *testing.T) {
+	status := "MySQL thread id 12, OS thread handle 140, query id 45 localhost root updating\n" +
+		"UPDATE people SET name = 'O\\'Brien' WHERE id = 7\n" +
+		"------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:\n" +
+		"RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `app`.`people` trx id 9 lock_mode X\n"
+
+	got, n := redactMonitorText(status)
+
+	assert.Equal(t, "MySQL thread id 12, OS thread handle 140, query id 45 localhost root updating\n"+
+		"UPDATE people SET name = '<redacted>\n"+
+		"------- TRX HAS BEEN WAITING 2 SEC FOR THIS LOCK TO BE GRANTED:\n"+
+		"RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `app`.`people` trx id 9 lock_mode X\n", got)
+	assert.Equal(t, 1, n)
+}
+
 func TestRedactMonitorTextReplacesARowFieldTheCapCut(t *testing.T) {
 	head := "Record lock, heap no 2 PHYSICAL RECORD: n_fields 4; compact format; info bits 0\n" +
 		" 0: len 4; hex 80000010; asc     ;;\n" +
