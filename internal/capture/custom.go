@@ -3,6 +3,7 @@ package capture
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/capture/executils"
 )
@@ -16,15 +17,16 @@ type Custom struct {
 	Command   []string
 }
 
-// Run runs the capture by calling the specified command
+// Run runs the capture by calling the specified command in cctx.Dir, so files
+// the command writes by relative path land in the capture directory.
 // Deprecated. No longer supported.
 func (c *Custom) Run(cctx CaptureContext) (result Result, err error) {
-	custom, err := os.Create(fmt.Sprintf("custom%d.out", c.Index))
+	custom, err := os.Create(filepath.Join(cctx.Dir, fmt.Sprintf("custom%d.out", c.Index)))
 	if err != nil {
 		return
 	}
 	defer custom.Close()
-	c.Cmd, err = executils.CommandStartInBackgroundToWriter(custom, c.Command)
+	c.Cmd, err = executils.CommandStartInBackgroundToWriter(custom, c.Command, executils.DirHooker{Dir: cctx.Dir})
 	if err != nil {
 		return
 	}
