@@ -70,7 +70,8 @@ func TestPS_CaptureToFile(t *testing.T) {
 
 			// Run the capture
 			p := &PS{}
-			file, err := p.CaptureToFile()
+			dir := t.TempDir()
+			file, err := p.CaptureToFile(CaptureContext{Dir: dir})
 
 			// Check error condition
 			if tc.expectedError {
@@ -91,7 +92,7 @@ func TestPS_CaptureToFile(t *testing.T) {
 			if tc.checkContents {
 				assert.Greater(t, fileInfo.Size(), int64(0), "Captured file should not be empty")
 			}
-			assert.Equal(t, "ps.out", filepath.Base(file.Name()), "Output file should be named 'ps.out'")
+			assert.Equal(t, filepath.Join(dir, "ps.out"), file.Name(), "Output file should be ps.out in cctx.Dir")
 		})
 	}
 }
