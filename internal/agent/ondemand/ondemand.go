@@ -395,6 +395,21 @@ Ignored errors: %v
 			logger.Log("Worker CPU Profiles skipped for PID %d: -nodejsWorkerCPUProfile argument is not passed to the command", pid)
 		}
 
+		// Memory Profile (which functions allocated the memory that is still
+		// alive): opt-in only (-nodejsMemoryProfile). Off by default in all modes
+		// (on-demand, onlyCapture, and M3 incident FullCapture, which reaches this
+		// code through ProcessPids) because V8 runs one full garbage collection
+		// on the application's main thread when the sampling window ends, and
+		// that pause grows with the live heap. See capture.NodeHeapProfile.
+		if config.GlobalConfig.NodejsMemoryProfile {
+			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(&capture.NodeHeapProfile{
+				Pid: pid,
+				Ctx: nodeCtx,
+			}))})
+		} else {
+			logger.Log("Memory Profile skipped for PID %d: -nodejsMemoryProfile argument is not passed to the command", pid)
+		}
+
 		// Diagnostic Report page artifacts (hook-only).
 		nodeExtraCaptures = append(nodeExtraCaptures,
 			nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(&capture.NodeEventLoopLag{Pid: pid, Ctx: nodeCtx}))},

@@ -129,6 +129,7 @@ type Options struct {
 	NodejsWorkerCPUProfile   bool     `yaml:"nodejsWorkerCPUProfile" usage:"Enable per-worker_threads V8 CPU profiles (dt=nodewcpu). Default false — off in all modes including M3 incident FullCapture; set true to capture."`
 	NodejsWorkerProfileCount int      `yaml:"nodejsWorkerProfileCount" usage:"Node.js hook-mode: max worker_threads isolates to CPU-profile when -nodejsWorkerCPUProfile is set (1-100, default 10). Hottest workers first."`
 	NodejsDiagnosticWindow   Duration `yaml:"nodejsDiagnosticWindow" usage:"Node.js hook-mode Diagnostic Report capture window (1s-300s, default 30s)."`
+	NodejsMemoryProfile      bool     `yaml:"nodejsMemoryProfile" usage:"Enable the Node.js Memory Profile (dt=nodehp): which functions allocated the memory that is still alive, sampled over -nodejsDiagnosticWindow, without a heap dump. Default false — off in all modes including M3 incident FullCapture. When the window ends V8 runs one full garbage collection on the application's main thread; the pause grows with the live heap (about 0.1s at 80MB, about 1s at 1GB, occasionally several seconds)."`
 }
 
 const (
@@ -316,6 +317,7 @@ func defaultConfig() Config {
 			NodejsWorkerCPUProfile:   false,
 			NodejsWorkerProfileCount: 10,
 			NodejsDiagnosticWindow:   Duration(30 * time.Second),
+			NodejsMemoryProfile:      false,
 		},
 	}
 }

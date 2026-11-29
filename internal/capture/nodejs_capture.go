@@ -44,6 +44,7 @@ const (
 	nodeDTPendingPromises     = "nodepp"
 	nodeDTGCStats             = "nodegcs"
 	nodeDTWorkerCPUProfiles   = "nodewcpu"
+	nodeDTHeapProfile         = "nodehp"
 )
 
 func nodeAbsOutPath(outDir, name string) (string, error) {
@@ -287,6 +288,66 @@ func (t *NodeWorkerCPUProfiles) Run() (Result, error) {
 	return Result{Msg: msg, Ok: ok}, nil
 }
 
+// NodeHeapProfile captures the Memory Profile page's allocation profile to
+// heapprofile.out, uploaded under dt=nodehp: which functions allocated the
+// memory that is still alive, without taking a heap snapshot. Hook-only, main
+// thread only, and asynchronous over its window (-nodejsDiagnosticWindow,
+// default 30s).
+//
+// Customer-process overhead: NOT continuous and NOT part of the M3 steady
+// cycle. Opt-in via -nodejsMemoryProfile (default false) for on-demand,
+// onlyCapture and M3 incident FullCapture, because of what happens at the end
+// of the window rather than during it:
+//   - During the window V8 samples one allocation per 512 KiB allocated. In our
+//     measurements that cost was not distinguishable from run-to-run noise.
+//   - At the end of the window V8 runs one full garbage collection, on the
+//     application's main thread, so that only live memory is reported. It
+//     cannot be switched off. The pause grows with the number of live objects:
+//     roughly 0.1 s at 50-80 MB, 0.2-0.4 s at 250 MB and 0.6-1.6 s at 1 GB of
+//     small objects in our measurements, with outliers up to 16 s at 1 GB.
+//
+// The hook records the pause it actually caused (stopPauseMs) in the artifact,
+// and this task logs it.
+type NodeHeapProfile struct {
+	Capture
+	Pid    int
+	Ctx    *NodeCaptureContext
+	OutDir string
+}
+
+func (t *NodeHeapProfile) Run() (Result, error) {
+	const label = "Memory Profile"
+	window := nodeDiagnosticWindowSeconds()
+
+	// A hook file older than 0.9.0 does not know dumpHeapProfile. That is a
+	// deployment state to report, not a capture failure to retry, so it gets
+	// its own message telling the customer what to update.
+	hookTooOld := false
+	res, err := nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodeHeapProfileFileName, label, nodeDTHeapProfile, func(outPath string) error {
+		profile, rpcErr := t.Ctx.Client.DumpHeapProfile(outPath, window)
+		if rpcErr != nil {
+			hookTooOld = nodeHookMethodUnsupported(rpcErr, "dumpHeapProfile")
+			return rpcErr
+		}
+		logger.Log("node memory profile pid=%d: %d bytes of live allocations sampled over %ds in %d call-tree nodes; stopping the sampler paused the process for %.0f ms",
+			t.Pid, profile.SampledBytes, window, profile.NodeCount, profile.StopPauseMs)
+		return nil
+	})
+	if hookTooOld {
+		return Result{Msg: nodeHeapProfileHookTooOldMsg(t.Pid, t.Ctx), Ok: false}, nil
+	}
+	return res, err
+}
+
+func nodeHeapProfileHookTooOldMsg(pid int, ctx *NodeCaptureContext) string {
+	loaded := "an older version"
+	if ctx != nil && ctx.Hook != nil && ctx.Hook.HookVersion != "" {
+		loaded = "version " + ctx.Hook.HookVersion
+	}
+	return fmt.Sprintf("Memory Profile skipped for PID %d: the yCrash Node.js hook loaded in this process (%s) does not support memory profiling. "+
+		"Replace the hook file with the one shipped with this yc-360 release (0.9.0 or later) and restart the application.", pid, loaded)
+}
+
 func nodeDiagnosticCapture(endpoint string, pid int, ctx *NodeCaptureContext, outDir, fileName, label, dt string, doRPC func(outPath string) error) (Result, error) {
 	if ctx != nil && ctx.Mode == NodeCaptureModeSignal {
 		return Result{Msg: fmt.Sprintf("%s is unavailable in Signal Mode (requires Hook Mode).", label), Ok: false}, nil
@@ -318,16 +379,28 @@ func nodeDiagnosticCapture(endpoint string, pid int, ctx *NodeCaptureContext, ou
 	return Result{Msg: msg, Ok: ok}, nil
 }
 
-// NodeEventLoopLag captures event-loop lag samples to eventlooplag.out.
+// NodeEventLoopLag captures event-loop lag and utilization to eventlooplag.out.
+// The hook writes one eventLoopMetrics/v1 object. Both signals are in each sample.
+// WindowSeconds 0 keeps the on-demand diagnostic window. M3 sets a short window.
 type NodeEventLoopLag struct {
 	Capture
 	Pid    int
 	Ctx    *NodeCaptureContext
 	OutDir string
+	// WindowSeconds overrides the capture window when > 0.
+	// M3 passes NodeM3EventLoopWindowSeconds. On-demand leaves this 0.
+	WindowSeconds int
+}
+
+func (t *NodeEventLoopLag) eventLoopLagWindowSeconds() int {
+	if t.WindowSeconds > 0 {
+		return t.WindowSeconds
+	}
+	return nodeDiagnosticWindowSeconds()
 }
 
 func (t *NodeEventLoopLag) Run() (Result, error) {
-	window := nodeDiagnosticWindowSeconds()
+	window := t.eventLoopLagWindowSeconds()
 	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodeEventLoopLagFileName, "Event Loop Lag", nodeDTEventLoopLag, func(outPath string) error {
 		_, err := t.Ctx.Client.DumpEventLoopLag(outPath, window)
 		return err
@@ -666,6 +739,31 @@ func nodeDiagnosticWindowSeconds() int {
 	}
 	if seconds > nodeMaxWindowSeconds {
 		seconds = nodeMaxWindowSeconds
+	}
+	return seconds
+}
+
+// nodeM3EventLoopWindowSeconds is the steady-M3 sample window for dumpEventLoopLag.
+// 8 seconds leaves room for the rest of the cycle. The hook samples once a
+// second, so the window still produces intervals long enough for utilization
+// (intervals under 100 ms are discarded). 3 seconds is the shortest window
+// that still yields more than one sample. 15 seconds is the longest M3 may use.
+const (
+	nodeM3EventLoopWindowDefault = 8
+	nodeM3EventLoopWindowMin     = 3
+	nodeM3EventLoopWindowMax     = 15
+)
+
+// NodeM3EventLoopWindowSeconds returns the steady-M3 event-loop sampling window.
+// On-demand capture does not call this. It leaves WindowSeconds at 0 and uses
+// the longer diagnostic window.
+func NodeM3EventLoopWindowSeconds() int {
+	seconds := nodeM3EventLoopWindowDefault
+	if seconds < nodeM3EventLoopWindowMin {
+		seconds = nodeM3EventLoopWindowMin
+	}
+	if seconds > nodeM3EventLoopWindowMax {
+		seconds = nodeM3EventLoopWindowMax
 	}
 	return seconds
 }

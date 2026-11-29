@@ -13,6 +13,15 @@ import (
 	"yc-agent/internal/config"
 )
 
+// Steps:
+//  1. Parse captureNodeM3 and list the capture tasks it constructs.
+//  2. Check the Node GC task is built for continuous M3 mode.
+//  3. Check the event-loop task sets the short M3 window.
+//
+// Expected output:
+//   - The cycle constructs NodeGC, NodeProcessOverview, NodeEventLoopLag, and NodeHeapSummary.
+//   - CPU profile, handle growth, and the other heavy tasks are absent.
+//   - NodeEventLoopLag.WindowSeconds calls NodeM3EventLoopWindowSeconds (8s, not the 30s on-demand window).
 func TestCaptureNodeM3TaskSet(t *testing.T) {
 	m3go := filepath.Join(moduleRoot(t), "internal", "agent", "m3", "m3.go")
 	fn := findFuncDecl(t, m3go, "captureNodeM3")
@@ -32,11 +41,12 @@ func TestCaptureNodeM3TaskSet(t *testing.T) {
 		return true
 	})
 
-	// M3 steady-cycle Node tasks: GC delta, process overview (M3 gates), heap summary.
+	// M3 steady-cycle Node tasks: GC delta, process overview, event-loop metrics, heap summary.
 	want := map[string]bool{
-		"NodeGC":                true,
-		"NodeProcessOverview":   true,
-		"NodeHeapSummary":       true,
+		"NodeGC":              true,
+		"NodeProcessOverview": true,
+		"NodeEventLoopLag":    true,
+		"NodeHeapSummary":     true,
 	}
 	for name := range want {
 		if _, ok := constructed[name]; !ok {
@@ -44,8 +54,11 @@ func TestCaptureNodeM3TaskSet(t *testing.T) {
 		}
 	}
 	forbidden := []string{
-		"NodeCPUProfile", "NodeWorkerCPUProfiles", "NodeEventLoopLag", "NodeUnhandledRejections",
+		"NodeCPUProfile", "NodeWorkerCPUProfiles", "NodeUnhandledRejections",
 		"NodeModuleInventory", "NodeHandleGrowth", "NodePendingPromises", "NodeGCStats",
+		// Memory Profile ends with a full garbage collection in the customer's
+		// process; it must never run on every M3 cycle.
+		"NodeHeapProfile",
 	}
 	for _, name := range forbidden {
 		if _, ok := constructed[name]; ok {
@@ -72,6 +85,26 @@ func TestCaptureNodeM3TaskSet(t *testing.T) {
 	}
 	if v, ok := fields["Tracker"]; !ok || isIdent(v, "nil") {
 		t.Errorf("NodeGC in captureNodeM3 must set a non-nil Tracker (M3 incremental delta reads); got %s", exprString(v))
+	}
+
+	// M3 must pass the short window. Omitting WindowSeconds would fall back to
+	// the 30s on-demand diagnostic window and delay every cycle.
+	ell := constructed["NodeEventLoopLag"]
+	if ell == nil {
+		t.Fatal("NodeEventLoopLag not constructed")
+	}
+	ellFields := compositeLitFields(ell)
+	window, ok := ellFields["WindowSeconds"]
+	if !ok {
+		t.Fatal("NodeEventLoopLag in captureNodeM3 must set WindowSeconds")
+	}
+	call, ok := window.(*ast.CallExpr)
+	if !ok {
+		t.Fatalf("WindowSeconds must call NodeM3EventLoopWindowSeconds, got %s", exprString(window))
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "NodeM3EventLoopWindowSeconds" {
+		t.Fatalf("WindowSeconds must call NodeM3EventLoopWindowSeconds, got %s", exprString(window))
 	}
 }
 

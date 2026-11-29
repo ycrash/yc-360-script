@@ -928,6 +928,20 @@ func (m3 *M3App) captureNodeM3(endpoint string, pid int) string {
 	nodePO.SetEndpointParam("pid", pidParam)
 	runNodeM3Capture(endpoint, "PROCESS OVERVIEW", nodePO)
 
+	// Event loop lag and utilization travel in one file (dt=nodeell).
+	// The 8s window fits between m3-fin cycles. On-demand capture leaves
+	// WindowSeconds unset and keeps the normal 30s diagnostic window.
+	// yCrash stores the two peaks and returns "Event loop blocked" and/or
+	// "Event loop saturated" when a peak crosses its line.
+	nodeELL := &capture.NodeEventLoopLag{
+		Pid:           pid,
+		Ctx:           nodeCtx,
+		OutDir:        outDir,
+		WindowSeconds: capture.NodeM3EventLoopWindowSeconds(),
+	}
+	nodeELL.SetEndpointParam("pid", pidParam)
+	runNodeM3Capture(endpoint, "EVENT LOOP LAG", nodeELL)
+
 	// Heap summary (safe every cycle).
 	nodeHS := &capture.NodeHeapSummary{Pid: pid, Ctx: nodeCtx, OutDir: outDir}
 	nodeHS.SetEndpointParam("pid", pidParam)

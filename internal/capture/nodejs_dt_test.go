@@ -25,6 +25,7 @@ func TestNodeDataTypeConstants(t *testing.T) {
 		"nodeDTPendingPromises":     "nodepp",
 		"nodeDTGCStats":             "nodegcs",
 		"nodeDTWorkerCPUProfiles":   "nodewcpu",
+		"nodeDTHeapProfile":         "nodehp",
 	}
 	got := map[string]string{
 		"nodeDTProcessOverview":     nodeDTProcessOverview,
@@ -35,6 +36,7 @@ func TestNodeDataTypeConstants(t *testing.T) {
 		"nodeDTPendingPromises":     nodeDTPendingPromises,
 		"nodeDTGCStats":             nodeDTGCStats,
 		"nodeDTWorkerCPUProfiles":   nodeDTWorkerCPUProfiles,
+		"nodeDTHeapProfile":         nodeDTHeapProfile,
 	}
 	for name, wantVal := range want {
 		if got[name] != wantVal {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -45,6 +46,15 @@ const (
 
 	nodeMinCPUProfileSeconds = nodeMinWindowSeconds
 	nodeMaxCPUProfileSeconds = nodeMaxWindowSeconds
+
+	// nodeHeapProfileMargin replaces nodeAsyncMargin for dumpHeapProfile. That
+	// RPC answers only after V8 has run the full garbage collection that
+	// stopping the sampling heap profiler triggers, and after the profile is
+	// written. The collection took up to 16 s in our measurements of a ~1 GB
+	// live heap, and it grows with the number of live objects, so the usual
+	// 20 s margin could expire on a large heap while the hook is still working.
+	// Giving up early would not stop the capture; it would only lose its result.
+	nodeHeapProfileMargin = 2 * time.Minute
 )
 
 // NodePingResult is the identity/liveness payload returned by ping.
@@ -211,6 +221,58 @@ func (c *NodeHookClient) DumpWorkerCPUProfiles(outPath string, windowSeconds, ma
 	return &r, nil
 }
 
+// NodeHeapProfileResult is the (post-window) response of dumpHeapProfile.
+type NodeHeapProfileResult struct {
+	Path                  string  `json:"path"`
+	WindowSeconds         float64 `json:"windowSeconds"`
+	SamplingIntervalBytes int64   `json:"samplingIntervalBytes"`
+	// NodeCount is the number of call-tree nodes in the written profile.
+	NodeCount int `json:"nodeCount"`
+	// SampledBytes is V8's estimate of the memory allocated during the window
+	// that was still alive when the window ended.
+	SampledBytes int64 `json:"sampledBytes"`
+	// StopPauseMs is how long the target's main thread was paused by the
+	// garbage collection V8 runs when the sampler is stopped.
+	StopPauseMs             float64 `json:"stopPauseMs"`
+	CaptureStartWallClockMs int64   `json:"captureStartWallClockMs"`
+}
+
+// nodeHookMethodUnsupported reports whether err is the hook's answer to an RPC
+// it does not implement, i.e. the loaded hook file is older than the agent.
+func nodeHookMethodUnsupported(err error, method string) bool {
+	return err != nil && strings.Contains(err.Error(), "unknown method: "+method)
+}
+
+// DumpHeapProfile runs V8's sampling heap profiler on the target's main thread
+// for windowSeconds and writes a heapProfile/v1 artifact (the allocation call
+// tree: which function allocated how many bytes that are still alive) to
+// outPath. Async: resolves only after the window has elapsed and V8 has
+// stopped the sampler.
+//
+// The sampling interval is left to the hook's default (512 KiB): at that
+// interval the cost while sampling was not measurable against run-to-run
+// noise. The cost that is measurable is at the end: stopping the sampler makes
+// V8 run one full garbage collection (see nodeHeapProfileMargin), which is why
+// this capture is opt-in (-nodejsMemoryProfile).
+func (c *NodeHookClient) DumpHeapProfile(outPath string, windowSeconds int) (*NodeHeapProfileResult, error) {
+	if err := validateNodeWindow("dumpHeapProfile", windowSeconds); err != nil {
+		return nil, err
+	}
+	timeout := time.Duration(windowSeconds)*time.Second + nodeHeapProfileMargin
+	resp, err := c.call("dumpHeapProfile", map[string]any{"outPath": outPath, "windowSeconds": windowSeconds}, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("node dumpHeapProfile failed pid=%d: %s", c.PID, resp.Error)
+	}
+	var r NodeHeapProfileResult
+	if err := json.Unmarshal(resp.Result, &r); err != nil {
+		return nil, fmt.Errorf("node dumpHeapProfile result decode failed pid=%d: %w", c.PID, err)
+	}
+	return &r, nil
+}
+
 // NodeReportValid reports whether the file at path exists, is non-empty and
 // contains well-formed JSON.
 func NodeReportValid(path string) bool {
@@ -241,9 +303,9 @@ type NodeEventLoopLagResult struct {
 	WindowSeconds float64 `json:"windowSeconds"`
 }
 
-// DumpEventLoopLag samples event-loop lag once/sec for windowSeconds, writing an
-// ordered array of {timeLabel, count} to outPath. Async: resolves only
-// after the window elapses.
+// DumpEventLoopLag samples event-loop lag and utilization once a second for
+// windowSeconds. The hook writes eventLoopMetrics/v1 (lag and ELU in each
+// sample) to outPath. Async: resolves only after the window elapses.
 func (c *NodeHookClient) DumpEventLoopLag(outPath string, windowSeconds int) (*NodeEventLoopLagResult, error) {
 	if err := validateNodeWindow("dumpEventLoopLag", windowSeconds); err != nil {
 		return nil, err

@@ -264,6 +264,146 @@ func TestNodeUnhandledRejectionsPopulated(t *testing.T) {
 	}
 }
 
+// Steps:
+//  1. Set -nodejsDiagnosticWindow to 7s.
+//  2. Run the NodeHeapProfile task against the fake hook, with a fake yCrash
+//     receiver as the upload endpoint.
+//
+// Expected output:
+//   - The task succeeds.
+//   - The hook was called exactly once, with windowSeconds = 7.
+//   - Exactly one upload is made, under dt=nodehp.
+//   - heapprofile.out in the output directory is the heapProfile/v1 artifact
+//     the hook wrote.
+func TestNodeHeapProfileUploadsProfile(t *testing.T) {
+	fh := startFakeHook(t, 44001, "tok")
+	fr := newFakeReceiver(t)
+	outDir := t.TempDir()
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+	config.GlobalConfig.NodejsDiagnosticWindow = config.Duration(7 * time.Second)
+
+	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: outDir}
+	task.SetEndpoint(fr.endpoint())
+
+	res, err := task.Run()
+
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Ok {
+		t.Fatalf("expected Ok, got Ok=false msg=%q", res.Msg)
+	}
+	if got := fh.heapProfileCallCount.Load(); got != 1 {
+		t.Errorf("dumpHeapProfile call count = %d, want 1", got)
+	}
+	if got := fh.heapProfileWindowSeconds.Load(); got != 7 {
+		t.Errorf("hook saw windowSeconds = %d, want 7 (the configured diagnostic window)", got)
+	}
+	if dts := fr.dtCodes(); len(dts) != 1 || dts[0] != nodeDTHeapProfile {
+		t.Errorf("uploaded dt codes = %v, want exactly [%q]", dts, nodeDTHeapProfile)
+	}
+	data, err := os.ReadFile(filepath.Join(outDir, NodeHeapProfileFileName))
+	if err != nil {
+		t.Fatalf("read heap profile file: %v", err)
+	}
+	var artifact map[string]any
+	if err := json.Unmarshal(data, &artifact); err != nil {
+		t.Fatalf("heap profile file is not valid JSON: %v", err)
+	}
+	if artifact["schema"] != "heapProfile/v1" {
+		t.Errorf("schema = %v, want heapProfile/v1", artifact["schema"])
+	}
+}
+
+// Steps:
+//  1. Make the fake hook answer dumpHeapProfile with "unknown method", as a
+//     hook file older than 0.9.0 does.
+//  2. Run the NodeHeapProfile task.
+//
+// Expected output:
+//   - The task reports a skip (Ok=false) whose message names the loaded hook
+//     version and tells the customer to replace the hook file - not the raw
+//     "unknown method" RPC error.
+//   - The hook is called once (no retry) and nothing is uploaded.
+func TestNodeHeapProfileOldHookIsReportedAsSkip(t *testing.T) {
+	fh := startFakeHook(t, 44002, "tok")
+	fh.heapProfileUnsupported.Store(true)
+	fr := newFakeReceiver(t)
+	ctx := newHookCaptureContext(t, fh)
+	ctx.Hook = &NodePingResult{HookVersion: "0.8.0"}
+
+	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: ctx, OutDir: t.TempDir()}
+	task.SetEndpoint(fr.endpoint())
+
+	res, err := task.Run()
+
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Ok {
+		t.Errorf("expected Ok=false when the hook does not support memory profiling")
+	}
+	for _, want := range []string{"Memory Profile skipped", "version 0.8.0", "does not support memory profiling", "0.9.0 or later"} {
+		if !strings.Contains(res.Msg, want) {
+			t.Errorf("Msg = %q, want it to contain %q", res.Msg, want)
+		}
+	}
+	if strings.Contains(res.Msg, "unknown method") {
+		t.Errorf("Msg = %q leaks the raw RPC error", res.Msg)
+	}
+	if got := fh.heapProfileCallCount.Load(); got != 1 {
+		t.Errorf("dumpHeapProfile call count = %d, want 1 (no retry)", got)
+	}
+	if dts := fr.dtCodes(); len(dts) != 0 {
+		t.Errorf("uploaded dt codes = %v, want none", dts)
+	}
+}
+
+// Steps:
+//  1. Make the fake hook refuse dumpHeapProfile the way the real hook does
+//     when an APM agent's heap profiler is already running.
+//  2. Run the NodeHeapProfile task.
+//
+// Expected output:
+//   - The task fails (Ok=false) and its message carries the hook's reason
+//     verbatim, so the customer can see why there is no Memory Profile.
+//   - The hook is called once: a refused capture is never retried, because
+//     every attempt that does run ends with a full garbage collection in the
+//     customer's process.
+//   - Nothing is uploaded and no artifact file is left behind.
+func TestNodeHeapProfileHookRefusalIsNotRetried(t *testing.T) {
+	const refusal = "another sampling heap profiler is already running in this process"
+	fh := startFakeHook(t, 44003, "tok")
+	fh.heapProfileError.Store(refusal)
+	fr := newFakeReceiver(t)
+	outDir := t.TempDir()
+
+	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: outDir}
+	task.SetEndpoint(fr.endpoint())
+
+	res, err := task.Run()
+
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Ok {
+		t.Errorf("expected Ok=false when the hook refuses the capture")
+	}
+	if !strings.Contains(res.Msg, refusal) {
+		t.Errorf("Msg = %q, want it to contain the hook's reason %q", res.Msg, refusal)
+	}
+	if got := fh.heapProfileCallCount.Load(); got != 1 {
+		t.Errorf("dumpHeapProfile call count = %d, want 1 (no retry)", got)
+	}
+	if dts := fr.dtCodes(); len(dts) != 0 {
+		t.Errorf("uploaded dt codes = %v, want none", dts)
+	}
+	if _, statErr := os.Stat(filepath.Join(outDir, NodeHeapProfileFileName)); !os.IsNotExist(statErr) {
+		t.Errorf("expected no %s after a refused capture (stat err = %v)", NodeHeapProfileFileName, statErr)
+	}
+}
+
 func TestNodeGCDumpGCDurationClamp(t *testing.T) {
 	fh := startFakeHook(t, 43001, "tok")
 	fh.gcNoSleep.Store(true)
