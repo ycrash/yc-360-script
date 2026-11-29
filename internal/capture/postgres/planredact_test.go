@@ -759,6 +759,11 @@ func TestRedactLiterals(t *testing.T) {
 		{name: "a name left open runs to the end, since what follows it may be a value",
 			in: `SELECT "ssn = '123-45-6789'`, want: `SELECT "<redacted>`},
 		{name: "a doubled quote at the end leaves a name open", in: `SELECT "a""`, want: `SELECT "<redacted>`},
+		{name: "so does a cast's quoted type left open",
+			in: `SELECT x::"my type, 'alice' FROM t WHERE id = 42`, want: `SELECT x::"<redacted>`},
+		{name: "and one after a schema", in: `SELECT 'a'::public."my ty`, want: `SELECT '<redacted>'::public."<redacted>`},
+		{name: "a cast's closed quoted type stays",
+			in: `SELECT 'a'::"my type", 'b'::public."my type"[] FROM t`, want: `SELECT '<redacted>'::"my type", '<redacted>'::public."my type"[] FROM t`},
 
 		// standard_conforming_strings decides whether a backslash escapes a quote
 		{name: "a string the two readings end apart runs to the end", in: `x = 'O\'Brien' OR y = 1`, want: `x = '<redacted>`},

@@ -544,9 +544,18 @@ func redactLiterals(s string) (string, int) {
 			i += n
 
 		case strings.HasPrefix(s[i:], "::"):
-			n := 2 + castTypeLength(s[i+2:])
-			out.WriteString(s[i : i+n])
-			i += n
+			n, open := castTypeSpan(s[i+2:])
+			if open >= 0 {
+				// A quoted type name the text leaves open goes to the end, as any open name does.
+				out.WriteString(s[i:i+2+open] + `"` + redactedValue)
+				redacted++
+				i = len(s)
+
+				continue
+			}
+
+			out.WriteString(s[i : i+2+n])
+			i += 2 + n
 
 		case isDigit(c) || (c == '.' && i+1 < len(s) && isDigit(s[i+1])):
 			out.WriteString(redactedValue)
@@ -724,15 +733,8 @@ func endsOpen(s string) bool {
 	return false
 }
 
-// quotedIdentifierLength is the length of the quoted identifier s opens with, a doubled
-// quote read as one inside it.
-func quotedIdentifierLength(s string) int {
-	n, _ := quotedIdentifierSpan(s)
-
-	return n
-}
-
-// quotedIdentifierSpan is quotedIdentifierLength and whether the name closes.
+// quotedIdentifierSpan is the length of the quoted identifier s opens with, a doubled
+// quote being part of the name, and whether the name closes.
 func quotedIdentifierSpan(s string) (int, bool) {
 	for i := 1; i < len(s); i++ {
 		if s[i] != '"' {
@@ -854,15 +856,21 @@ func numberLength(s string) int {
 // zone.
 var castTypeWords = []string{"varying", "precision", "with", "without", "time", "zone", "local"}
 
-// castTypeLength is the length of the type after a cast's "::": its name, qualified or
+// castTypeSpan is the length of the type after a cast's "::": its name, qualified or
 // quoted, its modifiers, such as varchar(20)'s or numeric(10,2)'s, and array brackets.
-func castTypeLength(s string) int {
+// open is where a quoted name that never closes starts, or -1.
+func castTypeSpan(s string) (length, open int) {
 	i := 0
 
 	for {
 		switch {
 		case i < len(s) && s[i] == '"':
-			i += quotedIdentifierLength(s[i:])
+			n, closed := quotedIdentifierSpan(s[i:])
+			if !closed {
+				return len(s), i
+			}
+
+			i += n
 
 		case i < len(s) && isNameStart(s[i]):
 			for i < len(s) && isNameByte(s[i]) {
@@ -870,7 +878,7 @@ func castTypeLength(s string) int {
 			}
 
 		default:
-			return i
+			return i, -1
 		}
 
 		for {
@@ -879,7 +887,12 @@ func castTypeLength(s string) int {
 				i++
 
 				if i < len(s) && s[i] == '"' {
-					i += quotedIdentifierLength(s[i:])
+					n, closed := quotedIdentifierSpan(s[i:])
+					if !closed {
+						return len(s), i
+					}
+
+					i += n
 				} else {
 					for i < len(s) && isNameByte(s[i]) {
 						i++
@@ -916,7 +929,7 @@ func castTypeLength(s string) int {
 		}
 
 		if next == "" {
-			return i
+			return i, -1
 		}
 
 		i++

@@ -749,7 +749,7 @@ replaced whole, never dropped. What goes and what stays:
   the extension's own text) stay. A string, a comment or a
   quoted name the end of the text leaves open is replaced to the end, and keeps
   only its opening quote or marker (`'<redacted>`, `/*<redacted>`), since the text
-  never closed it. Where a plain or `N'…'`
+  never closed it; a cast's quoted type is such a name (`x::"<redacted>`). Where a plain or `N'…'`
   string ends depends on the session's `standard_conforming_strings`, which no
   statement records: `'O\'Brien'` is one string with it off, and a string and a
   word with it on, the default. A string the two readings end at different
