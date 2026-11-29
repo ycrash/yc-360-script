@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/logger"
 )
@@ -35,7 +36,7 @@ func (p *LPM3) Run(cctx CaptureContext) (Result, error) {
 		return Result{Msg: "no processes to capture", Ok: true}, nil
 	}
 
-	capturedFile, err := p.CaptureToFile()
+	capturedFile, err := p.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -45,10 +46,10 @@ func (p *LPM3) Run(cctx CaptureContext) (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile captures process status output to a file.
+// CaptureToFile captures process status output to a file in cctx.Dir.
 // It returns the file handle for the captured data.
-func (p *LPM3) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(lpM3OutputPath)
+func (p *LPM3) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, lpM3OutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("LPM3: failed to create output file %s: %w", lpM3OutputPath, err)
 	}
