@@ -12,7 +12,7 @@ The guiding constraint is stability, as the goal's Vision puts it: *"phase by ph
 | --- | --- |
 | 0 — Add the guardrail ratchet | Landed in `c3e010b` |
 | 1 — Introduce `Artifact` + richer `Result` | Landed in `de1a7be` |
-| 2 — Introduce `CaptureContext`, remove the `os.Chdir` hack | In progress: `CaptureContext` is passed to `Task.Run` through `WrapRun`, and `CaptureOptions.Dir` exists. Modules still write to the cwd, and the `os.Chdir` calls remain |
+| 2 — Introduce `CaptureContext`, remove the `os.Chdir` hack | In progress: `CaptureContext` reaches `Task.Run` through `WrapRun`, `CaptureOptions.Dir` exists, and every module and the Agent's own files write under `cctx.Dir`. The `os.Chdir` calls remain |
 | 3 — Move transport out of Capture | Not started |
 | 4 — Unify `-onlyCapture` and upload paths | Not started |
 | 5 — Add `context.Context` to `Task.Run` (follow-up) | Not started |

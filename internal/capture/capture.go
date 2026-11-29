@@ -157,10 +157,11 @@ func (cap *Capture) RemoveEndpointParam(name string) {
 
 // CaptureContext is what the Agent hands a task for one capture run.
 type CaptureContext struct {
-	// Dir is the absolute path of the capture directory, where the task's
-	// artifacts belong. Tasks still write to the working directory, which the
-	// Agent sets to Dir; they move to building paths under Dir in a later step
-	// of the refactor.
+	// Dir is the absolute path of the capture directory. Tasks write their
+	// artifacts under it, and give a process that writes a file for them (the
+	// JVM, the .NET tool, the Node.js hook) an absolute path in it. Commands
+	// whose output depends on their working directory run in it. Empty means
+	// the working directory, which tests rely on.
 	Dir string
 	// Logger is the task's logger. The zero value logs through the global
 	// logger.
