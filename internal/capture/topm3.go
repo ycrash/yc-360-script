@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"yc-agent/internal/capture/executils"
@@ -32,7 +33,7 @@ func (t *Top4M3) Run(cctx CaptureContext) (Result, error) {
 		}, nil
 	}
 
-	capturedFile, err := t.captureToFile()
+	capturedFile, err := t.captureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -45,9 +46,9 @@ func (t *Top4M3) Run(cctx CaptureContext) (Result, error) {
 	return t.UploadCapturedFile(capturedFile), nil
 }
 
-// captureToFile creates the output file and writes the captured data to it.
-func (t *Top4M3) captureToFile() (*os.File, error) {
-	file, err := os.Create(top4m3OutputPath)
+// captureToFile creates the output file in cctx.Dir and writes the captured data to it.
+func (t *Top4M3) captureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, top4m3OutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}

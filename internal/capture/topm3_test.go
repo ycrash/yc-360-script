@@ -2,6 +2,7 @@ package capture
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,12 +24,13 @@ func TestTop4M3_CaptureToFile_WritesData(t *testing.T) {
 	top := &Top4M3{sleepBetweenCaptures: 1 * time.Millisecond}
 
 	// Call CaptureToFile() and verify no error
-	file, err := top.captureToFile()
+	dir := t.TempDir()
+	file, err := top.captureToFile(CaptureContext{Dir: dir})
 	require.NoError(t, err, "captureToFile should not return error")
 	defer file.Close()
 
 	// Read the captured data
-	data, err := os.ReadFile(top4m3OutputPath)
+	data, err := os.ReadFile(filepath.Join(dir, top4m3OutputPath))
 	require.NoError(t, err, "failed to read capture file")
 	content := string(data)
 
