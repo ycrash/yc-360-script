@@ -75,7 +75,7 @@ func NewHeapDump(javaHome string, pid int, hdPath string, dump bool) *HeapDump {
 	}
 }
 
-func (t *HeapDump) Run() (Result, error) {
+func (t *HeapDump) Run(cctx CaptureContext) (Result, error) {
 	// Acquire the source heap dump
 	var srcPath string
 	var srcFile *os.File

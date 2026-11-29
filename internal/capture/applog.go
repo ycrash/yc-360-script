@@ -31,7 +31,7 @@ type AppLog struct {
 // It processes each path as a glob pattern, capturing logs from all matching files.
 // Supports files, directories, and glob patterns.
 // Returns a summary Result of all operations and any errors encountered.
-func (al *AppLog) Run() (Result, error) {
+func (al *AppLog) Run(cctx CaptureContext) (Result, error) {
 	pathStrings := make([]string, len(al.Paths))
 	for i, path := range al.Paths {
 		pathStrings[i] = string(path)

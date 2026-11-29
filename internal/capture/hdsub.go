@@ -25,7 +25,7 @@ type HDSub struct {
 
 // Run executes the heap dump capture process and uploads the captured file
 // to the specified endpoint.
-func (t *HDSub) Run() (Result, error) {
+func (t *HDSub) Run(cctx CaptureContext) (Result, error) {
 	capturedFile, err := t.CaptureToFile()
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err

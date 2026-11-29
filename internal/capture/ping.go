@@ -20,7 +20,7 @@ type Ping struct {
 
 // Run executes the ping capture process and uploads the captured file
 // to the specified endpoint.
-func (p *Ping) Run() (Result, error) {
+func (p *Ping) Run(cctx CaptureContext) (Result, error) {
 	if executils.Ping == nil {
 		return Result{
 			Msg: "skipped capturing Ping",

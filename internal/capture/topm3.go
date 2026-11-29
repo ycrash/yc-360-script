@@ -23,7 +23,7 @@ type Top4M3 struct {
 // Run is the main entry point for capturing Top4M3 data.
 // It creates an output file, writes three rounds of data with delays,
 // and then uploads the captured file.
-func (t *Top4M3) Run() (Result, error) {
+func (t *Top4M3) Run(cctx CaptureContext) (Result, error) {
 	// If the command is not available, skip capturing.
 	if len(executils.Top4M3) < 1 {
 		return Result{

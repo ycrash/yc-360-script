@@ -20,7 +20,7 @@ type Top struct {
 
 // Run implements the capture by creating the output file, capturing output,
 // and then uploading the captured file.
-func (t *Top) Run() (Result, error) {
+func (t *Top) Run(cctx CaptureContext) (Result, error) {
 	// If the primary top command isn’t configured, skip capturing.
 	if len(executils.Top) == 0 {
 		return Result{Msg: "skipped capturing Top", Ok: false}, nil
@@ -128,7 +128,7 @@ type TopH struct {
 // Run captures the "top -H "output (with fallback if needed)
 // and then returns a Result.
 // (Note that unlike Top, TopH does not upload the captured file.)
-func (t *TopH) Run() (Result, error) {
+func (t *TopH) Run(cctx CaptureContext) (Result, error) {
 	// If the primary topH command isn’t configured, skip capturing.
 	if len(executils.TopH) == 0 {
 		return Result{Msg: "skipped capturing TopH", Ok: false}, nil

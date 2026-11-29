@@ -23,7 +23,7 @@ func NewPS() *PS {
 
 // Run executes the process status capture and uploads the captured file
 // to the specified endpoint.
-func (p *PS) Run() (Result, error) {
+func (p *PS) Run(cctx CaptureContext) (Result, error) {
 	capturedFile, err := p.CaptureToFile()
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err

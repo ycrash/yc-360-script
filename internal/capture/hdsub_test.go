@@ -28,7 +28,7 @@ func TestHDSub(t *testing.T) {
 	}
 	defer noGC.KillAndWait()
 	cap := &HDSub{JavaHome: javaHome, Pid: noGC.GetPid()}
-	_, err = cap.Run()
+	_, err = cap.Run(CaptureContext{})
 	if err != nil {
 		t.Fatal(err)
 	}

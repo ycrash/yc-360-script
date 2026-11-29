@@ -55,7 +55,7 @@ func (a *AppLogM3) SetPaths(p map[int]config.AppLogs) {
 // which is essential for handling rotating log files (e.g., app.log.1, app.log.2).
 // Errors are collected but don't stop processing - this ensures one bad file
 // doesn't prevent capture from other valid logs.
-func (a *AppLogM3) Run() (Result, error) {
+func (a *AppLogM3) Run(cctx CaptureContext) (Result, error) {
 	results := []Result{}
 	errs := []error{}
 

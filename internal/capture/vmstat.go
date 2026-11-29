@@ -25,7 +25,7 @@ type VMStat struct {
 
 // Run executes the VMStat capture process and uploads the captured file
 // to the specified endpoint.
-func (v *VMStat) Run() (Result, error) {
+func (v *VMStat) Run(cctx CaptureContext) (Result, error) {
 	capturedFile, err := v.CaptureToFile()
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err

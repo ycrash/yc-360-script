@@ -228,7 +228,7 @@ func TestHeapDumpRunPassesThroughZstdExtensions(t *testing.T) {
 			hd := NewHeapDump("", 0, srcPath, false)
 			hd.SetEndpoint(srv.URL + "?k=test")
 
-			res, err := hd.Run()
+			res, err := hd.Run(CaptureContext{})
 			if err != nil {
 				t.Fatal(err)
 			}

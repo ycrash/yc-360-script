@@ -22,7 +22,7 @@ type DMesg struct {
 
 // Run executes the dmesg capture process and uploads the captured file
 // to the specified endpoint.
-func (d *DMesg) Run() (Result, error) {
+func (d *DMesg) Run(cctx CaptureContext) (Result, error) {
 	if executils.DMesg == nil && executils.DMesg2 == nil {
 		return Result{
 			Msg: "skipped capturing DMesg",

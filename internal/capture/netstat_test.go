@@ -55,7 +55,7 @@ func TestNetStat_Run(t *testing.T) {
 	ns := &NetStat{sleepBetweenCaptures: 1 * time.Millisecond}
 
 	// Run the capture
-	result, err := ns.Run()
+	result, err := ns.Run(CaptureContext{})
 	require.NoError(t, err, "Run() should not return error")
 
 	// Verify output file existence and content

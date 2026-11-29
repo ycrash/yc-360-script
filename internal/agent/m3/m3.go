@@ -92,10 +92,16 @@ func (m3 *M3App) RunSingle() error {
 
 	// Init directory
 	// TODO: This has a similar functionality with ondemand. It might be good to extract this to a common reusable function.
+	var cctx capture.CaptureContext
 	{
 		captureDir := "yc-" + timestamp
 		if len(config.GlobalConfig.StoragePath) > 0 {
 			captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
+		}
+
+		cctx.Dir, err = filepath.Abs(captureDir)
+		if err != nil {
+			return err
 		}
 
 		logger.Debug().Msgf("M3App.RunSingle: about to create and change directory to %s", captureDir)
@@ -142,7 +148,7 @@ func (m3 *M3App) RunSingle() error {
 	{
 		logger.Debug().Msgf("M3App.RunSingle: about to call captureAndTransmit")
 
-		m3.captureAndTransmit(pids, GetM3ReceiverEndpoint(timestamp, timezone))
+		m3.captureAndTransmit(cctx, pids, GetM3ReceiverEndpoint(timestamp, timezone))
 	}
 
 	// Finish
@@ -162,7 +168,7 @@ func (m3 *M3App) RunSingle() error {
 			return err
 		}
 
-		err = m3.processM3FinResponse(resp, pids)
+		err = m3.processM3FinResponse(cctx.Dir, resp, pids)
 
 		if err != nil {
 			logger.Log("WARNING: processResp failed, %s", err)
@@ -229,22 +235,22 @@ func GetM3CommonEndpointParameters(timestamp string, timezone string) string {
 }
 
 //nolint:unparam // error return kept for future error handling
-func (m3 *M3App) captureAndTransmit(pids map[int]string, endpoint string) {
+func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]string, endpoint string) {
 	logger.Log("yc-360 script version: %s", executils.SCRIPT_VERSION)
 	logger.Log("yc-360 script starting in m3 mode...")
 
 	logger.Log("Starting collection of top data...")
 	capTop := &capture.Top4M3{}
-	top := capture.GoCapture(endpoint, capture.WrapRun(capTop))
+	top := capture.GoCapture(endpoint, capture.WrapRun(cctx, capTop))
 	logger.Log("Collection of top data started.")
 
 	logger.Log("Starting collection of lp data...")
 	capLPM3 := capture.NewLPM3(pids)
-	lpM3Chan := capture.GoCapture(endpoint, capture.WrapRun(capLPM3))
+	lpM3Chan := capture.GoCapture(endpoint, capture.WrapRun(cctx, capLPM3))
 	logger.Log("Collection of lp data started.")
 
 	logger.Log("Starting collection of disk data...")
-	diskChan := capture.GoCapture(endpoint, capture.WrapRun(&capture.Disk{}))
+	diskChan := capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Disk{}))
 	logger.Log("Collection of disk data started.")
 
 	if len(pids) > 0 {
@@ -297,30 +303,30 @@ func (m3 *M3App) captureAndTransmit(pids map[int]string, endpoint string) {
 				gcPath = m3.uploadDotnetGCM3(endpoint, pid)
 
 				logger.Log("uploading dotnet thread dump for pid %d", pid)
-				uploadDotnetThreadM3(endpoint, pid)
+				uploadDotnetThreadM3(cctx, endpoint, pid)
 
 				logger.Log("uploading dotnet heap stats for pid %d", pid)
-				uploadDotnetHeapM3(endpoint, pid)
+				uploadDotnetHeapM3(cctx, endpoint, pid)
 			case "nodejs":
 				logger.Log("Using Node.js runtime for pid %d", pid)
-				gcPath = m3.captureNodeM3(endpoint, pid)
+				gcPath = m3.captureNodeM3(cctx, endpoint, pid)
 			default:
 				logger.Log("Using Java runtime for pid %d", pid)
 				logger.Log("uploading gc log for pid %d", pid)
 				gcPath = uploadGCLogM3(endpoint, pid)
 
 				logger.Log("uploading thread dump for pid %d", pid)
-				uploadThreadDumpM3(endpoint, pid, true)
+				uploadThreadDumpM3(cctx, endpoint, pid, true)
 			}
 
 			logger.Log("Starting collection of app logs data...")
-			m3.uploadAppLogM3(endpoint, pid, appName, gcPath)
+			m3.uploadAppLogM3(cctx, endpoint, pid, appName, gcPath)
 
 			logger.Log("Starting collection of access logs data...")
-			m3.uploadAccessLogM3(endpoint, pid, appName)
+			m3.uploadAccessLogM3(cctx, endpoint, pid, appName)
 
 			if healthCheckCfg, ok := config.GlobalConfig.HealthChecks[appName]; ok {
-				uploadHealthCheck(endpoint, appName, healthCheckCfg)
+				uploadHealthCheck(cctx, endpoint, appName, healthCheckCfg)
 			}
 		}
 
@@ -474,7 +480,7 @@ func captureGC(pid int, gc *os.File, fn string) (file *os.File, jstat executils.
 	return
 }
 
-func uploadThreadDumpM3(endpoint string, pid int, sendPidParam bool) {
+func uploadThreadDumpM3(cctx capture.CaptureContext, endpoint string, pid int, sendPidParam bool) {
 	var threadDump chan capture.Result
 	gcPath := config.GlobalConfig.GCPath
 	tdPath := config.GlobalConfig.ThreadDumpPath
@@ -495,7 +501,7 @@ func uploadThreadDumpM3(endpoint string, pid int, sendPidParam bool) {
 	}
 	capThreadDump.SetEndpointParam("cpuCount", strconv.Itoa(runtime.NumCPU()))
 
-	threadDump = capture.GoCapture(endpoint, capture.WrapRun(capThreadDump))
+	threadDump = capture.GoCapture(endpoint, capture.WrapRun(cctx, capThreadDump))
 	// -------------------------------
 	//     Log Thread dump
 	// -------------------------------
@@ -516,7 +522,7 @@ Resp: %s
 	}
 }
 
-func (m3 *M3App) uploadAppLogM3(endpoint string, pid int, appName string, gcPath string) {
+func (m3 *M3App) uploadAppLogM3(cctx capture.CaptureContext, endpoint string, pid int, appName string, gcPath string) {
 	var appLogM3Chan chan capture.Result
 
 	useGlobalConfigAppLogs := false
@@ -552,7 +558,7 @@ func (m3 *M3App) uploadAppLogM3(endpoint string, pid int, appName string, gcPath
 			appLogM3.SetPaths(paths)
 
 			useGlobalConfigAppLogs = true
-			appLogM3Chan = capture.GoCapture(endpoint, capture.WrapRun(appLogM3))
+			appLogM3Chan = capture.GoCapture(endpoint, capture.WrapRun(cctx, appLogM3))
 		}
 	}
 
@@ -596,7 +602,7 @@ func (m3 *M3App) uploadAppLogM3(endpoint string, pid int, appName string, gcPath
 
 		appLogM3.SetPaths(paths)
 
-		appLogM3Chan = capture.GoCapture(endpoint, capture.WrapRun(appLogM3))
+		appLogM3Chan = capture.GoCapture(endpoint, capture.WrapRun(cctx, appLogM3))
 	}
 
 	logger.Log("Collection of app logs data started.")
@@ -613,7 +619,7 @@ Resps: %s
 	}
 }
 
-func (m3 *M3App) uploadAccessLogM3(endpoint string, pid int, appName string) {
+func (m3 *M3App) uploadAccessLogM3(cctx capture.CaptureContext, endpoint string, pid int, appName string) {
 	var accessLogM3Chan chan capture.Result
 	if len(config.GlobalConfig.AccessLogs) == 0 {
 		return
@@ -686,7 +692,7 @@ func (m3 *M3App) uploadAccessLogM3(endpoint string, pid int, appName string) {
 	accessLogM3.SetPaths(paths)
 
 	// Run the capture asynchronously
-	accessLogM3Chan = capture.GoCapture(endpoint, capture.WrapRun(accessLogM3))
+	accessLogM3Chan = capture.GoCapture(endpoint, capture.WrapRun(cctx, accessLogM3))
 	logger.Log("Collection of access logs data started.")
 
 	// Wait for the result
@@ -702,12 +708,12 @@ Resps: %s
 	}
 }
 
-func uploadHealthCheck(endpoint, appName string, healthCheckCfg config.HealthCheck) {
+func uploadHealthCheck(cctx capture.CaptureContext, endpoint, appName string, healthCheckCfg config.HealthCheck) {
 	capHealthCheck := &capture.HealthCheck{
 		AppName: appName,
 		Cfg:     healthCheckCfg,
 	}
-	chanHealthCheck := capture.GoCapture(endpoint, capture.WrapRun(capHealthCheck))
+	chanHealthCheck := capture.GoCapture(endpoint, capture.WrapRun(cctx, capHealthCheck))
 
 	if chanHealthCheck != nil {
 		result := <-chanHealthCheck
@@ -721,7 +727,7 @@ Resp: %s
 	}
 }
 
-func (m3 *M3App) processM3FinResponse(resp []byte, pid2Name map[int]string) (err error) {
+func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name map[int]string) (err error) {
 	pids, tags, timestamps, err := ParseM3FinResponse(resp)
 	if err != nil {
 		logger.Log("WARNING: Get PID from ParseJsonResp failed, %s", err)
@@ -737,9 +743,11 @@ func (m3 *M3App) processM3FinResponse(resp []byte, pid2Name map[int]string) (err
 		tmp = strings.Trim(t, ",")
 	}
 
+	// The incident capture writes into this cycle's directory.
+	opts := ondemand.CaptureOptions{Dir: captureDir}
+
 	// Collect async GC log paths for .NET PIDs so incident capture
 	// uploads the accumulated log instead of spawning a fresh capture.
-	var opts ondemand.CaptureOptions
 	if m3.AsyncDotNetGCCapture != nil {
 		asyncPaths := make(map[int]string)
 		for _, pid := range pids {
@@ -889,7 +897,7 @@ Resp: %s
 	return gcPath
 }
 
-func (m3 *M3App) captureNodeM3(endpoint string, pid int) string {
+func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid int) string {
 	nodeCtx := capture.ResolveNodeCapture(pid)
 
 	outDir := filepath.Join("yc-node-m3", strconv.Itoa(pid))
@@ -920,24 +928,24 @@ func (m3 *M3App) captureNodeM3(endpoint string, pid int) string {
 		M3:      true,
 	}
 	nodeGC.SetEndpointParam("pid", pidParam)
-	runNodeM3Capture(endpoint, "GC LOG", nodeGC)
+	runNodeM3Capture(cctx, endpoint, "GC LOG", nodeGC)
 
 	// Process overview for M3 samples (dt=nodepo): yCrash EE runs
 	// detectM3ProcessOverviewProblems (heap, activeResources stockpile, workers).
 	nodePO := &capture.NodeProcessOverview{Pid: pid, Ctx: nodeCtx, OutDir: outDir}
 	nodePO.SetEndpointParam("pid", pidParam)
-	runNodeM3Capture(endpoint, "PROCESS OVERVIEW", nodePO)
+	runNodeM3Capture(cctx, endpoint, "PROCESS OVERVIEW", nodePO)
 
 	// Heap summary (safe every cycle).
 	nodeHS := &capture.NodeHeapSummary{Pid: pid, Ctx: nodeCtx, OutDir: outDir}
 	nodeHS.SetEndpointParam("pid", pidParam)
-	runNodeM3Capture(endpoint, "HDSUB", nodeHS)
+	runNodeM3Capture(cctx, endpoint, "HDSUB", nodeHS)
 
 	return stdoutPath
 }
 
-func runNodeM3Capture(endpoint, label string, task capture.Task) {
-	ch := capture.GoCapture(endpoint, capture.WrapRun(task))
+func runNodeM3Capture(cctx capture.CaptureContext, endpoint, label string, task capture.Task) {
+	ch := capture.GoCapture(endpoint, capture.WrapRun(cctx, task))
 	if ch == nil {
 		return
 	}
@@ -951,13 +959,13 @@ Resp: %s
 `, label, result.Ok, result.Msg)
 }
 
-func uploadDotnetThreadM3(endpoint string, pid int) {
+func uploadDotnetThreadM3(cctx capture.CaptureContext, endpoint string, pid int) {
 	dotnetTDCapture := &capture.DotnetThread{
 		Pid: pid,
 	}
 	dotnetTDCapture.SetEndpointParam("pid", fmt.Sprintf("%d", pid))
 
-	chanDotnetTDCapture := capture.GoCapture(endpoint, capture.WrapRun(dotnetTDCapture))
+	chanDotnetTDCapture := capture.GoCapture(endpoint, capture.WrapRun(cctx, dotnetTDCapture))
 
 	result := <-chanDotnetTDCapture
 	logger.Log(
@@ -969,13 +977,13 @@ Resp: %s
 `, result.Ok, result.Msg)
 }
 
-func uploadDotnetHeapM3(endpoint string, pid int) {
+func uploadDotnetHeapM3(cctx capture.CaptureContext, endpoint string, pid int) {
 	dotnetHeapCapture := &capture.DotnetHeap{
 		Pid: pid,
 	}
 	dotnetHeapCapture.SetEndpointParam("pid", fmt.Sprintf("%d", pid))
 
-	chanDotnetHeapCapture := capture.GoCapture(endpoint, capture.WrapRun(dotnetHeapCapture))
+	chanDotnetHeapCapture := capture.GoCapture(endpoint, capture.WrapRun(cctx, dotnetHeapCapture))
 
 	result := <-chanDotnetHeapCapture
 	logger.Log(

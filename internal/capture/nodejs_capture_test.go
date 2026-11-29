@@ -94,7 +94,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
 		task.SetEndpoint(fr.endpoint())
 
-		res, err := task.Run()
+		res, err := task.Run(CaptureContext{})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -122,7 +122,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 
 		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
 
-		res, _ := task.Run()
+		res, _ := task.Run(CaptureContext{})
 		if res.Ok {
 			t.Errorf("expected failure after exhausting retries")
 		}
@@ -166,7 +166,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
 		task.SetEndpoint(fr.endpoint())
 
-		res, err := task.Run()
+		res, err := task.Run(CaptureContext{})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -187,7 +187,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 
 		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
 
-		res, _ := task.Run()
+		res, _ := task.Run(CaptureContext{})
 		if res.Ok {
 			t.Errorf("expected failure after exhausting retries on a persistent RPC error")
 		}
@@ -232,7 +232,7 @@ func TestNodeUnhandledRejectionsPopulated(t *testing.T) {
 	task := &NodeUnhandledRejections{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: outDir}
 	task.SetEndpoint(fr.endpoint())
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}

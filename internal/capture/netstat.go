@@ -22,7 +22,7 @@ type NetStat struct {
 }
 
 // Run captures netstat data twice with a delay between captures, then upload it to the specified endpoint.
-func (ns *NetStat) Run() (Result, error) {
+func (ns *NetStat) Run(cctx CaptureContext) (Result, error) {
 	if ns.sleepBetweenCaptures == 0 {
 		ns.sleepBetweenCaptures = defaultSleepBetweenCaptures
 	}

@@ -26,7 +26,7 @@ type ExtendedData struct {
 
 // Run executes the custom script and uploads all files from the data folder
 // to the specified endpoint.
-func (ed *ExtendedData) Run() (Result, error) {
+func (ed *ExtendedData) Run(cctx CaptureContext) (Result, error) {
 	// Ensure the data folder exists
 	if err := os.MkdirAll(ed.DataFolder, 0755); err != nil {
 		errMsg := fmt.Sprintf("ExtendedData: failed to create data folder %s: %v", ed.DataFolder, err)

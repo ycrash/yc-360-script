@@ -18,7 +18,7 @@ type Custom struct {
 
 // Run runs the capture by calling the specified command
 // Deprecated. No longer supported.
-func (c *Custom) Run() (result Result, err error) {
+func (c *Custom) Run(cctx CaptureContext) (result Result, err error) {
 	custom, err := os.Create(fmt.Sprintf("custom%d.out", c.Index))
 	if err != nil {
 		return

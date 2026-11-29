@@ -25,8 +25,8 @@ type ThreadDump struct {
 
 // Run executes the thread dump capture and uploads the captured file
 // to the specified endpoint.
-func (t *ThreadDump) Run() (Result, error) {
-	capturedFile, err := t.CaptureToFile()
+func (t *ThreadDump) Run(cctx CaptureContext) (Result, error) {
+	capturedFile, err := t.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -38,7 +38,7 @@ func (t *ThreadDump) Run() (Result, error) {
 
 // CaptureToFile attempts to obtain a thread dump either by copying an existing file
 // or by capturing from a running process. It returns the file containing the thread dump.
-func (t *ThreadDump) CaptureToFile() (*os.File, error) {
+func (t *ThreadDump) CaptureToFile(cctx CaptureContext) (*os.File, error) {
 	// Try copying existing thread dump file if path is provided
 	if t.TdPath != "" {
 		file, err := t.copyThreadDumpFile()
@@ -50,7 +50,7 @@ func (t *ThreadDump) CaptureToFile() (*os.File, error) {
 
 	// Fall back to capturing from process if valid PID is provided
 	if t.Pid > 0 {
-		return t.captureFromProcess()
+		return t.captureFromProcess(cctx)
 	}
 
 	return nil, fmt.Errorf("no valid thread dump source: requires either TdPath or valid Pid")
@@ -93,7 +93,7 @@ func (t *ThreadDump) copyThreadDumpFile() (*os.File, error) {
 }
 
 // captureFromProcess captures a thread dump from a running Java process.
-func (t *ThreadDump) captureFromProcess() (*os.File, error) {
+func (t *ThreadDump) captureFromProcess(cctx CaptureContext) (*os.File, error) {
 	if !IsProcessExists(t.Pid) {
 		return nil, fmt.Errorf("process %d does not exist", t.Pid)
 	}
@@ -107,7 +107,7 @@ func (t *ThreadDump) captureFromProcess() (*os.File, error) {
 		jstack = NewJStack(t.JavaHome, t.Pid)
 	}
 
-	if _, err := jstack.Run(); err != nil {
+	if _, err := jstack.Run(cctx); err != nil {
 		logger.Log("jstack error: %v", err)
 	} else {
 		logger.Log("Collected thread dump...")

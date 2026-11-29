@@ -19,7 +19,7 @@ type Kernel struct {
 
 // Run executes the kernel capture process and uploads the captured file
 // to the specified endpoint.
-func (k *Kernel) Run() (Result, error) {
+func (k *Kernel) Run(cctx CaptureContext) (Result, error) {
 	if executils.KernelParam == nil {
 		return Result{
 			Msg: "skipped capturing Kernel",

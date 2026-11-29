@@ -28,7 +28,7 @@ type HealthCheck struct {
 // Run executes the health check operation against the configured endpoint
 // and writes the results to a file. It returns a Result containing the operation
 // status and any relevant messages.
-func (h *HealthCheck) Run() (Result, error) {
+func (h *HealthCheck) Run(cctx CaptureContext) (Result, error) {
 	logger.Log("Running Healthcheck")
 	logger.Log("AppName: %s", h.AppName)
 	logger.Log("Endpoint: %s", h.Cfg.Endpoint)

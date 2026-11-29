@@ -64,7 +64,7 @@ func (a *AccessLogM3) SetPaths(p map[int][]AccessLogEntry) {
 // which is essential for handling rotating log files (e.g., access.log.1, access.log.2).
 // Errors are collected but don't stop processing - this ensures one bad file
 // doesn't prevent capture from other valid logs.
-func (a *AccessLogM3) Run() (Result, error) {
+func (a *AccessLogM3) Run(cctx CaptureContext) (Result, error) {
 	results := []Result{}
 	errs := []error{}
 

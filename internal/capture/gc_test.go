@@ -246,7 +246,7 @@ func TestGC_Run_Integration(t *testing.T) {
 			gc := tc.setupGC()
 			gc.SetEndpoint("http://localhost:8080/test")
 
-			result, err := gc.Run()
+			result, err := gc.Run(CaptureContext{})
 
 			// The result depends on whether PostData succeeds
 			// In test environment, this will likely fail to connect

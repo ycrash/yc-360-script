@@ -54,7 +54,7 @@ func TestPing_Run(t *testing.T) {
 	}
 
 	// Run the capture
-	result, err := p.Run()
+	result, err := p.Run(CaptureContext{})
 	require.NoError(t, err, "Run() should not return error")
 
 	// Verify output file existence and content

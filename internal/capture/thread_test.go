@@ -25,7 +25,7 @@ func TestThread(t *testing.T) {
 			Pid: noGC.GetPid(),
 		}
 		td.SetEndpoint(endpoint)
-		result, err := td.Run()
+		result, err := td.Run(CaptureContext{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +39,7 @@ func TestThread(t *testing.T) {
 			TdPath: "threaddump-usr.out",
 		}
 		td.SetEndpoint(endpoint)
-		result, err := td.Run()
+		result, err := td.Run(CaptureContext{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func TestThread(t *testing.T) {
 			TdPath: "threaddump-non.out",
 		}
 		td.SetEndpoint(endpoint)
-		result, err := td.Run()
+		result, err := td.Run(CaptureContext{})
 		if err != nil {
 			t.Fatal(err)
 		}

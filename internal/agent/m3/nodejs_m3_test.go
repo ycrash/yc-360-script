@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"testing"
 
+	"yc-agent/internal/capture"
 	"yc-agent/internal/config"
 )
 
@@ -97,7 +98,7 @@ func TestCaptureNodeM3Subfolder(t *testing.T) {
 	t.Cleanup(app.Shutdown)
 
 	pid := os.Getpid()
-	stdoutPath := app.captureNodeM3("http://127.0.0.1:0?de=test", pid)
+	stdoutPath := app.captureNodeM3(capture.CaptureContext{Dir: tmp}, "http://127.0.0.1:0?de=test", pid)
 
 	// Our own test process wasn't started with --trace-gc, so no stdout path.
 	if stdoutPath != "" {

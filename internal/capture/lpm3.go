@@ -29,7 +29,7 @@ func NewLPM3(pids map[int]string) *LPM3 {
 
 // Run executes the process status capture and uploads the captured file
 // to the specified endpoint.
-func (p *LPM3) Run() (Result, error) {
+func (p *LPM3) Run(cctx CaptureContext) (Result, error) {
 	if len(p.Pids) == 0 {
 		logger.Warn().Msg("LPM3.Run called with nil or empty Pids map, returning empty result")
 		return Result{Msg: "no processes to capture", Ok: true}, nil

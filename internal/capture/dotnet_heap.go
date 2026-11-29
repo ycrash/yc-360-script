@@ -18,7 +18,7 @@ type DotnetHeap struct {
 
 // Run implements the capture by creating the output file, capturing heap statistics,
 // and then uploading the captured file.
-func (d *DotnetHeap) Run() (Result, error) {
+func (d *DotnetHeap) Run(cctx CaptureContext) (Result, error) {
 	// Check that the process exists
 	if !IsProcessExists(d.Pid) {
 		return Result{}, fmt.Errorf("process %d does not exist", d.Pid)

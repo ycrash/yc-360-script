@@ -18,7 +18,7 @@ type DotnetThread struct {
 
 // Run implements the capture by creating the output file, capturing thread dump,
 // and then uploading the captured file.
-func (d *DotnetThread) Run() (Result, error) {
+func (d *DotnetThread) Run(cctx CaptureContext) (Result, error) {
 	// Check that the process exists
 	if !IsProcessExists(d.Pid) {
 		return Result{}, fmt.Errorf("process %d does not exist", d.Pid)

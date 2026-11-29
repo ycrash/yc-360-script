@@ -30,7 +30,7 @@ type GC struct {
 	GCPath   string
 }
 
-func (t *GC) Run() (result Result, err error) {
+func (t *GC) Run(cctx CaptureContext) (result Result, err error) {
 	fileName := "gc.log"
 	var gcFile *os.File
 

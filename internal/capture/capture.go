@@ -155,24 +155,38 @@ func (cap *Capture) RemoveEndpointParam(name string) {
 	delete(cap.mapEndpointParams, name)
 }
 
+// CaptureContext is what the Agent hands a task for one capture run.
+type CaptureContext struct {
+	// Dir is the absolute path of the capture directory, where the task's
+	// artifacts belong. Tasks still write to the working directory, which the
+	// Agent sets to Dir; they move to building paths under Dir in a later step
+	// of the refactor.
+	Dir string
+	// Logger is the task's logger. The zero value logs through the global
+	// logger.
+	Logger logger.Logger
+}
+
 type Task interface {
 	SetEndpoint(endpoint string)
 	SetEndpointParam(name, value string)
 	RemoveEndpointParam(name string)
-	Run() (result Result, err error)
+	Run(cctx CaptureContext) (result Result, err error)
 	Kill() error
 	InitWaitGroup()
 	DoneWaitGroup()
 	WaitWaitGroup()
 }
 
-func WrapRun(task Task) func(endpoint string, c chan Result) {
+// WrapRun returns a function for GoCapture that runs task with cctx and
+// sends its result on the channel.
+func WrapRun(cctx CaptureContext, task Task) func(endpoint string, c chan Result) {
 	return func(endpoint string, c chan Result) {
 		var err error
 		var result Result
 		defer func() {
 			if err != nil {
-				logger.Log("capture %#v failed: %+v", task, err)
+				cctx.Logger.Log("capture %#v failed: %+v", task, err)
 				result.Msg = fmt.Sprintf("capture failed: %s", err.Error())
 			}
 			c <- result
@@ -181,11 +195,11 @@ func WrapRun(task Task) func(endpoint string, c chan Result) {
 		}()
 		task.SetEndpoint(endpoint)
 		task.InitWaitGroup()
-		result, err = task.Run()
+		result, err = task.Run(cctx)
 	}
 }
 
-func (cap *Capture) Run() (result Result, err error) {
+func (cap *Capture) Run(CaptureContext) (result Result, err error) {
 	return
 }
 

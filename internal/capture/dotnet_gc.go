@@ -21,7 +21,7 @@ type DotnetGC struct {
 // Run implements the capture by creating the output file, capturing GC events,
 // and then uploading the captured file. When AsyncLogPath is set, it snapshots
 // and uploads the accumulated async GC log instead of spawning a fresh capture.
-func (d *DotnetGC) Run() (Result, error) {
+func (d *DotnetGC) Run(cctx CaptureContext) (Result, error) {
 	if d.AsyncLogPath != "" {
 		return d.uploadAsyncLog()
 	}

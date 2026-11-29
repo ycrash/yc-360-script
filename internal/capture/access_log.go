@@ -21,7 +21,7 @@ type AccessLog struct {
 
 // Run captures the new content from the access log specified in the Path field to a file,
 // then uploads them to the server.
-func (al *AccessLog) Run() (Result, error) {
+func (al *AccessLog) Run(cctx CaptureContext) (Result, error) {
 	if al.SourcePath == "" {
 		return Result{}, nil
 	}

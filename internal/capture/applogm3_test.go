@@ -219,7 +219,7 @@ func TestAppLogM3_Run(t *testing.T) {
 	}
 
 	// Run the capture.
-	result, err := appLog.Run()
+	result, err := appLog.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	// Since these files are encountered for the first time, they should be initialized.
@@ -237,7 +237,7 @@ func TestAppLogM3_Run(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, fh.Close())
 	}
-	result, err = appLog.Run()
+	result, err = appLog.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	require.Len(t, result.Artifacts, 2, "one artifact per captured log")
@@ -266,7 +266,7 @@ func TestRun_InvalidGlob(t *testing.T) {
 		1000: {"["},
 	}
 
-	result, err := appLog.Run()
+	result, err := appLog.Run(CaptureContext{})
 	// A path that matches nothing is reported in the result, not as an error.
 	require.NoError(t, err)
 	assert.False(t, result.Ok, "result should indicate failure")

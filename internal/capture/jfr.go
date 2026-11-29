@@ -102,7 +102,7 @@ func (t *JFR) useJcmdVia(via jcmdVia) {
 	}
 }
 
-func (t *JFR) Run() (Result, error) {
+func (t *JFR) Run(cctx CaptureContext) (Result, error) {
 	file, err := t.CaptureToFile()
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err

@@ -66,7 +66,7 @@ func testHeapDump(hdPath string, dump bool) func(t *testing.T) {
 		defer noGC.KillAndWait()
 		capHeapDump := NewHeapDump(javaHome, noGC.GetPid(), hdPath, dump)
 		capHeapDump.SetEndpoint(heapEndpoint)
-		r, err := capHeapDump.Run()
+		r, err := capHeapDump.Run(CaptureContext{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func testHeapDumpWithInvalidPid(t *testing.T) {
 	var err error
 	capHeapDump := NewHeapDump(javaHome, 65535, "", true)
 	capHeapDump.SetEndpoint(heapEndpoint)
-	r, err := capHeapDump.Run()
+	r, err := capHeapDump.Run(CaptureContext{})
 	if err == nil || r.Ok {
 		t.Fatal(r)
 	}

@@ -160,7 +160,7 @@ func TestRun(t *testing.T) {
 		}
 
 		// Run
-		result, err := appLog.Run()
+		result, err := appLog.Run(CaptureContext{})
 
 		// Verify
 		assert.NoError(t, err)
@@ -173,7 +173,7 @@ func TestRun(t *testing.T) {
 			Paths: config.AppLogs{"["}, // invalid glob pattern
 		}
 
-		result, _ := appLog.Run()
+		result, _ := appLog.Run(CaptureContext{})
 
 		// Invalid glob pattern results in no files processed, so result.Ok is false.
 		// The implementation logs a warning but doesn't return an error.
