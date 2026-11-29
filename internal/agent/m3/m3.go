@@ -300,7 +300,7 @@ func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]st
 				// 3) uploadDotnetGCM3() uploads that artifact to m3-receiver as dt=gc&pid=<pid>.
 				// This keeps M3 loop non-blocking while still shipping periodic GC artifacts.
 				logger.Log("Using .NET runtime for pid %d", pid)
-				gcPath = m3.uploadDotnetGCM3(endpoint, pid)
+				gcPath = m3.uploadDotnetGCM3(cctx, endpoint, pid)
 
 				logger.Log("uploading dotnet thread dump for pid %d", pid)
 				uploadDotnetThreadM3(cctx, endpoint, pid)
@@ -868,7 +868,7 @@ func getMatchingNamespace(podName string) string {
 // - Uploaded destination is M3 receiver endpoint (dt=gc&pid=<pid>), once payload is ready.
 // It also tracks first "ready" observation per PID to control startup warning noise,
 // and returns resolved GC log path used for logging/app-log filtering.
-func (m3 *M3App) uploadDotnetGCM3(endpoint string, pid int) string {
+func (m3 *M3App) uploadDotnetGCM3(cctx capture.CaptureContext, endpoint string, pid int) string {
 	if m3.AsyncDotNetGCCapture == nil {
 		return ""
 	}
@@ -881,7 +881,7 @@ func (m3 *M3App) uploadDotnetGCM3(endpoint string, pid int) string {
 	logger.Log("uploading dotnet gc artifact for pid %d from %s", pid, gcPath)
 
 	wasReady := m3.dotnetGCReadySeen[pid]
-	result, uploaded := m3.AsyncDotNetGCCapture.UploadFromSession(endpoint, pid, !wasReady)
+	result, uploaded := m3.AsyncDotNetGCCapture.UploadFromSession(cctx, endpoint, pid, !wasReady)
 	if uploaded {
 		m3.dotnetGCReadySeen[pid] = true
 	}

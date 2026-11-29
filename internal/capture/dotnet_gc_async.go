@@ -211,9 +211,10 @@ func (d *DotnetGCAsync) restartLocked(pid int, appName, reason string) error {
 }
 
 // UploadFromSession uploads the last 30 minutes of GC events from a session's
-// output file. A binary search locates the time boundary, then only the
-// matching suffix is streamed to the upload — never loaded fully into memory.
-func (d *DotnetGCAsync) UploadFromSession(endpoint string, pid int, suppressStartupWarnings bool) (Result, bool) {
+// output file, staged as gc.log in cctx.Dir. A binary search locates the time
+// boundary, then only the matching suffix is streamed to the upload — never
+// loaded fully into memory.
+func (d *DotnetGCAsync) UploadFromSession(cctx CaptureContext, endpoint string, pid int, suppressStartupWarnings bool) (Result, bool) {
 	logPath, ok := d.LogPath(pid)
 	if !ok {
 		return Result{Msg: fmt.Sprintf("dotnet gc session not found pid=%d", pid), Ok: false}, false
@@ -234,7 +235,7 @@ func (d *DotnetGCAsync) UploadFromSession(endpoint string, pid int, suppressStar
 	}
 	defer gcLog.Close()
 
-	gcLogFile, err := os.Create(dotnetGCTempUploadLogName)
+	gcLogFile, err := os.Create(filepath.Join(cctx.Dir, dotnetGCTempUploadLogName))
 	if err != nil {
 		return Result{Msg: fmt.Sprintf("failed creating %s pid=%d: %s", dotnetGCTempUploadLogName, pid, err), Ok: false}, false
 	}
