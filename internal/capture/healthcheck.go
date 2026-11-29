@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -35,10 +36,10 @@ func (h *HealthCheck) Run(cctx CaptureContext) (Result, error) {
 	logger.Log("HTTP Body: %s", h.Cfg.HTTPBody)
 	logger.Log("Timeout: %d secs", h.Cfg.TimeoutSecs)
 
-	// Create output file
+	// Create output file in cctx.Dir
 	appName := sanitizeAppNameForFileName(h.AppName)
 	fileName := fmt.Sprintf("healthCheckEndpoint.%s.out", appName)
-	outFile, err := os.Create(fileName)
+	outFile, err := os.Create(filepath.Join(cctx.Dir, fileName))
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create output file: %w", err)
 	}
