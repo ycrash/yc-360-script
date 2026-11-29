@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 
@@ -26,7 +27,7 @@ func (t *Top) Run(cctx CaptureContext) (Result, error) {
 		return Result{Msg: "skipped capturing Top", Ok: false}, nil
 	}
 
-	capturedFile, err := t.CaptureToFile()
+	capturedFile, err := t.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -35,9 +36,9 @@ func (t *Top) Run(cctx CaptureContext) (Result, error) {
 	return t.UploadCapturedFile(capturedFile), nil
 }
 
-// CaptureToFile captures the ps to a file and returns it
-func (t *Top) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(topOutputPath)
+// CaptureToFile captures top to a file in cctx.Dir and returns it
+func (t *Top) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, topOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -141,7 +142,7 @@ func (t *TopH) Run(cctx CaptureContext) (Result, error) {
 
 	logger.Log("Collection of top dash H data started for PID %d.", t.Pid)
 
-	capturedFile, err := t.CaptureToFile()
+	capturedFile, err := t.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -152,11 +153,11 @@ func (t *TopH) Run(cctx CaptureContext) (Result, error) {
 	return Result{Msg: fmt.Sprintf("captured top dash H data to %s", capturedFile.Name()), Ok: true}, nil
 }
 
-// CaptureToFile creates an output file named "topdashH.<N>.out", writes the
+// CaptureToFile creates an output file named "topdashH.<N>.out" in cctx.Dir, writes the
 // command output into it (with fallback if needed), syncs the file and returns it.
-func (t *TopH) CaptureToFile() (*os.File, error) {
+func (t *TopH) CaptureToFile(cctx CaptureContext) (*os.File, error) {
 	fileName := fmt.Sprintf("topdashH.%d.out", t.N)
-	file, err := os.Create(fileName)
+	file, err := os.Create(filepath.Join(cctx.Dir, fileName))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
