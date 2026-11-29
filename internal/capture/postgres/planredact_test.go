@@ -986,6 +986,18 @@ func TestRedactPlanReadsAQueryTextPastALineThatLooksLikeANode(t *testing.T) {
 				"Query Parameters: $1 = '<redacted>'\n" +
 				"Result  (cost=0.00..0.01 rows=1 width=64)",
 		},
+		"a root's whole line inside a string of the plan's own, after the plan's root": {
+			"Query Text: SELECT 'alice\n" +
+				"Seq Scan on u  (cost=0.00..1.03 rows=1 width=4)\n" +
+				"bob' AS p;\n" +
+				"Result  (cost=0.00..0.01 rows=1 width=32)\n" +
+				"  Output: 'alice\n" +
+				"Seq Scan on u  (cost=0.00..1.03 rows=1 width=4)\n" +
+				"bob'::text",
+			"Query Text: SELECT '<redacted>' AS p;\n" +
+				"Result  (cost=0.00..0.01 rows=1 width=32)\n" +
+				"  Output: '<redacted>'::text",
+		},
 		"no plan after the SQL, which then runs to the end": {
 			"Query Text: SELECT id FROM g_cost\n" +
 				"WHERE (cost=5309142) AND currency='alice@example.com'",

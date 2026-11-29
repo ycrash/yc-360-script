@@ -1610,16 +1610,38 @@ func TestExplainWritesEachBlockAsOneWrite(t *testing.T) {
 		"one Write per block, header and body together")
 }
 
-func TestExplainReadsTheLastQueryIdentifier(t *testing.T) {
-	plan := []byte(
-		" Seq Scan on public.t  (cost=0.00..1.00 rows=1 width=4)\n" +
-			"   Filter: (note = 'Query Identifier: 42'::text)\n" +
-			" Query Identifier: -4821096637582910234\n")
+func TestExplainReadsTheQueryIdentifierFromAPlanLineOfItsOwn(t *testing.T) {
+	const root = "Seq Scan on public.t  (cost=0.00..1.00 rows=1 width=4)\n"
 
-	assert.Equal(t, "-4821096637582910234", planQueryIdentifier(plan),
-		"a string literal in the customer's own SQL must not key the attachment")
-
-	assert.Empty(t, planQueryIdentifier([]byte(" Seq Scan on public.t\n")))
+	for _, tc := range []struct{ name, plan, want string }{
+		{"the plan's own line, after a string that holds the text",
+			" " + root + "   Filter: (note = 'Query Identifier: 42'::text)\n Query Identifier: -4821096637582910234\n",
+			"-4821096637582910234"},
+		{"no line of the server's: the string's text is no identifier",
+			root + "  Filter: (note = 'Query Identifier: 42'::text)\n", ""},
+		{"nor is the statement's, logged before the plan",
+			"duration: 0.018 ms  plan:\nQuery Text: SELECT count(*) FROM t WHERE note = 'Query Identifier: 42';\n" + root, ""},
+		{"nor a whole line of a plan the statement keeps in a string",
+			"duration: 0.018 ms  plan:\nQuery Text: INSERT INTO plans VALUES ('Seq Scan on u  (cost=0.00..1.03 rows=1 width=4)\n" +
+				"Query Identifier: 42\n');\nInsert on plans  (cost=0.00..0.01 rows=0 width=0)\n" +
+				"  ->  Result  (cost=0.00..0.01 rows=1 width=32)\n", ""},
+		{"nor a whole line of a string in the plan's own Output",
+			"duration: 0.018 ms  plan:\nQuery Text: SELECT 'a\nSeq Scan on u  (cost=0.00..1.03 rows=1 width=4)\nQuery Identifier: 42\n' AS p;\n" +
+				"Result  (cost=0.00..0.01 rows=1 width=32)\n" +
+				"  Output: 'a\nSeq Scan on u  (cost=0.00..1.03 rows=1 width=4)\nQuery Identifier: 42\n'::text\n", ""},
+		{"the server's line after such a string",
+			"duration: 0.018 ms  plan:\nQuery Text: SELECT 'a\nQuery Identifier: 42\n' AS p;\n" +
+				"Result  (cost=0.00..0.01 rows=1 width=32)\n  Output: 'a\nQuery Identifier: 42\n'::text\nQuery Identifier: 7001\n", "7001"},
+		{"a YAML plan's, which has no root line",
+			"duration: 0.018 ms  plan:\nQuery Text: \"SELECT count(*) FROM t WHERE note = 'Query Identifier: 42'\"\n" +
+				"Plan: \n  Node Type: \"Aggregate\"\n  Startup Cost: 1.03\nQuery Identifier: 7002\n", "7002"},
+		{"a stderr event as the server wrote it",
+			"2026-08-17 02:01:31.226 UTC [13031] LOG:  duration: 0.023 ms  plan:\n\tQuery Text: SELECT 'Query Identifier: 42'\n" +
+				"\tResult  (cost=0.00..0.01 rows=1 width=32)\n\tQuery Identifier: 7003\n", "7003"},
+		{"no plan at all", " Seq Scan on public.t\n", ""},
+	} {
+		assert.Equal(t, tc.want, planQueryIdentifier(tc.plan), tc.name)
+	}
 }
 
 func TestExplainReadsItsOwnOIDFromTheCatalogue(t *testing.T) {

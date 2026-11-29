@@ -5201,7 +5201,7 @@ func TestMatrixExplainAutoExplainEntries(t *testing.T) {
 						"present on every version and both verbose states")
 					assert.Contains(t, event, matrixExplainTable)
 
-					identifier := planQueryIdentifier([]byte(event))
+					identifier := planQueryIdentifier(event)
 
 					switch {
 					case tc.verbose == "on" && server.major >= 16:
@@ -5303,7 +5303,7 @@ func TestMatrixExplainLoggedPlansAreRedacted(t *testing.T) {
 					assert.NotContains(t, string(written), "yc-360 plan secret")
 					assert.Equal(t, 4, redacted, "two constants in the Query Text and the same two in the plan")
 					assert.Contains(t, string(written), matrixExplainTable, "names stay")
-					assert.Equal(t, planQueryIdentifier([]byte(event)), planQueryIdentifier(written),
+					assert.Equal(t, planQueryIdentifier(event), planQueryIdentifier(string(written)),
 						"and so does the identifier the LOGGED mode joins by")
 				})
 			}

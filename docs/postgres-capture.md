@@ -206,7 +206,9 @@ back or not. A shape whose plan `auto_explain` already logged takes that plan an
 does not count, since it costs the database nothing. A logged plan is joined to
 its shape by query identifier: the plan's own `Query Identifier:` line where
 `auto_explain.log_verbose` writes one, otherwise the log record's (jsonlog
-`query_id`, csvlog's column, or `%Q` in a stderr `log_line_prefix`). With
+`query_id`, csvlog's column, or `%Q` in a stderr `log_line_prefix`). Only a line
+of the plan itself counts: the same text in the statement, or in a string one of
+the plan's expressions holds, names no identifier. With
 neither, the plan is written with `reason=no_query_identifier`. Only
 `auto_explain` plans are copied; `log_min_duration_statement`'s own `duration:`
 lines are not. A shape attempted after the
@@ -796,9 +798,11 @@ replaced whole, never dropped. What goes and what stays:
   holds in every tier and in `auto_explain`'s text, JSON, XML and YAML formats. A
   constant that holds a line break carries its expression over the lines it
   takes, and is replaced across them; a `Query Text` runs to the plan's root node,
-  the last line shaped like one, so a line of the statement that only looks like a
-  node's (a predicate on a column named `cost`, a plan pasted into a comment, a
-  string that holds one) is still the statement. A logged plan longer than the tail's
+  the first line shaped like one that the statement does not run through, so a line
+  of the statement that only looks like a node's (a predicate on a column named
+  `cost`, a plan pasted into a comment, a string that holds one) is still the
+  statement, and a string of the plan's own that holds one is still the plan. A
+  logged plan longer than the tail's
   `MaxEventBytes` is cut there, and a string the cut leaves open, in any format,
   is replaced as far as it goes. In an XML plan the placeholder is escaped,
   `&lt;redacted&gt;`, as the server escapes any `<`.

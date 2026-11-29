@@ -476,7 +476,7 @@ func (e *Explain) ingest(events [][]byte, retain bool) {
 		}
 
 		if isPlanEntry(entry) {
-			e.store.addEntry(event, entry.queryID)
+			e.store.addEntry(event, entry.message, entry.queryID)
 		}
 	}
 }
@@ -645,16 +645,16 @@ func (p *planStore) addAll(events [][]byte) {
 }
 
 func (p *planStore) add(event []byte) {
-	p.addEntry(event, "")
+	p.addEntry(event, string(event), "")
 }
 
-// addEntry keys the entry by the plan's own Query Identifier, else by the log record's
-// (jsonlog query_id, csvlog column, stderr %Q). A nested plan shares the record's id
-// with its caller, whose slower plan is the one kept.
-func (p *planStore) addEntry(event []byte, recordQueryID string) {
+// addEntry keys the entry by the plan's own Query Identifier, read from the record's
+// message, else by the log record's (jsonlog query_id, csvlog column, stderr %Q). A
+// nested plan shares the record's id with its caller, whose slower plan is the one kept.
+func (p *planStore) addEntry(event []byte, message, recordQueryID string) {
 	p.total++
 
-	plan := parsePlanEvent(event)
+	plan := parsePlanEvent(event, message)
 	if plan.queryID == "" {
 		plan.queryID = recordQueryID
 	}
@@ -820,8 +820,8 @@ func (p *planStore) takeAll() []*loggedPlan {
 
 // parsePlanEvent reads the two values the entry declares about itself. A non-text
 // log_format yields neither, so the body is stored verbatim and never attached.
-func parsePlanEvent(event []byte) *loggedPlan {
-	plan := &loggedPlan{body: event, queryID: planQueryIdentifier(event)}
+func parsePlanEvent(event []byte, message string) *loggedPlan {
+	plan := &loggedPlan{body: event, queryID: planQueryIdentifier(message)}
 
 	if match := planDuration.FindSubmatch(event); match != nil {
 		plan.duration, _ = strconv.ParseFloat(string(match[1]), 64)
@@ -1335,7 +1335,7 @@ func (e *Explain) submitOne(
 	c.mode = mode
 	c.plan = plan
 	c.planTruncated = truncated
-	c.planQueryID = planQueryIdentifier(plan)
+	c.planQueryID = planQueryIdentifier(string(plan))
 
 	// Only the literal mode can assert equality: its text is the one the server logged
 	// for this identifier, where the generic text jumbles a Param for every constant
@@ -1496,23 +1496,50 @@ func planBytes(lines []string) []byte {
 	return []byte(plan.String())
 }
 
-// planQueryIdentifier reads VERBOSE's Query Identifier: value, absent below PostgreSQL 16
-// and under a non-text log_format, where the block then carries no plan_queryid= at all.
-// Bounded to the integer, not the line: csvlog and jsonlog put the rest of the record on
-// the same physical line.
-func planQueryIdentifier(plan []byte) string {
-	// The last occurrence, not the first: the identifier is a plan's final line, while the
-	// entry opens with the customer's own Query Text:, which could contain the literal
-	// string. A line anchor cannot help - jsonlog is one physical line.
-	matches := planIdentifier.FindAllSubmatch(plan, -1)
-	if len(matches) == 0 {
-		return ""
+// planQueryIdentifier reads VERBOSE's Query Identifier: value from a plan's text, absent
+// below PostgreSQL 16 and under a non-text log_format, where the block then carries no
+// plan_queryid= at all. The identifier is a line of the plan's own. The statement the
+// entry opens with can hold the same text, and so can a string in one of the plan's
+// expressions, on a line of its own where the string runs over several: neither counts.
+func planQueryIdentifier(plan string) string {
+	lines := strings.Split(plan, "\n")
+	start := 0
+
+	// The TAB the stderr format opens a continued line with is no part of the plan.
+	for i, line := range lines {
+		lines[i] = strings.TrimPrefix(line, "\t")
 	}
 
-	return string(matches[len(matches)-1][1])
+	for i, line := range lines {
+		if match := textPlanProperty.FindStringSubmatch(line); match != nil && match[2] == "Query Text" {
+			// A YAML plan has no root line: it is read from the statement on, whose
+			// strings and comments are followed like the plan's.
+			if start = queryTextEnd(lines, i, match[3]); start >= len(lines) {
+				start = i
+			}
+
+			break
+		}
+	}
+
+	var (
+		id   string
+		read strings.Builder
+	)
+
+	for _, line := range lines[start:] {
+		if match := planIdentifier.FindStringSubmatch(line); match != nil && !endsOpen(read.String()) {
+			id = match[1]
+		}
+
+		read.WriteString(line)
+		read.WriteByte('\n')
+	}
+
+	return id
 }
 
-var planIdentifier = regexp.MustCompile(`Query Identifier:\s*(-?[0-9]+)`)
+var planIdentifier = regexp.MustCompile(`^\s*Query Identifier: (-?[0-9]+)\s*$`)
 
 // --- blocks ------------------------------------------------------------------
 

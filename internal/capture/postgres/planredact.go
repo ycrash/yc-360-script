@@ -162,21 +162,34 @@ func redactTextPlan(lines []string) ([]string, int) {
 
 // queryTextEnd is the line after auto_explain's Query Text, which opens at lines[at] with
 // first. The SQL can hold a line that looks like a node's, a predicate on a column named
-// cost or a plan pasted into a comment, so the plan starts at the last line shaped like a
-// root node: nothing after the root is. The parameters are the first such line before the
-// root that the SQL does not run through.
+// cost or a plan kept in a string, so the plan starts at the first line shaped like a root
+// node that the SQL does not run through; a string of the plan's own, after it, can hold
+// such a line too. Where the SQL's strings never read as closed, it is the last such
+// line. The parameters are the first such line before the root that the SQL does not
+// run through.
 func queryTextEnd(lines []string, at int, first string) int {
-	root := len(lines)
+	root, last := -1, len(lines)
+	sql := first
 
-	for i := len(lines) - 1; i > at; i-- {
+	for i := at + 1; i < len(lines); i++ {
 		if planRoot.MatchString(lines[i]) {
-			root = i
+			last = i
 
-			break
+			if !endsOpen(sql) {
+				root = i
+
+				break
+			}
 		}
+
+		sql += "\n" + lines[i]
 	}
 
-	sql := first
+	if root < 0 {
+		root = last
+	}
+
+	sql = first
 
 	for i := at + 1; i < root; i++ {
 		if strings.HasPrefix(strings.TrimSpace(lines[i]), planParametersLabel+": ") && !endsOpen(sql) {
