@@ -196,18 +196,6 @@ func TestHeapDumpRunPassesThroughZstdExtensions(t *testing.T) {
 			if err := os.Mkdir(captureDir, 0755); err != nil {
 				t.Fatal(err)
 			}
-			oldWd, err := os.Getwd()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chdir(captureDir); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if err := os.Chdir(oldWd); err != nil {
-					t.Fatalf("restore working directory: %v", err)
-				}
-			}()
 
 			var (
 				gotEncoding string
@@ -228,7 +216,7 @@ func TestHeapDumpRunPassesThroughZstdExtensions(t *testing.T) {
 			hd := NewHeapDump("", 0, srcPath, false)
 			hd.SetEndpoint(srv.URL + "?k=test")
 
-			res, err := hd.Run(CaptureContext{})
+			res, err := hd.Run(CaptureContext{Dir: captureDir})
 			if err != nil {
 				t.Fatal(err)
 			}
