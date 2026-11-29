@@ -1,9 +1,14 @@
 package capture
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"yc-agent/internal/capture/executils"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestThread(t *testing.T) {
@@ -61,4 +66,19 @@ func TestThread(t *testing.T) {
 			t.Fatal(result)
 		}
 	})
+}
+
+func TestThreadDump_CaptureToFile_CopiesTdPathIntoDir(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "td.txt")
+	require.NoError(t, os.WriteFile(src, []byte("Full thread dump\n"), 0o644))
+
+	dir := t.TempDir()
+	file, err := (&ThreadDump{TdPath: src}).CaptureToFile(CaptureContext{Dir: dir})
+	require.NoError(t, err)
+	defer file.Close()
+
+	assert.Equal(t, filepath.Join(dir, tdOut), file.Name())
+	data, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	assert.Equal(t, "Full thread dump\n", string(data))
 }

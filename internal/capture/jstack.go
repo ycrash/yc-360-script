@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -60,7 +61,7 @@ func (t *JStack) Run(cctx CaptureContext) (result Result, err error) {
 			if !ok {
 				return
 			}
-			outputFileName := fmt.Sprintf("javacore.%d.out", n)
+			outputFileName := filepath.Join(cctx.Dir, fmt.Sprintf("javacore.%d.out", n))
 			var jstackFile *os.File = nil
 
 			//  Thread dump: Attempt 2a: jattach via self execution with -tdCaptureMode
