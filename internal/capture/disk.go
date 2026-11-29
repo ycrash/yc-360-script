@@ -15,7 +15,7 @@ type Disk struct {
 
 // Run collects and uploads the disk metrics collection.
 func (d *Disk) Run(cctx CaptureContext) (Result, error) {
-	file, err := d.CaptureToFile()
+	file, err := d.CaptureToFile(cctx)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to capture disk metrics: %w", err)
 	}

@@ -143,7 +143,7 @@ func TestDiskCaptureMatchesWMIC(t *testing.T) {
 	require.NoError(t, os.Chdir(dir))
 	defer os.Chdir(cwd)
 
-	file, err := (&Disk{}).CaptureToFile()
+	file, err := (&Disk{}).CaptureToFile(CaptureContext{Dir: dir})
 	require.NoError(t, err)
 	defer file.Close()
 
