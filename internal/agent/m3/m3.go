@@ -313,7 +313,7 @@ func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]st
 			default:
 				logger.Log("Using Java runtime for pid %d", pid)
 				logger.Log("uploading gc log for pid %d", pid)
-				gcPath = uploadGCLogM3(endpoint, pid)
+				gcPath = uploadGCLogM3(cctx, endpoint, pid)
 
 				logger.Log("uploading thread dump for pid %d", pid)
 				uploadThreadDumpM3(cctx, endpoint, pid, true)
@@ -375,7 +375,9 @@ Resp: %s
 `, diskResult.Ok, diskResult.Msg)
 }
 
-func uploadGCLogM3(endpoint string, pid int) string {
+// uploadGCLogM3 uploads the last 5000 lines of the GC log, captured to
+// gc.<pid>.log in cctx.Dir, and returns the GC log path it used.
+func uploadGCLogM3(cctx capture.CaptureContext, endpoint string, pid int) string {
 	var gcPath string
 	bs, err := ondemand.RunGCCaptureCmd(pid)
 	dockerID, _ := capture.GetDockerID(pid)
@@ -388,7 +390,7 @@ func uploadGCLogM3(endpoint string, pid int) string {
 		}
 	}
 	var gc *os.File
-	fn := fmt.Sprintf("gc.%d.log", pid)
+	fn := filepath.Join(cctx.Dir, fmt.Sprintf("gc.%d.log", pid))
 	gc, err = capture.ProcessGCLogFile(gcPath, fn, dockerID, pid)
 	if err != nil {
 		logger.Log("process log file failed %s, err: %s", gcPath, err.Error())
