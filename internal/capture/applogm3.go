@@ -79,7 +79,7 @@ func (a *AppLogM3) Run(cctx CaptureContext) (Result, error) {
 			}
 
 			for _, match := range matches {
-				r, e := a.CaptureSingleAppLog(match, pid)
+				r, e := a.CaptureSingleAppLog(cctx, match, pid)
 
 				results = append(results, r)
 				errs = append(errs, e)
@@ -92,8 +92,8 @@ func (a *AppLogM3) Run(cctx CaptureContext) (Result, error) {
 
 // captureSingleAppLog processes a single log file: it opens the file,
 // seeks to the last-read position (or initializes it on the first run),
-// copies new content to a uniquely named destination file, and posts it.
-func (a *AppLogM3) CaptureSingleAppLog(filePath string, pid int) (Result, error) {
+// copies new content to a uniquely named destination file in cctx.Dir, and posts it.
+func (a *AppLogM3) CaptureSingleAppLog(cctx CaptureContext, filePath string, pid int) (Result, error) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to stat applog %q: %w", filePath, err)
@@ -145,7 +145,7 @@ func (a *AppLogM3) CaptureSingleAppLog(filePath string, pid int) (Result, error)
 	logger.Log("applogm3: reading %q from pos %d", filePath, readStat.readPosition)
 
 	// Generate a unique destination filename to prevent conflicting file names.
-	dstPath := generateUniqueLogPath(filepath.Base(filePath))
+	dstPath := generateUniqueLogPath(cctx.Dir, filepath.Base(filePath))
 	dst, err := os.Create(dstPath)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create destination file %q: %w", dstPath, err)

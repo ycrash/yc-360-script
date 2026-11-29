@@ -3,6 +3,7 @@ package capture
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"yc-agent/internal/config"
@@ -26,25 +27,18 @@ func TestBuildPostData(t *testing.T) {
 
 // TestGenerateUniqueLogPath verifies that generateUniqueLogPath returns a filename that does not exist.
 func TestGenerateUniqueLogPath(t *testing.T) {
-	// Create a temporary directory and change working directory into it.
-	tmpDir := t.TempDir()
-	originalWd, err := os.Getwd()
-	require.NoError(t, err)
-	defer os.Chdir(originalWd)
-
-	err = os.Chdir(tmpDir)
-	require.NoError(t, err)
+	dir := t.TempDir()
 
 	// Create initial file to force unique name generation
-	existingFile := "1.appLogs.test.log"
-	err = os.WriteFile(existingFile, []byte("dummy"), 0644)
+	existingFile := filepath.Join(dir, "1.appLogs.test.log")
+	err := os.WriteFile(existingFile, []byte("dummy"), 0644)
 	require.NoError(t, err)
 
-	uniquePath := generateUniqueLogPath("test.log")
+	uniquePath := generateUniqueLogPath(dir, "test.log")
 
 	// For this simple algorithm, we expect the next unique name to be "2.appLogs.test.log".
 	assert.NotEqual(t, existingFile, uniquePath, "should not return existing file path")
-	assert.Equal(t, "2.appLogs.test.log", uniquePath, "should generate expected unique name")
+	assert.Equal(t, filepath.Join(dir, "2.appLogs.test.log"), uniquePath, "should generate expected unique name")
 }
 
 // TestSummarizeResults verifies that summarizeResults aggregates the result messages and errors.
@@ -88,12 +82,13 @@ func TestCaptureSingleAppLog_NonCompressed(t *testing.T) {
 	appLog := &AppLog{LineLimit: 2}
 
 	// when
-	_, err = appLog.CaptureSingleAppLog(inputFileName)
+	dir := t.TempDir()
+	_, err = appLog.CaptureSingleAppLog(CaptureContext{Dir: dir}, inputFileName)
 
 	// then
 	assert.NoError(t, err)
 
-	expectedOutputPath := "1.appLogs.test.log"
+	expectedOutputPath := filepath.Join(dir, "1.appLogs.test.log")
 
 	// Read and verify the content of the destination file.
 	outputContent, err := os.ReadFile(expectedOutputPath)
@@ -124,12 +119,13 @@ func TestCaptureSingleAppLog_Compressed(t *testing.T) {
 	appLog := &AppLog{LineLimit: 1}
 
 	// when
-	_, err = appLog.CaptureSingleAppLog(inputFileName)
+	dir := t.TempDir()
+	_, err = appLog.CaptureSingleAppLog(CaptureContext{Dir: dir}, inputFileName)
 
 	// then
 	assert.NoError(t, err)
 
-	expectedOutputPath := "1.appLogs.test.gz"
+	expectedOutputPath := filepath.Join(dir, "1.appLogs.test.gz")
 	outputContent, err := os.ReadFile(expectedOutputPath)
 	require.NoError(t, err, "should be able to read compressed output file")
 

@@ -36,7 +36,7 @@ func TestAppLogM3_CaptureSingleAppLog_Initialization(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	// Call CaptureSingleAppLog for the first time.
-	result, err := appLog.CaptureSingleAppLog(filename, 123)
+	result, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 	assert.Contains(t, result.Msg, "initialized read position", "should indicate initialization")
 	assert.True(t, result.Ok)
@@ -72,7 +72,7 @@ func TestAppLogM3_CaptureSingleAppLog_ReadNewContent(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	// First call initializes the read position.
-	res, err := appLog.CaptureSingleAppLog(filename, 123)
+	res, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 	assert.Contains(t, res.Msg, "initialized read position")
 
@@ -89,7 +89,7 @@ func TestAppLogM3_CaptureSingleAppLog_ReadNewContent(t *testing.T) {
 	require.NoError(t, err)
 
 	// Second call should copy only the appended content.
-	_, err = appLog.CaptureSingleAppLog(filename, 123)
+	_, err = appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 
 	// Find the new destination file created.
@@ -139,7 +139,7 @@ func TestCaptureSingleAppLog_Truncated(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	// First call initializes the read position.
-	res, err := appLog.CaptureSingleAppLog(filename, 123)
+	res, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 	assert.Contains(t, res.Msg, "initialized read position")
 
@@ -148,7 +148,7 @@ func TestCaptureSingleAppLog_Truncated(t *testing.T) {
 	require.NoError(t, os.WriteFile(filename, []byte(truncatedContent), 0644))
 
 	// Second call should detect truncation and reset the read position to 0, then copy the new content.
-	_, err = appLog.CaptureSingleAppLog(filename, 123)
+	_, err = appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 
 	// Find the new destination file.
@@ -186,7 +186,7 @@ func TestCaptureSingleAppLog_FileNotFound(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	nonExistent := "nonexistent.log"
-	result, err := appLog.CaptureSingleAppLog(nonExistent, 123)
+	result, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, nonExistent, 123)
 	require.Error(t, err, "should return an error when file does not exist")
 	assert.Contains(t, err.Error(), "failed to stat applog", "error should mention stat failure")
 
@@ -237,7 +237,8 @@ func TestAppLogM3_Run(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, fh.Close())
 	}
-	result, err = appLog.Run(CaptureContext{})
+	outDir := t.TempDir()
+	result, err = appLog.Run(CaptureContext{Dir: outDir})
 	require.NoError(t, err)
 
 	require.Len(t, result.Artifacts, 2, "one artifact per captured log")
@@ -245,7 +246,7 @@ func TestAppLogM3_Run(t *testing.T) {
 	for _, a := range result.Artifacts {
 		assert.Equal(t, "applog", a.DataType)
 		assert.Equal(t, "1000", a.Params["pid"])
-		assert.True(t, filepath.IsAbs(a.Path), "Path should be absolute, got %q", a.Path)
+		assert.Equal(t, outDir, filepath.Dir(a.Path), "copies go to cctx.Dir")
 		gotLogNames = append(gotLogNames, a.Params["logName"])
 	}
 	assert.ElementsMatch(t, []string{file1, file2}, gotLogNames)

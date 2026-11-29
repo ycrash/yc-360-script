@@ -55,7 +55,7 @@ func (al *AppLog) Run(cctx CaptureContext) (Result, error) {
 	for _, filePath := range expandedPaths {
 		logger.Debug().Msgf("AppLog: expanded path: %s", filePath)
 
-		r, err := al.CaptureSingleAppLog(filePath)
+		r, err := al.CaptureSingleAppLog(cctx, filePath)
 		results = append(results, r)
 		errs = append(errs, err)
 	}
@@ -65,9 +65,9 @@ func (al *AppLog) Run(cctx CaptureContext) (Result, error) {
 
 // CaptureSingleAppLog processes a single log file at the given filepath.
 // It handles both compressed and uncompressed files, copies the content
-// to a unique destination file, and posts the data to a configured endpoint.
+// to a unique destination file in cctx.Dir, and posts the data to a configured endpoint.
 // Returns a Result indicating success/failure and any error encountered.
-func (al *AppLog) CaptureSingleAppLog(filePath string) (Result, error) {
+func (al *AppLog) CaptureSingleAppLog(cctx CaptureContext, filePath string) (Result, error) {
 	src, err := os.Open(filePath)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to open applog %q: %w", filePath, err)
@@ -82,7 +82,7 @@ func (al *AppLog) CaptureSingleAppLog(filePath string) (Result, error) {
 
 	// Create a new file with a unique name to store the processed log content
 	// Example: 1.appLogs.abc.log
-	dstPath := generateUniqueLogPath(fileBaseName)
+	dstPath := generateUniqueLogPath(cctx.Dir, fileBaseName)
 	dst, err := os.Create(dstPath)
 
 	if err != nil {
@@ -106,15 +106,15 @@ func (al *AppLog) CaptureSingleAppLog(filePath string) (Result, error) {
 	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(dst, "dt="+data, UploadPolicy{})}, nil
 }
 
-// generateUniqueLogPath creates a unique file path for storing the log content.
+// generateUniqueLogPath creates a unique file path in dir for storing the log content.
 // It appends a sequential number to the base filename until it finds an unused path.
 // Returns the generated unique path as a string.
-func generateUniqueLogPath(baseFileName string) string {
+func generateUniqueLogPath(dir, baseFileName string) string {
 	counter := 1
 	for {
 		// Generate a unique filename by appending the sequential number
 		// Example: 1.appLogs.abc.log
-		path := fmt.Sprintf("%d.appLogs.%s", counter, baseFileName)
+		path := filepath.Join(dir, fmt.Sprintf("%d.appLogs.%s", counter, baseFileName))
 		if !fileExists(path) {
 			return path
 		}
