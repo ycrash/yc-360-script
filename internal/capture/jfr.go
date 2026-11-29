@@ -57,7 +57,7 @@ const jfrStartedReply = "Started recording"
 // out on its own after Duration - the agent never sends JFR.stop, and waits
 // for JFR.check to report the recording finished before it touches the file.
 // The JVM writes to the temp directory (jfrRecordingPath); yc then stages the
-// result into the capture directory as jfrFileName. FullCapture reads its
+// result into the capture directory (cctx.Dir) as jfrFileName. FullCapture reads its
 // result last, so the recording window overlaps the rest of the capture
 // instead of adding to it. jfr_settings.go handles Settings and
 // ExcludeSensitiveData.
@@ -103,7 +103,7 @@ func (t *JFR) useJcmdVia(via jcmdVia) {
 }
 
 func (t *JFR) Run(cctx CaptureContext) (Result, error) {
-	file, err := t.CaptureToFile()
+	file, err := t.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -114,9 +114,9 @@ func (t *JFR) Run(cctx CaptureContext) (Result, error) {
 
 // CaptureToFile starts a JFR recording that runs for the configured duration,
 // waits for the JVM's own timer to stop it and write it out - confirmed by
-// JFR.check rather than assumed from a fixed grace period - then opens the
-// resulting recording file.
-func (t *JFR) CaptureToFile() (*os.File, error) {
+// JFR.check rather than assumed from a fixed grace period - then stages the
+// recording into cctx.Dir and opens it.
+func (t *JFR) CaptureToFile(cctx CaptureContext) (*os.File, error) {
 	if !IsProcessExists(t.Pid) {
 		return nil, fmt.Errorf("process %d does not exist", t.Pid)
 	}
@@ -212,7 +212,7 @@ func (t *JFR) CaptureToFile() (*os.File, error) {
 		}
 	}
 
-	return stageRecording(sourcePath, jfrFileName)
+	return stageRecording(sourcePath, filepath.Join(cctx.Dir, jfrFileName))
 }
 
 func (t *JFR) UploadCapturedFile(file *os.File) Result {
