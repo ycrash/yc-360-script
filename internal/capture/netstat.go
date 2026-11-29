@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"yc-agent/internal/capture/executils"
@@ -28,7 +29,7 @@ func (ns *NetStat) Run(cctx CaptureContext) (Result, error) {
 	}
 
 	// Create the output file.
-	file, err := os.Create(netStatOutputPath)
+	file, err := os.Create(filepath.Join(cctx.Dir, netStatOutputPath))
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create output file: %w", err)
 	}
