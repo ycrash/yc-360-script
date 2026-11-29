@@ -321,7 +321,7 @@ Ignored errors: %v
 			now, _ := common.GetAgentCurrentTime()
 			timestamp := now.Format("2006-01-02T15-04-05")
 			logger.Log("CAPTURING BOOMI DETAILS..%s->", config.GlobalConfig.BoomiUrl)
-			capture.CaptureBoomiDetails(endpoint, timestamp, pid)
+			capture.CaptureBoomiDetails(cctx, endpoint, timestamp, pid)
 		}
 	}
 

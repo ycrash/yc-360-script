@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/template"
 	"time"
@@ -98,9 +99,9 @@ type AtomConnector struct {
 	Name     string `json:"name"`
 }
 
-// CaptureBoomiDetails captures Boomi execution details and uploads them.
+// CaptureBoomiDetails captures Boomi execution details to boomi.out in cctx.Dir and uploads them.
 // The result is empty when nothing was captured.
-func CaptureBoomiDetails(endpoint string, timestamp string, pid int) Result {
+func CaptureBoomiDetails(cctx CaptureContext, endpoint string, timestamp string, pid int) Result {
 	// get Boomi details from the config
 	boomiURL := BoomiURL // config.GlobalConfig.BoomiUrl
 	if boomiURL == "" {
@@ -128,7 +129,7 @@ func CaptureBoomiDetails(endpoint string, timestamp string, pid int) Result {
 	logger.Log("boomiUserName: %s", boomiUserName)
 
 	output := BoomiExecutionOutput{pid: pid}
-	outputFile, err := output.CreateFile()
+	outputFile, err := output.CreateFile(cctx.Dir)
 	if err != nil {
 		logger.Log("%s", err.Error())
 		return Result{}
@@ -332,8 +333,9 @@ type BoomiExecutionOutput struct {
 	file *os.File
 }
 
-func (b *BoomiExecutionOutput) CreateFile() (*os.File, error) {
-	file, err := os.Create("boomi.out")
+// CreateFile creates boomi.out in dir.
+func (b *BoomiExecutionOutput) CreateFile(dir string) (*os.File, error) {
+	file, err := os.Create(filepath.Join(dir, "boomi.out"))
 	if err != nil {
 		return nil, fmt.Errorf("error while creating Boomi output file: %w", err)
 	}
