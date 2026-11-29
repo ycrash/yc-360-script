@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/logger"
@@ -27,7 +28,7 @@ func (k *Kernel) Run(cctx CaptureContext) (Result, error) {
 		}, nil
 	}
 
-	capturedFile, err := k.CaptureToFile()
+	capturedFile, err := k.CaptureToFile(cctx)
 	if err != nil {
 		return Result{
 			Msg: err.Error(),
@@ -40,10 +41,10 @@ func (k *Kernel) Run(cctx CaptureContext) (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile creates a new file and captures kernel information into it.
+// CaptureToFile creates a new file in cctx.Dir and captures kernel information into it.
 // The function handles file creation and ensures proper cleanup in case of errors.
-func (k *Kernel) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(kernelOutputPath)
+func (k *Kernel) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, kernelOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
