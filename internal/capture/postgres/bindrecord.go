@@ -106,25 +106,25 @@ func parseStderrEntry(event []byte, prefix *linePrefix) (logEntry, bool) {
 	current := &entry.message
 
 	for _, line := range lines[1:] {
-		switch {
-		case strings.HasPrefix(line, "\t"):
+		if strings.HasPrefix(line, "\t") {
 			if current != nil {
 				*current += "\n" + line[1:]
 			}
 
-		case strings.HasPrefix(line, entryPrefix):
-			rest, ok := strings.CutPrefix(line[len(entryPrefix):], "DETAIL:")
-			if !ok {
-				current = nil
+			continue
+		}
 
-				continue
-			}
+		// A field's line repeats the entry's prefix, but for its digits: %l numbers each line.
+		current = nil
 
+		at := prefixLength(line, entryPrefix)
+		if at < 0 {
+			continue
+		}
+
+		if rest, ok := strings.CutPrefix(line[at:], "DETAIL:"); ok {
 			entry.detail = strings.TrimLeft(rest, " \t")
 			current = &entry.detail
-
-		default:
-			current = nil
 		}
 	}
 

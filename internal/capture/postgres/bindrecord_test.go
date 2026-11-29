@@ -186,6 +186,18 @@ func TestParseStderrEntry(t *testing.T) {
 		assert.Equal(t, "parameters: $1 = '42', $2 = 'it''s a ''quote'''", entry.detail)
 	})
 
+	t.Run("%l numbers the detail's line apart from the first", func(t *testing.T) {
+		// As 17.12 writes one under log_line_prefix '%m [%p-%l] %Q '.
+		entry, ok := parseStderrEntry([]byte(
+			"2026-11-29 03:08:08.919 UTC [233-4] -8683397727579797158 LOG:  duration: 0.132 ms  execute <unnamed>: SELECT count(*) FROM orders WHERE email = $1 AND id > $2\n"+
+				"2026-11-29 03:08:08.919 UTC [233-5] -8683397727579797158 DETAIL:  Parameters: $1 = 'alice@example.com', $2 = '42'\n"),
+			compileLinePrefix("%m [%p-%l] %Q "))
+		require.True(t, ok)
+
+		assert.Equal(t, "-8683397727579797158", entry.queryID)
+		assert.Equal(t, "Parameters: $1 = 'alice@example.com', $2 = '42'", entry.detail)
+	})
+
 	t.Run("other secondary lines are not the detail", func(t *testing.T) {
 		entry, ok := parseStderrEntry([]byte(
 			"2026-09-03 00:48:41.640 UTC [78498] LOG:  duration: 0.103 ms  execute <unnamed>: SELECT 1\n"+

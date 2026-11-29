@@ -923,6 +923,8 @@ server side, none of which the agent will set for you:
   which is not proof for another role.
 - **The log record must prove its query identifier.** csvlog and jsonlog carry
   it as a field; stderr carries it only if `log_line_prefix` contains `%Q`. A
+  prefix that numbers its lines (`%l`) is read as well: the `DETAIL` line that
+  holds the parameters carries the next number. A
   record with no identifier is counted (`binds_unidentified=` on the summary)
   and never attached — matching by query text is not a join.
 - **`log_min_duration_statement` must be low enough** for the execution to be
