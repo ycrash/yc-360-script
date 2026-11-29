@@ -228,7 +228,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 	var agentLogFile *os.File
 	if !config.GlobalConfig.M3 {
 		// Renaming the log file name to yc360Logs from agentlog
-		agentLogFile, err = logger.StartWritingToFile("yc360Logs.out")
+		agentLogFile, err = logger.StartWritingToFile(filepath.Join(cctx.Dir, "yc360Logs.out"))
 		if err != nil {
 			logger.Info().Err(err).Msg("Failed to start writing to file")
 		}
@@ -249,7 +249,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 
 	// A.4 MetaInfo
 	{
-		msg, ok, err := writeMetaInfo(pid, appName, endpoint, tags)
+		msg, ok, err := writeMetaInfo(cctx.Dir, pid, appName, endpoint, tags)
 		logger.Log(
 			`META INFO DATA
 Is transmission completed: %t
@@ -1205,8 +1205,9 @@ func mergeTags(existing, additional string) string {
 	}
 }
 
-func writeMetaInfo(processId int, appName, endpoint, tags string) (msg string, ok bool, err error) {
-	file, err := os.Create("meta-info.txt")
+// writeMetaInfo writes meta-info.txt in dir and uploads it.
+func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (msg string, ok bool, err error) {
+	file, err := os.Create(filepath.Join(dir, "meta-info.txt"))
 	if err != nil {
 		return
 	}
