@@ -804,7 +804,10 @@ replaced whole, never dropped. What goes and what stays:
   statement, and a string of the plan's own that holds one is still the plan. A
   logged plan longer than the tail's
   `MaxEventBytes` is cut there, and a string the cut leaves open, in any format,
-  is replaced as far as it goes. In an XML plan the placeholder is escaped,
+  is replaced as far as it goes. That is the stderr log. A csvlog or jsonlog
+  record cut there no longer reads as a record, so its plan is not written; the
+  sample's summary counts it as `events_unreadable=`, beside the tail's
+  `events_truncated=`. In an XML plan the placeholder is escaped,
   `&lt;redacted&gt;`, as the server escapes any `<`.
 - In csvlog and jsonlog only the fields that changed are encoded again, the way the
   server encodes them; everything else in the record is as read.

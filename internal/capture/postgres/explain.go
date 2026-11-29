@@ -265,6 +265,10 @@ type Explain struct {
 	store *planStore
 	binds *bindStore
 
+	// unreadable counts the tail's events that did not read as a log record, such as a
+	// csvlog or jsonlog record the tail cut: whatever one held is in no other count.
+	unreadable int
+
 	// prefix is the stderr log_line_prefix compiled for %Q, built once the tail's
 	// settings are known.
 	prefix *linePrefix
@@ -466,6 +470,8 @@ func (e *Explain) ingest(events [][]byte, retain bool) {
 	for _, event := range events {
 		entry, ok := parseLogEntry(event, e.tail.source.format, e.linePrefix())
 		if !ok {
+			e.unreadable++
+
 			continue
 		}
 
@@ -1781,6 +1787,12 @@ func (e *Explain) logFields(read *tailRead) []headerField {
 	// no auto_explain reports.
 	if read != nil {
 		fields = append(fields, readStateFields(read)...)
+	}
+
+	// An event the tail matched and could not read as a record: its plan, or its
+	// parameters, are counted nowhere below.
+	if e.unreadable > 0 {
+		fields = append(fields, headerField{"events_unreadable", strconv.Itoa(e.unreadable)})
 	}
 
 	fields = append(fields, headerField{"plans_harvested", strconv.Itoa(store.total)})

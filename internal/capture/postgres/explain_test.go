@@ -1275,6 +1275,42 @@ func TestExplainLoggedOnEveryLogFormat(t *testing.T) {
 	}
 }
 
+// A csvlog or jsonlog record past the tail's event cap is cut and no longer reads as a
+// record. Its plan cannot be written, so the summary says an event was lost that way.
+func TestExplainCountsARecordItCouldNotRead(t *testing.T) {
+	long := planEntry("", "9.5", "INSERT INTO items VALUES ('"+strings.Repeat("alice ", MaxEventBytes/6+10)+"')")
+
+	for _, tc := range []struct {
+		format logFormat
+		body   func(t *testing.T) string
+	}{
+		{format: logFormatCSV, body: func(*testing.T) string { return csvEntry(stderrMessage(long)) }},
+		{format: logFormatJSON, body: func(t *testing.T) string { return jsonEntryLine(t, stderrMessage(long)) }},
+	} {
+		t.Run(string(tc.format), func(t *testing.T) {
+			q := newFakeExplainConn(readableLogAs(t, tc.format, ""))
+
+			e := NewExplain(ExplainModeLogged, itemsFeed())
+
+			var buf bytes.Buffer
+			require.NoError(t, e.Sample(context.Background(), q, &bytes.Buffer{}, explainContext(1, 2)))
+
+			appendFile(t, currentLogPath(t, q), tc.body(t))
+
+			require.NoError(t, e.Sample(context.Background(), q, &buf, explainContext(2, 2)))
+
+			blocks := parseTextArtifact(t, buf.String())
+			summary := blocks[len(blocks)-1]
+			require.Equal(t, "true", summary.fields["summary"])
+
+			assert.Equal(t, "1", summary.fields["events_truncated"])
+			assert.Equal(t, "1", summary.fields["events_unreadable"])
+			assert.Equal(t, "0", summary.fields["plans_harvested"])
+			assert.NotContains(t, buf.String(), "alice")
+		})
+	}
+}
+
 // --- the closing ------------------------------------------------------------
 
 func TestExplainClosingShipsEvidenceFromACancelledWindow(t *testing.T) {
