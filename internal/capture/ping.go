@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/logger"
@@ -28,7 +29,7 @@ func (p *Ping) Run(cctx CaptureContext) (Result, error) {
 		}, nil
 	}
 
-	capturedFile, err := p.CaptureToFile()
+	capturedFile, err := p.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -38,10 +39,10 @@ func (p *Ping) Run(cctx CaptureContext) (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile captures ping output to a file.
+// CaptureToFile captures ping output to a file in cctx.Dir.
 // It returns the file handle for the captured data.
-func (p *Ping) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(pingOutputPath)
+func (p *Ping) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, pingOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
