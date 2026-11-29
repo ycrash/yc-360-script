@@ -3,6 +3,7 @@ package capture
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"yc-agent/internal/config"
 	"yc-agent/internal/logger"
@@ -23,7 +24,7 @@ type DotnetGC struct {
 // and uploads the accumulated async GC log instead of spawning a fresh capture.
 func (d *DotnetGC) Run(cctx CaptureContext) (Result, error) {
 	if d.AsyncLogPath != "" {
-		return d.uploadAsyncLog()
+		return d.uploadAsyncLog(cctx)
 	}
 
 	// Check that the process exists
@@ -31,7 +32,7 @@ func (d *DotnetGC) Run(cctx CaptureContext) (Result, error) {
 		return Result{}, fmt.Errorf("process %d does not exist", d.Pid)
 	}
 
-	capturedFile, err := d.CaptureToFile()
+	capturedFile, err := d.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -40,10 +41,10 @@ func (d *DotnetGC) Run(cctx CaptureContext) (Result, error) {
 	return d.UploadCapturedFile(capturedFile), nil
 }
 
-// uploadAsyncLog snapshots the accumulated async GC log and uploads it.
+// uploadAsyncLog snapshots the accumulated async GC log into cctx.Dir and uploads it.
 // DotnetGCLog.Copy streams all complete event lines, bounded to the file size
 // at call time — safe while the async collector is still appending.
-func (d *DotnetGC) uploadAsyncLog() (Result, error) {
+func (d *DotnetGC) uploadAsyncLog(cctx CaptureContext) (Result, error) {
 	logger.Log("using async gc snapshot for incident capture pid=%d source=%s", d.Pid, d.AsyncLogPath)
 
 	gcLog, err := OpenDotnetGCLog(d.AsyncLogPath)
@@ -52,7 +53,7 @@ func (d *DotnetGC) uploadAsyncLog() (Result, error) {
 	}
 	defer gcLog.Close()
 
-	snapshotPath := fmt.Sprintf(dotnetGCOutputPath, d.Pid)
+	snapshotPath := filepath.Join(cctx.Dir, fmt.Sprintf(dotnetGCOutputPath, d.Pid))
 	snapshotFile, err := os.Create(snapshotPath)
 	if err != nil {
 		return Result{Msg: fmt.Sprintf("failed to create gc snapshot %s: %s", snapshotPath, err), Ok: false}, err
@@ -73,12 +74,12 @@ func (d *DotnetGC) uploadAsyncLog() (Result, error) {
 	return d.UploadCapturedFile(snapshotFile), nil
 }
 
-// CaptureToFile captures the GC events to a file and returns it.
-func (d *DotnetGC) CaptureToFile() (*os.File, error) {
-	// Get current working directory
-	workDir, err := os.Getwd()
+// CaptureToFile captures the GC events to a file in cctx.Dir and returns it.
+func (d *DotnetGC) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	// The .NET tool writes the file, so it is given an absolute directory.
+	workDir, err := filepath.Abs(cctx.Dir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get working directory: %w", err)
+		return nil, fmt.Errorf("failed to resolve the capture directory: %w", err)
 	}
 
 	d.Duration = int(config.GlobalConfig.GcDuration)
@@ -96,7 +97,7 @@ func (d *DotnetGC) CaptureToFile() (*os.File, error) {
 	}
 
 	// Execute the dotnet tool and capture output
-	file, err := executeDotnetTool(d.Pid, args, fmt.Sprintf(dotnetGCOutputPath, d.Pid))
+	file, err := executeDotnetTool(d.Pid, args, filepath.Join(workDir, fmt.Sprintf(dotnetGCOutputPath, d.Pid)))
 	if err != nil {
 		return nil, fmt.Errorf("failed to capture .NET GC events: %w", err)
 	}

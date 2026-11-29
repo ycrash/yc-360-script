@@ -3,6 +3,7 @@ package capture
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
@@ -24,7 +25,7 @@ func (d *DotnetThread) Run(cctx CaptureContext) (Result, error) {
 		return Result{}, fmt.Errorf("process %d does not exist", d.Pid)
 	}
 
-	capturedFile, err := d.CaptureToFile()
+	capturedFile, err := d.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -33,12 +34,12 @@ func (d *DotnetThread) Run(cctx CaptureContext) (Result, error) {
 	return d.UploadCapturedFile(capturedFile), nil
 }
 
-// CaptureToFile captures the thread dump to a file and returns it.
-func (d *DotnetThread) CaptureToFile() (*os.File, error) {
-	// Get current working directory
-	workDir, err := os.Getwd()
+// CaptureToFile captures the thread dump to a file in cctx.Dir and returns it.
+func (d *DotnetThread) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	// The .NET tool writes the file, so it is given an absolute directory.
+	workDir, err := filepath.Abs(cctx.Dir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get working directory: %w", err)
+		return nil, fmt.Errorf("failed to resolve the capture directory: %w", err)
 	}
 
 	// Build command arguments: -td <pid> <output_path>
@@ -49,7 +50,7 @@ func (d *DotnetThread) CaptureToFile() (*os.File, error) {
 	}
 
 	// Execute the dotnet tool and capture output
-	file, err := executeDotnetTool(d.Pid, args, fmt.Sprintf(dotnetThreadOutputPath, d.Pid))
+	file, err := executeDotnetTool(d.Pid, args, filepath.Join(workDir, fmt.Sprintf(dotnetThreadOutputPath, d.Pid)))
 	if err != nil {
 		return nil, fmt.Errorf("failed to capture .NET thread dump: %w", err)
 	}
