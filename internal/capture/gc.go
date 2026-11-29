@@ -31,7 +31,7 @@ type GC struct {
 }
 
 func (t *GC) Run(cctx CaptureContext) (result Result, err error) {
-	fileName := "gc.log"
+	fileName := filepath.Join(cctx.Dir, "gc.log")
 	var gcFile *os.File
 
 	gcFile, err = ProcessGCLogFile(t.GCPath, fileName, t.DockerID, t.Pid)

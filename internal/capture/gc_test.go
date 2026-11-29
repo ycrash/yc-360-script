@@ -246,13 +246,16 @@ func TestGC_Run_Integration(t *testing.T) {
 			gc := tc.setupGC()
 			gc.SetEndpoint("http://localhost:8080/test")
 
-			result, err := gc.Run(CaptureContext{})
+			dir := t.TempDir()
+			result, err := gc.Run(CaptureContext{Dir: dir})
 
 			// The result depends on whether PostData succeeds
 			// In test environment, this will likely fail to connect
 			// but we can still verify the file processing worked
 			if tc.expectOk {
 				assert.NoError(t, err, "Run should not return error for valid setup")
+				a := requireArtifact(t, result, "gc", nil, UploadPolicy{})
+				assert.Equal(t, filepath.Join(dir, "gc.log"), a.Path)
 			}
 
 			// Result message should contain GC Path information
