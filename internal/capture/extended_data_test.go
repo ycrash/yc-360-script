@@ -116,7 +116,8 @@ func TestExtendedData_Run_Success(t *testing.T) {
 	ed.SetEndpoint(server.URL + "/ycrash-receiver?de=localhost")
 
 	// Step 5: Run the script
-	result, err := ed.Run(CaptureContext{})
+	outDir := t.TempDir()
+	result, err := ed.Run(CaptureContext{Dir: outDir})
 	if err != nil {
 		logPath := filepath.Join(testDir, "script_execution.log")
 		if logContent, readErr := os.ReadFile(logPath); readErr == nil {
@@ -131,8 +132,8 @@ func TestExtendedData_Run_Success(t *testing.T) {
 		t.Errorf("expected one artifact per uploaded ed- file, got none")
 	}
 	for _, a := range result.Artifacts {
-		if a.DataType != "ed" || !strings.HasPrefix(a.Params["fileName"], "ed-") || !filepath.IsAbs(a.Path) {
-			t.Errorf("unexpected extended-data artifact: %+v", a)
+		if a.DataType != "ed" || !strings.HasPrefix(a.Params["fileName"], "ed-") || filepath.Dir(a.Path) != outDir {
+			t.Errorf("unexpected extended-data artifact, want ed- files in %s: %+v", outDir, a)
 		}
 	}
 

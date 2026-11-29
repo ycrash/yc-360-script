@@ -35,14 +35,14 @@ func (ed *ExtendedData) Run(cctx CaptureContext) (Result, error) {
 	}
 
 	// Execute the custom script with timeout
-	if err := ed.executeScript(); err != nil {
+	if err := ed.executeScript(cctx); err != nil {
 		errMsg := fmt.Sprintf("ExtendedData: error while executing custom script: %v", err)
 		logger.Log("%s", errMsg)
 		return Result{Msg: errMsg, Ok: false}, err
 	}
 
-	// Copy files from data folder to current directory with "ed-" prefix
-	err := ed.captureEdFiles()
+	// Copy files from data folder to cctx.Dir with "ed-" prefix
+	err := ed.captureEdFiles(cctx)
 	if err != nil {
 		errMsg := fmt.Sprintf("ExtendedData: failed to capture files: %v", err)
 		logger.Log("%s", errMsg)
@@ -50,11 +50,11 @@ func (ed *ExtendedData) Run(cctx CaptureContext) (Result, error) {
 	}
 
 	// Upload the captured files
-	return ed.uploadCapturedFiles()
+	return ed.uploadCapturedFiles(cctx)
 }
 
-// executeScript runs the custom script with a timeout
-func (ed *ExtendedData) executeScript() error {
+// executeScript runs the custom script with a timeout, in cctx.Dir
+func (ed *ExtendedData) executeScript(cctx CaptureContext) error {
 	logger.Log("ExtendedData: executing custom script: %s", ed.Script)
 
 	// Create a temporary file for script output
@@ -65,7 +65,7 @@ func (ed *ExtendedData) executeScript() error {
 	defer logFile.Close()
 
 	// Start the script
-	cmd, err := executils.CommandStartInBackgroundToWriter(logFile, []string{ed.Script})
+	cmd, err := executils.CommandStartInBackgroundToWriter(logFile, []string{ed.Script}, executils.DirHooker{Dir: cctx.Dir})
 	if err != nil {
 		return fmt.Errorf("ExtendedData: failed to start custom script: %w", err)
 	}
@@ -111,8 +111,8 @@ func (ed *ExtendedData) executeScript() error {
 	return nil
 }
 
-// captureEdFiles copies files from the data folder to the current directory with "ed-" prefix
-func (ed *ExtendedData) captureEdFiles() error {
+// captureEdFiles copies files from the data folder to cctx.Dir with "ed-" prefix
+func (ed *ExtendedData) captureEdFiles(cctx CaptureContext) error {
 	entries, err := os.ReadDir(ed.DataFolder)
 	if err != nil {
 		return fmt.Errorf("ExtendedData: failed to read data folder: %w", err)
@@ -132,9 +132,9 @@ func (ed *ExtendedData) captureEdFiles() error {
 		filePath := filepath.Join(ed.DataFolder, fileName)
 
 		// Create a new filename with "ed-" prefix
-		newFileName := "ed-" + fileName
+		newFileName := filepath.Join(cctx.Dir, "ed-"+fileName)
 
-		// Copy the file to current directory
+		// Copy the file to the capture directory
 		err := ed.copyFile(filePath, newFileName)
 		if err != nil {
 			logger.Log("ExtendedData: failed to copy file %s to %s: %v", filePath, newFileName, err)
@@ -166,13 +166,18 @@ func (ed *ExtendedData) copyFile(src, dst string) error {
 	return nil
 }
 
-// uploadCapturedFiles uploads files with "ed-" prefix from the current directory
-func (ed *ExtendedData) uploadCapturedFiles() (Result, error) {
-	// Get current directory entries
-	entries, err := os.ReadDir(".")
+// uploadCapturedFiles uploads files with "ed-" prefix from cctx.Dir
+func (ed *ExtendedData) uploadCapturedFiles(cctx CaptureContext) (Result, error) {
+	dir := cctx.Dir
+	if dir == "" {
+		dir = "." // the working directory
+	}
+
+	// Get capture directory entries
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return Result{
-			Msg: fmt.Sprintf("ExtendedData: failed to read current directory: %v", err),
+			Msg: fmt.Sprintf("ExtendedData: failed to read capture directory: %v", err),
 			Ok:  false,
 		}, err
 	}
@@ -195,9 +200,10 @@ func (ed *ExtendedData) uploadCapturedFiles() (Result, error) {
 			continue
 		}
 
-		file, err := os.Open(fileName)
+		filePath := filepath.Join(dir, fileName)
+		file, err := os.Open(filePath)
 		if err != nil {
-			logger.Log("ExtendedData: failed to open file %s: %v", fileName, err)
+			logger.Log("ExtendedData: failed to open file %s: %v", filePath, err)
 			failCount++
 			continue
 		}
@@ -213,7 +219,7 @@ func (ed *ExtendedData) uploadCapturedFiles() (Result, error) {
 		}
 
 		msg, ok := PostData(ed.Endpoint(), data, file)
-		artifacts = append(artifacts, newArtifactAt(fileName, "dt="+data, UploadPolicy{}))
+		artifacts = append(artifacts, newArtifactAt(filePath, "dt="+data, UploadPolicy{}))
 		uploadMsgs = append(uploadMsgs, msg)
 		file.Close()
 
