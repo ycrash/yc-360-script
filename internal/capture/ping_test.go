@@ -25,12 +25,13 @@ func TestPing_CaptureToFile_WritesData(t *testing.T) {
 	}
 
 	// Call CaptureToFile() and verify no error
-	file, err := p.CaptureToFile()
+	dir := t.TempDir()
+	file, err := p.CaptureToFile(CaptureContext{Dir: dir})
 	require.NoError(t, err, "CaptureToFile should not return error")
 	defer file.Close()
 
 	// Read the captured data
-	data, err := os.ReadFile(pingOutputPath)
+	data, err := os.ReadFile(filepath.Join(dir, pingOutputPath))
 	require.NoError(t, err, "failed to read capture file")
 	content := string(data)
 
@@ -54,11 +55,12 @@ func TestPing_Run(t *testing.T) {
 	}
 
 	// Run the capture
-	result, err := p.Run()
+	dir := t.TempDir()
+	result, err := p.Run(CaptureContext{Dir: dir})
 	require.NoError(t, err, "Run() should not return error")
 
 	// Verify output file existence and content
-	outputPath := filepath.Join(tmpDir, pingOutputPath)
+	outputPath := filepath.Join(dir, pingOutputPath)
 	_, err = os.Stat(outputPath)
 	require.NoError(t, err, "output file should exist at %s", pingOutputPath)
 
@@ -68,4 +70,6 @@ func TestPing_Run(t *testing.T) {
 
 	assert.Contains(t, content, "ping", "capture file should contain ping command output")
 	assert.NotEmpty(t, result.Msg, "Run() should return non-empty result message")
+	a := requireArtifact(t, result, "ping", nil, UploadPolicy{})
+	assert.Equal(t, outputPath, a.Path)
 }

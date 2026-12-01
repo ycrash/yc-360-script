@@ -43,7 +43,7 @@ type PostgresM3 struct {
 // Run takes the reading, writes it and uploads it. Only a file-I/O failure returns
 // an error: a database that cannot be reached is the reading this artifact exists
 // to carry, and WrapRun would overwrite the message that says so.
-func (p *PostgresM3) Run() (Result, error) {
+func (p *PostgresM3) Run(CaptureContext) (Result, error) {
 	if p.Target == nil {
 		return Result{Msg: "skipped postgres capture: no postgres block configured"}, nil
 	}

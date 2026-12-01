@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -28,17 +29,17 @@ type HealthCheck struct {
 // Run executes the health check operation against the configured endpoint
 // and writes the results to a file. It returns a Result containing the operation
 // status and any relevant messages.
-func (h *HealthCheck) Run() (Result, error) {
+func (h *HealthCheck) Run(cctx CaptureContext) (Result, error) {
 	logger.Log("Running Healthcheck")
 	logger.Log("AppName: %s", h.AppName)
 	logger.Log("Endpoint: %s", h.Cfg.Endpoint)
 	logger.Log("HTTP Body: %s", h.Cfg.HTTPBody)
 	logger.Log("Timeout: %d secs", h.Cfg.TimeoutSecs)
 
-	// Create output file
+	// Create output file in cctx.Dir
 	appName := sanitizeAppNameForFileName(h.AppName)
 	fileName := fmt.Sprintf("healthCheckEndpoint.%s.out", appName)
-	outFile, err := os.Create(fileName)
+	outFile, err := os.Create(filepath.Join(cctx.Dir, fileName))
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -53,7 +54,7 @@ func (h *HealthCheck) Run() (Result, error) {
 	dt := fmt.Sprintf("healthCheckEndpoint&fileName=%s&appName=%s", fileName, appName)
 	msg, ok := PostData(h.Endpoint(), dt, outFile)
 
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(outFile, "dt="+dt, UploadPolicy{})}, nil
 }
 
 // executeAndRecordHealthCheck handles the health check execution and writing results to the file.

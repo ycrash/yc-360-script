@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -25,8 +26,8 @@ type HDSub struct {
 
 // Run executes the heap dump capture process and uploads the captured file
 // to the specified endpoint.
-func (t *HDSub) Run() (Result, error) {
-	capturedFile, err := t.CaptureToFile()
+func (t *HDSub) Run(cctx CaptureContext) (Result, error) {
+	capturedFile, err := t.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -36,10 +37,10 @@ func (t *HDSub) Run() (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile captures Java heap and VM data to a file.
+// CaptureToFile captures Java heap and VM data to a file in cctx.Dir.
 // It returns the file handle for the captured data.
-func (t *HDSub) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(hdsubOutputPath)
+func (t *HDSub) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, hdsubOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -173,8 +174,9 @@ func (t *HDSub) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(t.Endpoint(), "hdsub", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=hdsub", UploadPolicy{}),
 	}
 }
 

@@ -38,6 +38,38 @@ func TestNodejsDefaults(t *testing.T) {
 	if c.NodejsDiagnosticWindow.Duration().Seconds() != 30 {
 		t.Errorf("default NodejsDiagnosticWindow = %v, want 30s", c.NodejsDiagnosticWindow)
 	}
+	// Memory Profile ends with a full GC in the customer's process: opt-in only.
+	if c.NodejsMemoryProfile {
+		t.Errorf("default NodejsMemoryProfile = true, want false")
+	}
+}
+
+// Steps:
+//  1. Parse a command line that passes -nodejsMemoryProfile.
+//  2. Parse a command line that does not.
+//
+// Expected output:
+//   - With the flag, NodejsMemoryProfile is true.
+//   - Without it, NodejsMemoryProfile stays false.
+func TestNodejsMemoryProfileFlag(t *testing.T) {
+	saved := GlobalConfig
+	t.Cleanup(func() { GlobalConfig = saved })
+
+	GlobalConfig = defaultConfig()
+	if err := ParseFlags([]string{"yc", "-nodejsMemoryProfile"}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	if !GlobalConfig.NodejsMemoryProfile {
+		t.Errorf("NodejsMemoryProfile = false after -nodejsMemoryProfile, want true")
+	}
+
+	GlobalConfig = defaultConfig()
+	if err := ParseFlags([]string{"yc", "-nodejsCaptureMode=hook"}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	if GlobalConfig.NodejsMemoryProfile {
+		t.Errorf("NodejsMemoryProfile = true without the flag, want false")
+	}
 }
 
 func TestNodejsFlagParsing(t *testing.T) {

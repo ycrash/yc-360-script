@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"yc-agent/internal/capture/executils"
@@ -31,8 +32,8 @@ func NewPS() *PS {
 
 // Run executes the process status capture and uploads the captured file
 // to the specified endpoint.
-func (p *PS) Run() (Result, error) {
-	capturedFile, err := p.CaptureToFile()
+func (p *PS) Run(cctx CaptureContext) (Result, error) {
+	capturedFile, err := p.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -42,10 +43,10 @@ func (p *PS) Run() (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile captures process status output to a file.
+// CaptureToFile captures process status output to a file in cctx.Dir.
 // It returns the file handle for the captured data.
-func (p *PS) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(psOutputPath)
+func (p *PS) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, psOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -116,7 +117,8 @@ func (p *PS) captureOutput(f *os.File) error {
 func (p *PS) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(p.Endpoint(), "ps", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=ps", UploadPolicy{}),
 	}
 }

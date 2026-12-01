@@ -14,8 +14,8 @@ type Disk struct {
 }
 
 // Run collects and uploads the disk metrics collection.
-func (d *Disk) Run() (Result, error) {
-	file, err := d.CaptureToFile()
+func (d *Disk) Run(cctx CaptureContext) (Result, error) {
+	file, err := d.CaptureToFile(cctx)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to capture disk metrics: %w", err)
 	}
@@ -29,7 +29,8 @@ func (d *Disk) UploadCapturedFile(file *os.File) (Result, error) {
 	msg, ok := PostData(d.endpoint, "df", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=df", UploadPolicy{}),
 	}, nil
 }

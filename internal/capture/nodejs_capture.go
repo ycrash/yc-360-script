@@ -44,8 +44,12 @@ const (
 	nodeDTPendingPromises     = "nodepp"
 	nodeDTGCStats             = "nodegcs"
 	nodeDTWorkerCPUProfiles   = "nodewcpu"
+	nodeDTHeapProfile         = "nodehp"
 )
 
+// nodeAbsOutPath returns the absolute path of name in outDir (cctx.Dir), the
+// form the hook needs because it writes the file from inside the target process.
+// An empty outDir means the working directory.
 func nodeAbsOutPath(outDir, name string) (string, error) {
 	if outDir == "" {
 		outDir = "."
@@ -57,16 +61,15 @@ func nodeAbsOutPath(outDir, name string) (string, error) {
 // artifact to processoverview.out, uploaded under dt=nodepo.
 type NodeProcessOverview struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeProcessOverview) Run() (Result, error) {
+func (t *NodeProcessOverview) Run(cctx CaptureContext) (Result, error) {
 	if !IsProcessExists(t.Pid) {
 		return Result{Msg: fmt.Sprintf("process %d does not exist", t.Pid), Ok: false}, nil
 	}
-	outPath, err := nodeAbsOutPath(t.OutDir, NodeProcessOverviewFileName)
+	outPath, err := nodeAbsOutPath(cctx.Dir, NodeProcessOverviewFileName)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -145,7 +148,7 @@ func (t *NodeProcessOverview) upload(outPath string) Result {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), nodeDTProcessOverview, file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+nodeDTProcessOverview, UploadPolicy{})}
 }
 
 // ---------------------------------------------------------------------------
@@ -156,12 +159,11 @@ func (t *NodeProcessOverview) upload(outPath string) Result {
 // hdsub.out. Hook-only: signal mode has no heap-summary equivalent.
 type NodeHeapSummary struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeHeapSummary) Run() (Result, error) {
+func (t *NodeHeapSummary) Run(cctx CaptureContext) (Result, error) {
 	if t.Ctx != nil && t.Ctx.Mode == NodeCaptureModeSignal {
 		return Result{Msg: "Heap Summary is unavailable in Signal Mode (requires Hook Mode; no native-flag equivalent).", Ok: false}, nil
 	}
@@ -172,7 +174,7 @@ func (t *NodeHeapSummary) Run() (Result, error) {
 		return Result{Msg: fmt.Sprintf("process %d does not exist", t.Pid), Ok: false}, nil
 	}
 
-	outPath, err := nodeAbsOutPath(t.OutDir, NodeHeapSummaryName)
+	outPath, err := nodeAbsOutPath(cctx.Dir, NodeHeapSummaryName)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -189,7 +191,7 @@ func (t *NodeHeapSummary) Run() (Result, error) {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), "hdsub", file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+"hdsub", UploadPolicy{})}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -200,12 +202,11 @@ func (t *NodeHeapSummary) Run() (Result, error) {
 // asynchronous over its window.
 type NodeCPUProfile struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeCPUProfile) Run() (Result, error) {
+func (t *NodeCPUProfile) Run(cctx CaptureContext) (Result, error) {
 	if t.Ctx == nil || !t.Ctx.HookAvailable() {
 		return Result{Msg: nodeHookNotAvailableMsg("CPU Profile", t.Pid), Ok: false}, nil
 	}
@@ -213,7 +214,7 @@ func (t *NodeCPUProfile) Run() (Result, error) {
 		return Result{Msg: fmt.Sprintf("process %d does not exist", t.Pid), Ok: false}, nil
 	}
 
-	outPath, err := nodeAbsOutPath(t.OutDir, NodeCPUProfileFileName)
+	outPath, err := nodeAbsOutPath(cctx.Dir, NodeCPUProfileFileName)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -232,7 +233,7 @@ func (t *NodeCPUProfile) Run() (Result, error) {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), "cpuprofile", file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+"cpuprofile", UploadPolicy{})}, nil
 }
 
 // NodeWorkerCPUProfiles captures per-worker V8 CPU profiles to
@@ -251,12 +252,11 @@ func (t *NodeCPUProfile) Run() (Result, error) {
 // overhead.
 type NodeWorkerCPUProfiles struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeWorkerCPUProfiles) Run() (Result, error) {
+func (t *NodeWorkerCPUProfiles) Run(cctx CaptureContext) (Result, error) {
 	if t.Ctx == nil || !t.Ctx.HookAvailable() {
 		return Result{Msg: nodeHookNotAvailableMsg("Worker CPU Profiles", t.Pid), Ok: false}, nil
 	}
@@ -264,7 +264,7 @@ func (t *NodeWorkerCPUProfiles) Run() (Result, error) {
 		return Result{Msg: fmt.Sprintf("process %d does not exist", t.Pid), Ok: false}, nil
 	}
 
-	outPath, err := nodeAbsOutPath(t.OutDir, NodeWorkerCPUProfilesFileName)
+	outPath, err := nodeAbsOutPath(cctx.Dir, NodeWorkerCPUProfilesFileName)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -284,7 +284,66 @@ func (t *NodeWorkerCPUProfiles) Run() (Result, error) {
 	}
 	defer file.Close()
 	msg, ok := PostData(t.Endpoint(), nodeDTWorkerCPUProfiles, file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+nodeDTWorkerCPUProfiles, UploadPolicy{})}, nil
+}
+
+// NodeHeapProfile captures the Memory Profile page's allocation profile to
+// heapprofile.out, uploaded under dt=nodehp: which functions allocated the
+// memory that is still alive, without taking a heap snapshot. Hook-only, main
+// thread only, and asynchronous over its window (-nodejsDiagnosticWindow,
+// default 30s).
+//
+// Customer-process overhead: NOT continuous and NOT part of the M3 steady
+// cycle. Opt-in via -nodejsMemoryProfile (default false) for on-demand,
+// onlyCapture and M3 incident FullCapture, because of what happens at the end
+// of the window rather than during it:
+//   - During the window V8 samples one allocation per 512 KiB allocated. In our
+//     measurements that cost was not distinguishable from run-to-run noise.
+//   - At the end of the window V8 runs one full garbage collection, on the
+//     application's main thread, so that only live memory is reported. It
+//     cannot be switched off. The pause grows with the number of live objects:
+//     roughly 0.1 s at 50-80 MB, 0.2-0.4 s at 250 MB and 0.6-1.6 s at 1 GB of
+//     small objects in our measurements, with outliers up to 16 s at 1 GB.
+//
+// The hook records the pause it actually caused (stopPauseMs) in the artifact,
+// and this task logs it.
+type NodeHeapProfile struct {
+	Capture
+	Pid int
+	Ctx *NodeCaptureContext
+}
+
+func (t *NodeHeapProfile) Run(cctx CaptureContext) (Result, error) {
+	const label = "Memory Profile"
+	window := nodeDiagnosticWindowSeconds()
+
+	// A hook file older than 0.9.0 does not know dumpHeapProfile. That is a
+	// deployment state to report, not a capture failure to retry, so it gets
+	// its own message telling the customer what to update.
+	hookTooOld := false
+	res, err := nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodeHeapProfileFileName, label, nodeDTHeapProfile, func(outPath string) error {
+		profile, rpcErr := t.Ctx.Client.DumpHeapProfile(outPath, window)
+		if rpcErr != nil {
+			hookTooOld = nodeHookMethodUnsupported(rpcErr, "dumpHeapProfile")
+			return rpcErr
+		}
+		logger.Log("node memory profile pid=%d: %d bytes of live allocations sampled over %ds in %d call-tree nodes; stopping the sampler paused the process for %.0f ms",
+			t.Pid, profile.SampledBytes, window, profile.NodeCount, profile.StopPauseMs)
+		return nil
+	})
+	if hookTooOld {
+		return Result{Msg: nodeHeapProfileHookTooOldMsg(t.Pid, t.Ctx), Ok: false}, nil
+	}
+	return res, err
+}
+
+func nodeHeapProfileHookTooOldMsg(pid int, ctx *NodeCaptureContext) string {
+	loaded := "an older version"
+	if ctx != nil && ctx.Hook != nil && ctx.Hook.HookVersion != "" {
+		loaded = "version " + ctx.Hook.HookVersion
+	}
+	return fmt.Sprintf("Memory Profile skipped for PID %d: the yCrash Node.js hook loaded in this process (%s) does not support memory profiling. "+
+		"Replace the hook file with the one shipped with this yc-360 release (0.9.0 or later) and restart the application.", pid, loaded)
 }
 
 func nodeDiagnosticCapture(endpoint string, pid int, ctx *NodeCaptureContext, outDir, fileName, label, dt string, doRPC func(outPath string) error) (Result, error) {
@@ -315,20 +374,31 @@ func nodeDiagnosticCapture(endpoint string, pid int, ctx *NodeCaptureContext, ou
 	}
 	defer file.Close()
 	msg, ok := PostData(endpoint, dt, file)
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(file, "dt="+dt, UploadPolicy{})}, nil
 }
 
-// NodeEventLoopLag captures event-loop lag samples to eventlooplag.out.
+// NodeEventLoopLag captures event-loop lag and utilization to eventlooplag.out.
+// The hook writes one eventLoopMetrics/v1 object. Both signals are in each sample.
+// WindowSeconds 0 keeps the on-demand diagnostic window. M3 sets a short window.
 type NodeEventLoopLag struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
+	// WindowSeconds overrides the capture window when > 0.
+	// M3 passes NodeM3EventLoopWindowSeconds. On-demand leaves this 0.
+	WindowSeconds int
 }
 
-func (t *NodeEventLoopLag) Run() (Result, error) {
-	window := nodeDiagnosticWindowSeconds()
-	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodeEventLoopLagFileName, "Event Loop Lag", nodeDTEventLoopLag, func(outPath string) error {
+func (t *NodeEventLoopLag) eventLoopLagWindowSeconds() int {
+	if t.WindowSeconds > 0 {
+		return t.WindowSeconds
+	}
+	return nodeDiagnosticWindowSeconds()
+}
+
+func (t *NodeEventLoopLag) Run(cctx CaptureContext) (Result, error) {
+	window := t.eventLoopLagWindowSeconds()
+	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodeEventLoopLagFileName, "Event Loop Lag", nodeDTEventLoopLag, func(outPath string) error {
 		_, err := t.Ctx.Client.DumpEventLoopLag(outPath, window)
 		return err
 	})
@@ -337,14 +407,13 @@ func (t *NodeEventLoopLag) Run() (Result, error) {
 // NodeUnhandledRejections captures unhandled promise rejections to rejections.out.
 type NodeUnhandledRejections struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeUnhandledRejections) Run() (Result, error) {
+func (t *NodeUnhandledRejections) Run(cctx CaptureContext) (Result, error) {
 	window := nodeDiagnosticWindowSeconds()
-	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodeUnhandledRejectionsFileName, "Unhandled Rejections", nodeDTUnhandledRejections, func(outPath string) error {
+	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodeUnhandledRejectionsFileName, "Unhandled Rejections", nodeDTUnhandledRejections, func(outPath string) error {
 		res, err := t.Ctx.Client.DumpUnhandledRejections(outPath, window)
 		if err == nil && res != nil && res.Truncated {
 			logger.Log("node unhandled rejections pid=%d: captured %d of %d events (truncated at hook cap)", t.Pid, res.EventCount, res.TotalCount)
@@ -357,13 +426,12 @@ func (t *NodeUnhandledRejections) Run() (Result, error) {
 // Synchronous — no capture window.
 type NodeModuleInventory struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeModuleInventory) Run() (Result, error) {
-	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodeModuleInventoryFileName, "Module Inventory", nodeDTModuleInventory, func(outPath string) error {
+func (t *NodeModuleInventory) Run(cctx CaptureContext) (Result, error) {
+	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodeModuleInventoryFileName, "Module Inventory", nodeDTModuleInventory, func(outPath string) error {
 		_, err := t.Ctx.Client.DumpModuleInventory(outPath)
 		return err
 	})
@@ -373,15 +441,14 @@ func (t *NodeModuleInventory) Run() (Result, error) {
 // handlegrowth.out.
 type NodeHandleGrowth struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeHandleGrowth) Run() (Result, error) {
+func (t *NodeHandleGrowth) Run(cctx CaptureContext) (Result, error) {
 	window := nodeDiagnosticWindowSeconds()
 	interval := nodeHandleGrowthIntervalSeconds(window)
-	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodeHandleGrowthFileName, "Handle Growth", nodeDTHandleGrowth, func(outPath string) error {
+	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodeHandleGrowthFileName, "Handle Growth", nodeDTHandleGrowth, func(outPath string) error {
 		_, err := t.Ctx.Client.DumpHandleGrowth(outPath, window, interval)
 		return err
 	})
@@ -391,15 +458,14 @@ func (t *NodeHandleGrowth) Run() (Result, error) {
 // pendingpromises.out (window-only async_hooks PROMISE tracking).
 type NodePendingPromises struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodePendingPromises) Run() (Result, error) {
+func (t *NodePendingPromises) Run(cctx CaptureContext) (Result, error) {
 	window := nodeDiagnosticWindowSeconds()
 	interval := nodeHandleGrowthIntervalSeconds(window)
-	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodePendingPromisesFileName, "Pending Promises", nodeDTPendingPromises, func(outPath string) error {
+	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodePendingPromisesFileName, "Pending Promises", nodeDTPendingPromises, func(outPath string) error {
 		_, err := t.Ctx.Client.DumpPendingPromises(outPath, window, interval)
 		return err
 	})
@@ -409,14 +475,13 @@ func (t *NodePendingPromises) Run() (Result, error) {
 // for completeness but not yet wired into the on-demand/M3 flow.
 type NodeGCStats struct {
 	Capture
-	Pid    int
-	Ctx    *NodeCaptureContext
-	OutDir string
+	Pid int
+	Ctx *NodeCaptureContext
 }
 
-func (t *NodeGCStats) Run() (Result, error) {
+func (t *NodeGCStats) Run(cctx CaptureContext) (Result, error) {
 	window := nodeDiagnosticWindowSeconds()
-	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, t.OutDir, NodeGCStatsFileName, "GC Stats", nodeDTGCStats, func(outPath string) error {
+	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodeGCStatsFileName, "GC Stats", nodeDTGCStats, func(outPath string) error {
 		_, err := t.Ctx.Client.DumpGCStats(outPath, window)
 		return err
 	})
@@ -431,17 +496,16 @@ type NodeGC struct {
 	Capture
 	Pid     int
 	Ctx     *NodeCaptureContext
-	OutDir  string
 	Tracker *NodeGCTracker // non-nil ⇒ M3 incremental delta reads
 	M3      bool           // M3 mode: continuous only, no dumpGC fallback
 }
 
-func (t *NodeGC) Run() (Result, error) {
-	gcOutPath, err := nodeAbsOutPath(t.OutDir, NodeGCLogFileName)
+func (t *NodeGC) Run(cctx CaptureContext) (Result, error) {
+	gcOutPath, err := nodeAbsOutPath(cctx.Dir, NodeGCLogFileName)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
-	appOutPath, err := nodeAbsOutPath(t.OutDir, NodeAppLogFileName)
+	appOutPath, err := nodeAbsOutPath(cctx.Dir, NodeAppLogFileName)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -577,7 +641,7 @@ func (t *NodeGC) splitToFiles(stdoutPath string, startOffset int64, gcOutPath, a
 
 	if writeAppLog {
 		if otherLines > 0 {
-			t.uploadAppFile(appOutPath)
+			result.Artifacts = append(result.Artifacts, t.uploadAppFile(appOutPath)...)
 		} else {
 			// Nothing but GC lines; don't leave an empty file in the zip.
 			_ = os.Remove(appOutPath)
@@ -598,17 +662,20 @@ func (t *NodeGC) uploadGCFile(gcOutPath string) Result {
 	}
 
 	msg, ok := PostData(t.Endpoint(), "gc", gcFile)
-	return Result{Msg: msg, Ok: ok}
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(gcFile, "dt=gc", UploadPolicy{})}
 }
 
-func (t *NodeGC) uploadAppFile(appOutPath string) {
+// uploadAppFile uploads the split-off non-GC output and returns its artifact.
+func (t *NodeGC) uploadAppFile(appOutPath string) []Artifact {
 	appFile, err := os.Open(appOutPath)
 	if err != nil {
-		return
+		return nil
 	}
 	defer appFile.Close()
-	msg, ok := PostCustomData(t.Endpoint(), "dt=applog&logName="+NodeAppLogDisplayName, appFile)
+	query := "dt=applog&logName=" + NodeAppLogDisplayName
+	msg, ok := PostCustomData(t.Endpoint(), query, appFile)
 	logger.Log("node gc: uploaded split-off non-GC output as %s (ok=%t): %s", NodeAppLogDisplayName, ok, msg)
+	return newArtifact(appFile, query, UploadPolicy{})
 }
 
 // ---------------------------------------------------------------------------
@@ -666,6 +733,31 @@ func nodeDiagnosticWindowSeconds() int {
 	}
 	if seconds > nodeMaxWindowSeconds {
 		seconds = nodeMaxWindowSeconds
+	}
+	return seconds
+}
+
+// nodeM3EventLoopWindowSeconds is the steady-M3 sample window for dumpEventLoopLag.
+// 8 seconds leaves room for the rest of the cycle. The hook samples once a
+// second, so the window still produces intervals long enough for utilization
+// (intervals under 100 ms are discarded). 3 seconds is the shortest window
+// that still yields more than one sample. 15 seconds is the longest M3 may use.
+const (
+	nodeM3EventLoopWindowDefault = 8
+	nodeM3EventLoopWindowMin     = 3
+	nodeM3EventLoopWindowMax     = 15
+)
+
+// NodeM3EventLoopWindowSeconds returns the steady-M3 event-loop sampling window.
+// On-demand capture does not call this. It leaves WindowSeconds at 0 and uses
+// the longer diagnostic window.
+func NodeM3EventLoopWindowSeconds() int {
+	seconds := nodeM3EventLoopWindowDefault
+	if seconds < nodeM3EventLoopWindowMin {
+		seconds = nodeM3EventLoopWindowMin
+	}
+	if seconds > nodeM3EventLoopWindowMax {
+		seconds = nodeM3EventLoopWindowMax
 	}
 	return seconds
 }

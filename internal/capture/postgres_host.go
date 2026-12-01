@@ -34,7 +34,7 @@ func hostSpan(window time.Duration) time.Duration {
 // is the database's, and records the skip otherwise: host files describe whichever
 // machine ran the agent. The caller must drain what it returns.
 // connected says some connection opened, which only the skip's hint reads.
-func (p *PostgresCapture) startHostCapture(ctx context.Context, m postgres.Metadata, window time.Duration,
+func (p *PostgresCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m postgres.Metadata, window time.Duration,
 	connected bool,
 ) []hostCollector {
 	if m.DeclarationContradicted {
@@ -52,12 +52,12 @@ func (p *PostgresCapture) startHostCapture(ctx context.Context, m postgres.Metad
 	logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
 		m.AgentOnDBHostBy, window)
 
-	return runHostCollectors(ctx, p.Endpoint(), window)
+	return runHostCollectors(ctx, cctx, p.Endpoint(), window)
 }
 
 // runHostCollectors starts the host collectors over the window. The caller must
 // drain what it returns.
-func runHostCollectors(ctx context.Context, endpoint string, window time.Duration) []hostCollector {
+func runHostCollectors(ctx context.Context, cctx CaptureContext, endpoint string, window time.Duration) []hostCollector {
 	span := hostSpan(window)
 	stop := ctx.Done()
 
@@ -68,16 +68,16 @@ func runHostCollectors(ctx context.Context, endpoint string, window time.Duratio
 	vmstat := &VMStat{}
 
 	return []hostCollector{
-		{"netstat", GoCapture(endpoint, WrapRun(&NetStat{sleepBetweenCaptures: span, stop: stop}))},
-		{"ps", GoCapture(endpoint, WrapRun(&PS{sleepBetweenCaptures: span / 2, stop: stop}))},
-		{"top", GoCapture(endpoint, WrapRun(&Top{}))},
-		{"vmstat", GoCapture(endpoint, WrapRun(vmstat))},
-		{"df", GoCapture(endpoint, WrapRun(&Disk{}))},
+		{"netstat", GoCapture(endpoint, WrapRun(cctx, &NetStat{sleepBetweenCaptures: span, stop: stop}))},
+		{"ps", GoCapture(endpoint, WrapRun(cctx, &PS{sleepBetweenCaptures: span / 2, stop: stop}))},
+		{"top", GoCapture(endpoint, WrapRun(cctx, &Top{}))},
+		{"vmstat", GoCapture(endpoint, WrapRun(cctx, vmstat))},
+		{"df", GoCapture(endpoint, WrapRun(cctx, &Disk{}))},
 
 		// dmesg waits for vmstat as an application capture has it: no schedule of
 		// its own to keep.
-		{"dmesg", GoCapture(endpoint, WrapRun(&DMesg{}), vmstat)},
-		{"kernel", GoCapture(endpoint, WrapRun(&Kernel{}))},
+		{"dmesg", GoCapture(endpoint, WrapRun(cctx, &DMesg{}), vmstat)},
+		{"kernel", GoCapture(endpoint, WrapRun(cctx, &Kernel{}))},
 	}
 }
 

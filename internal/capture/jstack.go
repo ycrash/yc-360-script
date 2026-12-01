@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -42,7 +43,7 @@ func NewJStackWithCaptureDuration(javaHome string, pid int, duration time.Durati
 	return j
 }
 
-func (t *JStack) Run() (result Result, err error) {
+func (t *JStack) Run(cctx CaptureContext) (result Result, err error) {
 	b1 := make(chan int, t.count)
 	b2 := make(chan int, t.count)
 	e1 := make(chan error, t.count)
@@ -60,7 +61,7 @@ func (t *JStack) Run() (result Result, err error) {
 			if !ok {
 				return
 			}
-			outputFileName := fmt.Sprintf("javacore.%d.out", n)
+			outputFileName := filepath.Join(cctx.Dir, fmt.Sprintf("javacore.%d.out", n))
 			var jstackFile *os.File = nil
 
 			//  Thread dump: Attempt 2a: jattach via self execution with -tdCaptureMode
@@ -122,7 +123,7 @@ func (t *JStack) Run() (result Result, err error) {
 					jstack:   jstackFile,
 					javaHome: t.javaHome,
 					pid:      t.pid,
-				}).Run()
+				}).Run(cctx)
 				if err != nil {
 					logger.Log("failed to collect dump using jstack -F : %v", err)
 					e1 <- err
@@ -187,7 +188,7 @@ func (t *JStack) Run() (result Result, err error) {
 				return
 			}
 			topH := TopH{Pid: t.pid, N: n}
-			_, err = topH.Run()
+			_, err = topH.Run(cctx)
 			e2 <- err
 		}
 	}()
@@ -220,7 +221,7 @@ type JStackF struct {
 	pid      int
 }
 
-func (t *JStackF) Run() (result Result, err error) {
+func (t *JStackF) Run(cctx CaptureContext) (result Result, err error) {
 	_, err = t.jstack.Seek(0, 0)
 	if err != nil {
 		return

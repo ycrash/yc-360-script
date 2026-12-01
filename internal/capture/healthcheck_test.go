@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,12 +39,15 @@ func TestHealthCheck_Run(t *testing.T) {
 			},
 		}
 
-		result, err := h.Run()
+		dir := t.TempDir()
+		result, err := h.Run(CaptureContext{Dir: dir})
 
 		assert.NoError(t, err)
 		// Note: result.Ok depends on PostData which may fail without a real yc server
 		// The key assertion is that the health check itself completes without error
-		_ = result
+		a := requireArtifact(t, result, "healthCheckEndpoint",
+			map[string]string{"fileName": "healthCheckEndpoint.TestApp.out", "appName": "TestApp"}, UploadPolicy{})
+		assert.Equal(t, filepath.Join(dir, "healthCheckEndpoint.TestApp.out"), a.Path)
 	})
 
 	t.Run("should handle empty endpoint", func(t *testing.T) {
@@ -62,7 +66,7 @@ func TestHealthCheck_Run(t *testing.T) {
 			},
 		}
 
-		_, err = h.Run()
+		_, err = h.Run(CaptureContext{})
 
 		// Empty endpoint should still return without a Go error (error is logged to file)
 		assert.NoError(t, err)
@@ -90,7 +94,7 @@ func TestHealthCheck_Run(t *testing.T) {
 			},
 		}
 
-		_, err = h.Run()
+		_, err = h.Run(CaptureContext{})
 
 		// The Run() method captures the response regardless of status code
 		assert.NoError(t, err)
@@ -102,7 +106,6 @@ func TestHealthCheckUploadsItsResult(t *testing.T) {
 		w.Write([]byte(`{"status":"ok"}`))
 	}))
 	t.Cleanup(app.Close)
-	t.Chdir(t.TempDir())
 
 	srv := fakeserver.Start(t, fakeserver.Options{})
 	useFakeServer(t, srv)
@@ -110,7 +113,7 @@ func TestHealthCheckUploadsItsResult(t *testing.T) {
 	h := &HealthCheck{AppName: "TestApp", Cfg: config.HealthCheck{Endpoint: app.URL, TimeoutSecs: 2}}
 	h.SetEndpoint(srv.URLFor(fakeserver.Receiver))
 
-	result, err := h.Run()
+	result, err := h.Run(CaptureContext{Dir: t.TempDir()})
 	require.NoError(t, err)
 	assert.True(t, result.Ok, result.Msg)
 

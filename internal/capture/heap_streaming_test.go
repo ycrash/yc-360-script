@@ -69,6 +69,7 @@ func TestUploadCapturedFileStreamsZstd(t *testing.T) {
 	if !bytes.Equal(gotBody, raw) {
 		t.Errorf("decoded body mismatch: got %d bytes, want %d", len(gotBody), len(raw))
 	}
+	requireArtifact(t, res, "hd", nil, UploadPolicy{Compress: "zst", NoTimeout: true})
 	if v := srv.Violations(); len(v) > 0 {
 		t.Errorf("the upload broke the server's checks: %v", v)
 	}
@@ -101,6 +102,7 @@ func TestUploadCapturedFileSkipsInOnlyCapture(t *testing.T) {
 	if len(srv.Requests()) > 0 {
 		t.Errorf("server was contacted in only-capture mode; expected no upload")
 	}
+	requireArtifact(t, res, "hd", nil, UploadPolicy{Compress: "zst", NoTimeout: true})
 }
 
 func TestUploadCapturedFileSkipsEmptyFile(t *testing.T) {
@@ -168,18 +170,6 @@ func TestHeapDumpRunPassesThroughZstdExtensions(t *testing.T) {
 			if err := os.Mkdir(captureDir, 0755); err != nil {
 				t.Fatal(err)
 			}
-			oldWd, err := os.Getwd()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chdir(captureDir); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if err := os.Chdir(oldWd); err != nil {
-					t.Fatalf("restore working directory: %v", err)
-				}
-			}()
 
 			srv := fakeserver.Start(t, fakeserver.Options{})
 			useFakeServer(t, srv)
@@ -187,7 +177,7 @@ func TestHeapDumpRunPassesThroughZstdExtensions(t *testing.T) {
 			hd := NewHeapDump("", 0, srcPath, false)
 			hd.SetEndpoint(srv.URLFor(fakeserver.HeapReceiver))
 
-			res, err := hd.Run()
+			res, err := hd.Run(CaptureContext{Dir: captureDir})
 			if err != nil {
 				t.Fatal(err)
 			}

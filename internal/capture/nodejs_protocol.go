@@ -36,6 +36,11 @@ const (
 	// modes). See NodeWorkerCPUProfiles for overhead notes (bounded sampling
 	// window; worker count via -nodejsWorkerProfileCount, default 10).
 	NodeWorkerCPUProfilesFileName = "workercpuprofiles.out"
+	// Memory allocation profile (dumpHeapProfile, heapProfile/v1). Must match
+	// YCrashDataType.NODEJS_HEAP_PROFILE agentFileName exactly. Captured only
+	// when -nodejsMemoryProfile is set; see NodeHeapProfile for what the
+	// capture costs the customer's process.
+	NodeHeapProfileFileName = "heapprofile.out"
 	// Diagnostic Report page artifacts and GC stats.
 	NodeEventLoopLagFileName        = "eventlooplag.out"
 	NodeUnhandledRejectionsFileName = "rejections.out"

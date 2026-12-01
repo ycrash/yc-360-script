@@ -2,7 +2,7 @@
 
 ## What this is
 
-yc-360 script: a single Go binary (`yc`, module name `yc-agent`) that captures diagnostic artifacts from a target Java, .NET or Node.js process and its host. It collects GC logs, thread dumps, heap dumps or heap substitutes, JFR, top, ps, netstat, vmstat, dmesg, disk, ping, kernel params, app/access logs and extended data. It then uploads them to a yCrash server, or with `-onlyCapture` zips them locally as `yc-<timestamp>.zip`.
+yc-360 script: a single Go binary (`yc`, module name `yc-agent`) that captures diagnostic artifacts from a target Java, .NET or Node.js process and its host. It collects GC logs, thread dumps, heap dumps or heap substitutes, JFR, top, ps, netstat, vmstat, dmesg, disk, ping, kernel params, app/access logs and extended data. It then uploads them to a yCrash server, or with `-onlyCapture` packs them locally into `yc-<timestamp>.zst`, a zstd-compressed tar file.
 
 ## Commands
 
@@ -67,8 +67,8 @@ OnDemand and M3 conflict with each other. M3 and API block forever.
 
 ### The capture pipeline
 
-- `FullCapture` creates `yc-<timestamp>/` and **`os.Chdir`s into it**. Every capture task writes its artifact by a relative file name in the current working directory. When the capture finishes, the deferred code changes back to the original directory and zips the folder in `-onlyCapture` mode. M3 skips the directory and chdir steps.
-- Each artifact type is a struct in `internal/capture` that embeds `capture.Capture` and implements `Task` (`Run() (Result, error)`). The orchestrator starts each one as `goCapture(endpoint, capture.WrapRun(task), waitFor...)`, which runs it in a goroutine and returns a result channel. Any `waitFor` tasks must finish before this one starts, for example dmesg waits for vmstat.
+- `FullCapture` creates `yc-<timestamp>/` and passes its absolute path to every task as `cctx.Dir`; tasks write their artifacts under it (`filepath.Join(cctx.Dir, "dmesg.out")`). It still **`os.Chdir`s into it** too, so relative *input* paths (`-gcPath`, `-tdPath`, `-hdPath`, app logs, `-edDataFolder`; `-jfrSettings` is resolved up front in `cli/validation.go`) resolve against the capture directory. When the capture finishes, the deferred code changes back to the original directory and in `-onlyCapture` mode packs the folder into `yc-<timestamp>.zst`. Under `-m3`, `FullCapture` skips the directory and chdir steps: `m3.RunSingle` has already chdir'd into its own `yc-<timestamp>/` and passes it as `CaptureOptions.Dir`.
+- Each artifact type is a struct in `internal/capture` that embeds `capture.Capture` and implements `Task` (`Run(cctx CaptureContext) (Result, error)`). The orchestrator starts each one as `goCapture(endpoint, capture.WrapRun(cctx, task), waitFor...)`, which runs it in a goroutine and returns a result channel. `cctx.Dir` is the absolute capture directory, and an empty `Dir` means the cwd. `cctx.Logger` is a `logger.Logger` whose zero value logs through the global logger. Any `waitFor` tasks must finish before this one starts, for example dmesg waits for vmstat.
 - Each task uploads its own output inside `Run()` through `PostData`/`PostCustomData*`, sent to the yc server endpoint with a `dt=<type>` query param and the `ApiKey` header. In `-onlyCapture` mode these functions return early without sending anything.
 - `config.GetAppRuntime(pid)` selects the runtime-specific captures. It uses `-appRuntime` if set; otherwise it auto-detects .NET (Windows module inspection), then Node.js, and falls back to Java. Host-level captures run for every runtime.
   - **Java**: the GC log path is taken from flags or from the target's cmdline. Thread dumps, heap dumps and jcmd go through the self re-exec described above. JFR is optional (`-jfrEnabled`; skipped with `-minimalTouch`).
@@ -89,7 +89,7 @@ Platform-specific code uses file suffixes or build tags: `_linux`, `_darwin`, `_
 
 ## Testing gotchas
 
-- `internal/capture/heap_test.go`'s `init()` does `os.Chdir("testdata")` for the whole `capture` test binary. Many other tests also chdir into temp dirs. As a result, capture code that writes to the cwd during tests writes into `internal/capture/testdata/`. Stray untracked `ed-*` files there come from the extended-data tests: ExtendedData copies collected files into the cwd with an `ed-` prefix. Don't commit them, and don't use `t.Parallel()` in tests that depend on the cwd.
+- `internal/capture/heap_test.go`'s `init()` does `os.Chdir("testdata")` for the whole `capture` test binary. Many other tests also chdir into temp dirs. As a result, capture code run with an empty `cctx.Dir` (`CaptureContext{}`) during tests writes into `internal/capture/testdata/`; pass `CaptureContext{Dir: t.TempDir()}` to keep output out of it. Stray untracked `ed-*` files there come from the extended-data tests: ExtendedData copies collected files into `cctx.Dir` with an `ed-` prefix. Don't commit them, and don't use `t.Parallel()` in tests that depend on the cwd.
 - Java-dependent tests call `skipIfNoJava` and skip unless `JAVA_HOME` is set and `java` is on PATH. CI installs openjdk11.
 - Tests stub external commands and network calls through func-typed struct fields or package-level function variables (e.g. `goCapture`, `getOutboundIP` in `ondemand`). That is why `.golangci.yml` turns off `unparam` for `_test.go` files.
 - Lint is lenient by design (`errcheck` off, `gocyclo` at 120, revive's `exported`/`var-naming` off). Don't "fix" those across the codebase.

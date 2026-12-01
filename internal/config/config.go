@@ -66,6 +66,9 @@ type Options struct {
 
 	JFREnabled         bool     `yaml:"jfrEnabled" usage:"Capture a JFR (Java Flight Recorder) recording alongside other artifacts, default is true"`
 	JFRCaptureDuration Duration `yaml:"jfrCaptureDuration" usage:"Total duration to capture the JFR recording (e.g., 60s, 2m). Default is 60 seconds."`
+	JFRSettings        string   `yaml:"jfrSettings" usage:"JFR settings for the recording: default, profile, or the path to a .jfc file. Default is the JDK's default settings. A file that can't be used is logged as an error and the JDK's default settings are used instead"`
+
+	ExcludeSensitiveData bool `yaml:"excludeSensitiveData" usage:"Keep the target's environment variables and system properties out of the JFR recording by turning off the jdk.InitialEnvironmentVariable and jdk.InitialSystemProperty events when the recording starts. Only these two JFR events are affected. Default is false"`
 
 	PingHost string `yaml:"pingHost" usage:"Host to ping six times, recorded in ping.out"`
 	Tags     string `yaml:"tags" usage:"Comma delimited strings as tags to transmit to server"`
@@ -129,6 +132,7 @@ type Options struct {
 	NodejsWorkerCPUProfile   bool     `yaml:"nodejsWorkerCPUProfile" usage:"Enable per-worker_threads V8 CPU profiles (dt=nodewcpu). Default false — off in all modes including M3 incident FullCapture; set true to capture."`
 	NodejsWorkerProfileCount int      `yaml:"nodejsWorkerProfileCount" usage:"Node.js hook-mode: max worker_threads isolates to CPU-profile when -nodejsWorkerCPUProfile is set (1-100, default 10). Hottest workers first."`
 	NodejsDiagnosticWindow   Duration `yaml:"nodejsDiagnosticWindow" usage:"Node.js hook-mode Diagnostic Report capture window (1s-300s, default 30s)."`
+	NodejsMemoryProfile      bool     `yaml:"nodejsMemoryProfile" usage:"Enable the Node.js Memory Profile (dt=nodehp): which functions allocated the memory that is still alive, sampled over -nodejsDiagnosticWindow, without a heap dump. Default false — off in all modes including M3 incident FullCapture. When the window ends V8 runs one full garbage collection on the application's main thread; the pause grows with the live heap (about 0.1s at 80MB, about 1s at 1GB, occasionally several seconds)."`
 
 	Postgres *Postgres `yaml:"postgres"`
 
@@ -304,7 +308,7 @@ func defaultConfig() Config {
 			LogLevel:           zerolog.InfoLevel.String(),
 			PingHost:           "google.com",
 			DeferDelete:        true,
-			AppLogLineCount:    10000,
+			AppLogLineCount:    100000,
 			TDCaptureDuration:  Duration(0 * time.Second), // Setting here 0 seconds as default since handling it in jstack.go
 			JFREnabled:         true,
 			JFRCaptureDuration: Duration(60 * time.Second),
@@ -324,6 +328,7 @@ func defaultConfig() Config {
 			NodejsWorkerCPUProfile:   false,
 			NodejsWorkerProfileCount: 10,
 			NodejsDiagnosticWindow:   Duration(30 * time.Second),
+			NodejsMemoryProfile:      false,
 		},
 	}
 }
@@ -614,6 +619,11 @@ func EffectiveFlags() string {
 		entries = append(entries, fmt.Sprintf("%s: %s (%s)", name, formatFlagValue(name, curElem.Field(i)), origin))
 	}
 	return strings.Join(entries, ", ")
+}
+
+// EffectiveConfigMessage is the log message listing every flag's effective value.
+func EffectiveConfigMessage() string {
+	return "Effective configuration ((default)=matches built-in default, (set)=differs from default):\n" + EffectiveFlags()
 }
 
 func formatFlagValue(name string, field reflect.Value) string {

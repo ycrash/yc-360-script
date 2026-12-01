@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/logger"
@@ -22,7 +23,7 @@ type DMesg struct {
 
 // Run executes the dmesg capture process and uploads the captured file
 // to the specified endpoint.
-func (d *DMesg) Run() (Result, error) {
+func (d *DMesg) Run(cctx CaptureContext) (Result, error) {
 	if executils.DMesg == nil && executils.DMesg2 == nil {
 		return Result{
 			Msg: "skipped capturing DMesg",
@@ -30,7 +31,7 @@ func (d *DMesg) Run() (Result, error) {
 		}, nil
 	}
 
-	capturedFile, err := d.CaptureToFile()
+	capturedFile, err := d.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -40,10 +41,10 @@ func (d *DMesg) Run() (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile captures dmesg output to a file, handling both primary and fallback commands.
+// CaptureToFile captures dmesg output to a file in cctx.Dir, handling both primary and fallback commands.
 // It returns the file handle for the captured data.
-func (d *DMesg) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(dmesgOutputPath)
+func (d *DMesg) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, dmesgOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -93,8 +94,9 @@ func (d *DMesg) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(d.Endpoint(), "dmesg", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=dmesg", UploadPolicy{}),
 	}
 }
 

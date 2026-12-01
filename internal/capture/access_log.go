@@ -3,6 +3,7 @@ package capture
 import (
 	"io"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/logger"
 )
@@ -21,12 +22,12 @@ type AccessLog struct {
 
 // Run captures the new content from the access log specified in the Path field to a file,
 // then uploads them to the server.
-func (al *AccessLog) Run() (Result, error) {
+func (al *AccessLog) Run(cctx CaptureContext) (Result, error) {
 	if al.SourcePath == "" {
 		return Result{}, nil
 	}
 
-	capturedFile, err := al.CaptureToFile()
+	capturedFile, err := al.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -40,11 +41,11 @@ func (al *AccessLog) Run() (Result, error) {
 // and writes them to a new capture file. It updates Position to track the last read
 // location for subsequent calls.
 //
-// The capture file is created at accessLogOut path. The caller is responsible for
-// closing the returned file.
-func (al *AccessLog) CaptureToFile() (*os.File, error) {
+// The capture file is created at CapturePath, or at accessLogOut in cctx.Dir when
+// CapturePath is empty. The caller is responsible for closing the returned file.
+func (al *AccessLog) CaptureToFile(cctx CaptureContext) (*os.File, error) {
 	if al.CapturePath == "" {
-		al.CapturePath = accessLogOut
+		al.CapturePath = filepath.Join(cctx.Dir, accessLogOut)
 	}
 
 	// Open the access log path as the source
@@ -88,5 +89,9 @@ func (al *AccessLog) CaptureToFile() (*os.File, error) {
 // with data type "accessLog".
 func (al *AccessLog) UploadCapturedFile(f *os.File) Result {
 	msg, ok := PostData(al.Endpoint(), "accessLog", f)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(f, "dt=accessLog", UploadPolicy{}),
+	}
 }

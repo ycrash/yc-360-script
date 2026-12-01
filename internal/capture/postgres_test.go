@@ -604,7 +604,7 @@ func TestPostgresCaptureRunUnreachableTarget(t *testing.T) {
 	task := &PostgresCapture{Target: withWindow(t, 2*time.Minute)}
 
 	started := time.Now()
-	result, err := task.Run()
+	result, err := task.Run(CaptureContext{})
 	elapsed := time.Since(started)
 
 	require.NoError(t, err, "a refused connection is not a capture failure")
@@ -723,7 +723,7 @@ func TestPostgresCaptureOpensOneConnectionPerRun(t *testing.T) {
 	target.Port = listener.Addr().(*net.TCPAddr).Port
 	target.TLS = &config.PostgresTLS{Enabled: new(bool)}
 
-	_, err = (&PostgresCapture{Target: target}).Run()
+	_, err = (&PostgresCapture{Target: target}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	mu.Lock()
@@ -741,7 +741,7 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 	task := &PostgresCapture{Target: withWindow(t, time.Second)}
 	task.SetEndpoint(srv.URLFor(fakeserver.Receiver))
 
-	result, err := task.Run()
+	result, err := task.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	uploads := srv.Requests()
@@ -872,7 +872,7 @@ func TestPostgresCaptureIOFailureOnOneArtifactSparesTheOthers(t *testing.T) {
 
 	task := &PostgresCapture{Target: withWindow(t, time.Second)}
 
-	_, err := task.Run()
+	_, err := task.Run(CaptureContext{})
 	require.Error(t, err, "an I/O failure is the one failure an artifact cannot record about itself")
 	assert.Contains(t, err.Error(), PostgresMetadataFileName)
 
@@ -888,7 +888,7 @@ func TestPostgresCaptureRedactsPasswordInEveryArtifact(t *testing.T) {
 
 	task := &PostgresCapture{Target: withWindow(t, time.Second)}
 
-	result, err := task.Run()
+	result, err := task.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	for _, name := range postgresArtifactFiles {
@@ -904,7 +904,7 @@ func TestPostgresCaptureRedactsPasswordOnConnectFailure(t *testing.T) {
 
 	task := &PostgresCapture{Target: withWindow(t, time.Second)}
 
-	result, err := task.Run()
+	result, err := task.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	assert.NotContains(t, readBloatArtifact(t), pgTestPassword,
@@ -934,7 +934,7 @@ func TestPostgresCaptureWrapRunFailureCarriesNoPassword(t *testing.T) {
 	task := &PostgresCapture{Target: withWindow(t, time.Second)}
 
 	results := make(chan Result, 1)
-	WrapRun(task)("http://localhost/endpoint", results)
+	WrapRun(CaptureContext{}, task)("http://localhost/endpoint", results)
 
 	result := <-results
 	assert.Contains(t, result.Msg, "capture failed", "the I/O failure is a real capture failure")
@@ -949,7 +949,7 @@ func TestPostgresCaptureWrapRunFailureCarriesNoPassword(t *testing.T) {
 func TestPostgresCaptureNilTarget(t *testing.T) {
 	chdirToCaptureDir(t)
 
-	result, err := (&PostgresCapture{}).Run()
+	result, err := (&PostgresCapture{}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	assert.Contains(t, result.Msg, "no postgres block configured")
@@ -1003,7 +1003,7 @@ func TestPostgresCaptureKillCancelsAnInFlightWindow(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, runErr := task.Run()
+		_, runErr := task.Run(CaptureContext{})
 		assert.NoError(t, runErr)
 	}()
 
@@ -1036,7 +1036,7 @@ func TestPostgresCaptureKillOutsideARun(t *testing.T) {
 	assert.NoError(t, task.Kill(), "Kill before Run must not panic")
 
 	chdirToCaptureDir(t)
-	_, err := task.Run()
+	_, err := task.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	assert.NoError(t, task.Kill(), "Kill after Run must not panic")
@@ -1085,7 +1085,7 @@ func TestPostgresCaptureHonoursTheConfiguredFrequency(t *testing.T) {
 	frequency := config.Duration(30 * time.Second)
 	target.Frequency = &frequency
 
-	result, err := (&PostgresCapture{Target: target}).Run()
+	result, err := (&PostgresCapture{Target: target}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	assert.Contains(t, result.Msg, PostgresHealthFileName+" written (0/5 samples)",
@@ -1103,7 +1103,7 @@ func TestPostgresCaptureSamplesEachFileAtItsSpeed(t *testing.T) {
 	frequency := config.Duration(time.Minute)
 	target.Frequency = &frequency
 
-	result, err := (&PostgresCapture{Target: target}).Run()
+	result, err := (&PostgresCapture{Target: target}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	// 10m at 1m: fast 15s is forty steps and the close; normal 1m is ten and the

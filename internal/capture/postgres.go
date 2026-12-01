@@ -182,7 +182,7 @@ type PostgresCapture struct {
 // Only a file-I/O failure returns a non-nil error: a refused connection is a
 // successful capture of a failure, and WrapRun overwrites Result.Msg on error,
 // which would bury the connect_error the artifacts exist to record.
-func (p *PostgresCapture) Run() (Result, error) {
+func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 	if p.Target == nil {
 		return Result{Msg: "skipped postgres capture window: no postgres block configured"}, nil
 	}
@@ -223,7 +223,7 @@ func (p *PostgresCapture) Run() (Result, error) {
 	// rather than a burst before them.
 	metadata.AfterCollect(func(m postgres.Metadata) {
 		hostStarted = true
-		hostCollectors = p.startHostCapture(ctx, m, duration, true)
+		hostCollectors = p.startHostCapture(ctx, cctx, m, duration, true)
 	})
 
 	// Shared, not two collectors: Explain walks the read this one offers each sample,
@@ -289,7 +289,7 @@ func (p *PostgresCapture) Run() (Result, error) {
 	// case it exists for: a database that is down cannot be asked which machine it
 	// runs on, and it is down exactly when the host readings matter most.
 	if !hostStarted {
-		hostCollectors = p.startHostCapture(ctx, collected, duration, anyConnected(results))
+		hostCollectors = p.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
 	}
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)

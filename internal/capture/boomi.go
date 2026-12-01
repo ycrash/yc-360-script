@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/template"
 	"time"
@@ -98,25 +99,27 @@ type AtomConnector struct {
 	Name     string `json:"name"`
 }
 
-func CaptureBoomiDetails(endpoint string, timestamp string, pid int) {
+// CaptureBoomiDetails captures Boomi execution details to boomi.out in cctx.Dir and uploads them.
+// The result is empty when nothing was captured.
+func CaptureBoomiDetails(cctx CaptureContext, endpoint string, timestamp string, pid int) Result {
 	// get Boomi details from the config
 	boomiURL := BoomiURL // config.GlobalConfig.BoomiUrl
 	if boomiURL == "" {
 		logger.Log("Boomi server URL is missing. It is mandatory.")
-		return
+		return Result{}
 	}
 
 	accountID := config.GlobalConfig.BoomiAcctId
 	if accountID == "" {
 		logger.Log("Boomi account ID is missing. It is mandatory.")
-		return
+		return Result{}
 	}
 
 	boomiUserName := config.GlobalConfig.BoomiUser
 	boomiPassword := config.GlobalConfig.BoomiPassword
 	if boomiUserName == "" || boomiPassword == "" {
 		logger.Log("Boomi username or password is missing.. It is mandatory..")
-		return
+		return Result{}
 	}
 
 	boomiURL = strings.Replace(boomiURL, "{accountId}", accountID, 1)
@@ -126,22 +129,22 @@ func CaptureBoomiDetails(endpoint string, timestamp string, pid int) {
 	logger.Log("boomiUserName: %s", boomiUserName)
 
 	output := BoomiExecutionOutput{pid: pid}
-	outputFile, err := output.CreateFile()
+	outputFile, err := output.CreateFile(cctx.Dir)
 	if err != nil {
 		logger.Log("%s", err.Error())
-		return
+		return Result{}
 	}
 	defer output.CloseFile()
 
 	executionRecords, err := fetchBoomiExecutionRecords(boomiUserName, boomiPassword, boomiURL)
 	if err != nil {
 		logger.Log("%s", err.Error())
-		return
+		return Result{}
 	}
 
 	if len(executionRecords) == 0 {
 		logger.Log("No Boomi records to match the given criteria...")
-		return
+		return Result{}
 	}
 
 	output.WriteHeader()
@@ -172,7 +175,7 @@ func CaptureBoomiDetails(endpoint string, timestamp string, pid int) {
 	output.WriteAtomConnectorDetailsHeader()
 	output.WriteAtomConnectorDetails(atomConnectorRecord)
 
-	uploadBoomiDetailsToServer(endpoint, outputFile, "boomi")
+	return uploadBoomiDetailsToServer(endpoint, outputFile, "boomi")
 }
 
 func fetchBoomiExecutionRecords(boomiUserName, boomiPassword, boomiURL string) ([]ExecutionRecord, error) {
@@ -330,8 +333,9 @@ type BoomiExecutionOutput struct {
 	file *os.File
 }
 
-func (b *BoomiExecutionOutput) CreateFile() (*os.File, error) {
-	file, err := os.Create("boomi.out")
+// CreateFile creates boomi.out in dir.
+func (b *BoomiExecutionOutput) CreateFile(dir string) (*os.File, error) {
+	file, err := os.Create(filepath.Join(dir, "boomi.out"))
 	if err != nil {
 		return nil, fmt.Errorf("error while creating Boomi output file: %w", err)
 	}
@@ -660,11 +664,13 @@ func makeAtomConnectorsRequest(queryToken string, username string, password stri
 
 // Upload data to the YC server
 // endpoint, podName, file, cmdType
-func uploadBoomiDetailsToServer(endpoint string, dataFile *os.File, paramType string) {
+func uploadBoomiDetailsToServer(endpoint string, dataFile *os.File, paramType string) Result {
 	// upload to server
-	msg, ok := PostCustomDataWithPositionFunc(endpoint, fmt.Sprintf("dt=%s", paramType), dataFile, PositionLast5000Lines)
+	query := fmt.Sprintf("dt=%s", paramType)
+	msg, ok := PostCustomDataWithPositionFunc(endpoint, query, dataFile, PositionLast5000Lines)
 	fmt.Println(msg)
 	fmt.Println(ok)
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(dataFile, query, UploadPolicy{TailLines: 5000})}
 }
 
 func getStartAndEndTime(period uint) (string, string) {

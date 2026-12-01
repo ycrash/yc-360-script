@@ -136,13 +136,7 @@ func TestWriteMetaInfo(t *testing.T) {
 	useFakeServer(t, srv)
 	config.GlobalConfig.JavaHomePath = javaHome
 
-	// meta-info.txt is written to the working directory.
-	previous, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(t.TempDir()))
-	t.Cleanup(func() { os.Chdir(previous) })
-
-	msg, ok, err := writeMetaInfo(11111, "test", srv.URLFor(fakeserver.Receiver), "tag1")
+	msg, ok, err := writeMetaInfo(t.TempDir(), 11111, "test", srv.URLFor(fakeserver.Receiver), "tag1")
 	require.NoError(t, err)
 	require.True(t, ok, msg)
 

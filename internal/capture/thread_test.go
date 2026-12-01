@@ -1,9 +1,14 @@
 package capture
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"yc-agent/internal/capture/executils"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestThread(t *testing.T) {
@@ -25,7 +30,7 @@ func TestThread(t *testing.T) {
 			Pid: noGC.GetPid(),
 		}
 		td.SetEndpoint(endpoint)
-		result, err := td.Run()
+		result, err := td.Run(CaptureContext{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +44,7 @@ func TestThread(t *testing.T) {
 			TdPath: "threaddump-usr.out",
 		}
 		td.SetEndpoint(endpoint)
-		result, err := td.Run()
+		result, err := td.Run(CaptureContext{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +58,7 @@ func TestThread(t *testing.T) {
 			TdPath: "threaddump-non.out",
 		}
 		td.SetEndpoint(endpoint)
-		result, err := td.Run()
+		result, err := td.Run(CaptureContext{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,4 +66,19 @@ func TestThread(t *testing.T) {
 			t.Fatal(result)
 		}
 	})
+}
+
+func TestThreadDump_CaptureToFile_CopiesTdPathIntoDir(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "td.txt")
+	require.NoError(t, os.WriteFile(src, []byte("Full thread dump\n"), 0o644))
+
+	dir := t.TempDir()
+	file, err := (&ThreadDump{TdPath: src}).CaptureToFile(CaptureContext{Dir: dir})
+	require.NoError(t, err)
+	defer file.Close()
+
+	assert.Equal(t, filepath.Join(dir, tdOut), file.Name())
+	data, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	assert.Equal(t, "Full thread dump\n", string(data))
 }

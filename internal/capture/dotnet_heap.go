@@ -3,6 +3,7 @@ package capture
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
@@ -18,13 +19,13 @@ type DotnetHeap struct {
 
 // Run implements the capture by creating the output file, capturing heap statistics,
 // and then uploading the captured file.
-func (d *DotnetHeap) Run() (Result, error) {
+func (d *DotnetHeap) Run(cctx CaptureContext) (Result, error) {
 	// Check that the process exists
 	if !IsProcessExists(d.Pid) {
 		return Result{}, fmt.Errorf("process %d does not exist", d.Pid)
 	}
 
-	capturedFile, err := d.CaptureToFile()
+	capturedFile, err := d.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -33,12 +34,12 @@ func (d *DotnetHeap) Run() (Result, error) {
 	return d.UploadCapturedFile(capturedFile), nil
 }
 
-// CaptureToFile captures the heap statistics to a file and returns it.
-func (d *DotnetHeap) CaptureToFile() (*os.File, error) {
-	// Get current working directory
-	workDir, err := os.Getwd()
+// CaptureToFile captures the heap statistics to a file in cctx.Dir and returns it.
+func (d *DotnetHeap) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	// The .NET tool writes the file, so it is given an absolute directory.
+	workDir, err := filepath.Abs(cctx.Dir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get working directory: %w", err)
+		return nil, fmt.Errorf("failed to resolve the capture directory: %w", err)
 	}
 
 	// Build command arguments: -hd <pid> <output_path>
@@ -49,7 +50,7 @@ func (d *DotnetHeap) CaptureToFile() (*os.File, error) {
 	}
 
 	// Execute the dotnet tool and capture output
-	file, err := executeDotnetTool(d.Pid, args, fmt.Sprintf(dotnetHeapOutputPath, d.Pid))
+	file, err := executeDotnetTool(d.Pid, args, filepath.Join(workDir, fmt.Sprintf(dotnetHeapOutputPath, d.Pid)))
 	if err != nil {
 		return nil, fmt.Errorf("failed to capture .NET heap statistics: %w", err)
 	}
@@ -60,5 +61,9 @@ func (d *DotnetHeap) CaptureToFile() (*os.File, error) {
 // UploadCapturedFile sends the file data to the endpoint using the service key "hdsub".
 func (d *DotnetHeap) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(d.Endpoint(), "hdsub", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=hdsub", UploadPolicy{}),
+	}
 }

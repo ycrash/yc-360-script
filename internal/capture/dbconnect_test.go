@@ -139,7 +139,7 @@ func TestPostgresCaptureRunStatesTheRefusalBeforeTheHostLines(t *testing.T) {
 
 	target := withWindow(t, time.Minute)
 
-	_, err := (&PostgresCapture{Target: target}).Run()
+	_, err := (&PostgresCapture{Target: target}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	entries := logEntries(t, logs)
@@ -216,7 +216,7 @@ func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
 		CaptureDuration: &window,
 	}}
 
-	_, err = (&MySQLCapture{Target: target}).Run()
+	_, err = (&MySQLCapture{Target: target}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	failures := entriesContaining(logEntries(t, logs), "connection failed")

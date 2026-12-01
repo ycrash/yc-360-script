@@ -5,6 +5,7 @@ package capture
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -13,18 +14,18 @@ import (
 	"yc-agent/internal/logger"
 )
 
-// CaptureToFile collects the logical disk usage table and saves it to a file.
+// CaptureToFile collects the logical disk usage table and saves it to a file in cctx.Dir.
 //
 // Was `wmic logicaldisk get size,freespace,caption`, which Windows 11
 // 24H2/25H2 no longer ships. The Win32 API gives the same values; the bytes
 // written stay identical to wmic's - see formatWMICTable.
-func (d *Disk) CaptureToFile() (*os.File, error) {
+func (d *Disk) CaptureToFile(cctx CaptureContext) (*os.File, error) {
 	disks, err := logicalDisks()
 	if err != nil {
 		return nil, fmt.Errorf("failed to collect disk metrics: %w", err)
 	}
 
-	file, err := os.Create(outputFile)
+	file, err := os.Create(filepath.Join(cctx.Dir, outputFile))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create %s: %w", outputFile, err)
 	}

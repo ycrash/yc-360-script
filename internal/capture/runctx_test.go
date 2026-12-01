@@ -116,7 +116,7 @@ func TestMySQLCaptureStopsWhenItsRunEnds(t *testing.T) {
 			RunCtx: ctx,
 		}
 
-		return task.Run()
+		return task.Run(CaptureContext{})
 	}, "my_sessions.txt")
 }
 
@@ -128,6 +128,6 @@ func TestPostgresCaptureStopsWhenItsRunEnds(t *testing.T) {
 
 		task := &PostgresCapture{Target: target, RunCtx: ctx}
 
-		return task.Run()
+		return task.Run(CaptureContext{})
 	}, PostgresBloatFileName)
 }

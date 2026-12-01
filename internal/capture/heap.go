@@ -75,7 +75,7 @@ func NewHeapDump(javaHome string, pid int, hdPath string, dump bool) *HeapDump {
 	}
 }
 
-func (t *HeapDump) Run() (Result, error) {
+func (t *HeapDump) Run(cctx CaptureContext) (Result, error) {
 	// Acquire the source heap dump
 	var srcPath string
 	var srcFile *os.File
@@ -108,7 +108,7 @@ func (t *HeapDump) Run() (Result, error) {
 			}
 		}()
 	} else if t.Pid > 0 && t.dump {
-		hd, actualDumpPath, err := t.captureDumpFile()
+		hd, actualDumpPath, err := t.captureDumpFile(cctx)
 		if err != nil {
 			return Result{
 				Msg: fmt.Sprintf("capture heap dump failed: %s", err.Error()),
@@ -137,10 +137,10 @@ func (t *HeapDump) Run() (Result, error) {
 
 	// Copy the source dump into the capture directory.
 	contentEncoding, srcCompressed := compressedHeapContentEncoding(srcPath)
-	dstPath := hdOut
+	dstPath := filepath.Join(cctx.Dir, hdOut)
 	if srcCompressed {
 		srcExt := strings.TrimPrefix(filepath.Ext(srcPath), ".")
-		dstPath = "heap_dump." + srcExt
+		dstPath = filepath.Join(cctx.Dir, "heap_dump."+srcExt)
 	}
 
 	logger.Log("copying heap dump data %s", t.hdPath)
@@ -148,7 +148,7 @@ func (t *HeapDump) Run() (Result, error) {
 	dstFile, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
 		return Result{
-			Msg: fmt.Sprintf("failed creating heap dump in current working directory: %s", err.Error()),
+			Msg: fmt.Sprintf("failed creating heap dump in the capture directory: %s", err.Error()),
 			Ok:  false,
 		}, nil
 	}
@@ -185,16 +185,16 @@ func (t *HeapDump) Run() (Result, error) {
 }
 
 // captureDumpFile handles the case when a heap dump needs to be captured (using the Pid field)
-// and returns both the file handle and the actual dump path
-func (t *HeapDump) captureDumpFile() (*os.File, string, error) {
+// and returns both the file handle and the actual dump path. The JVM writes the dump, so it is
+// asked for an absolute path in cctx.Dir.
+func (t *HeapDump) captureDumpFile(cctx CaptureContext) (*os.File, string, error) {
 	logger.Log("capturing heap dump data")
 
-	dir, err := os.Getwd()
+	fp, err := filepath.Abs(filepath.Join(cctx.Dir, fmt.Sprintf("%s.%d.%d", hdOut, t.Pid, time.Now().Unix())))
 	if err != nil {
 		return nil, "", err
 	}
 
-	fp := filepath.Join(dir, fmt.Sprintf("%s.%d.%d", hdOut, t.Pid, time.Now().Unix()))
 	actualDumpPath, err := t.heapDump(fp)
 	if err != nil {
 		// Fallback if the heap dump failed
@@ -223,18 +223,26 @@ func (t *HeapDump) captureDumpFile() (*os.File, string, error) {
 }
 
 func (t *HeapDump) UploadCapturedFileAlreadyCompressed(file *os.File, contentEncoding string) Result {
+	dt := fmt.Sprintf("hd&Content-Encoding=%s", contentEncoding)
 	// 0 timeout = no timeout
-	msg, ok := PostDataWithTimeout(t.Endpoint(), fmt.Sprintf("hd&Content-Encoding=%s", contentEncoding), file, 0*time.Second)
+	msg, ok := PostDataWithTimeout(t.Endpoint(), dt, file, 0*time.Second)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt="+dt, UploadPolicy{NoTimeout: true}),
 	}
 }
 
 // UploadCapturedFile zstd-compresses the raw heap dump on the fly and uploads it
 // as Content-Encoding=zst.
 func (t *HeapDump) UploadCapturedFile(file *os.File) Result {
+	result := t.uploadZstd(file)
+	result.Artifacts = newArtifact(file, "dt=hd", UploadPolicy{Compress: "zst", NoTimeout: true})
+	return result
+}
+
+func (t *HeapDump) uploadZstd(file *os.File) Result {
 	if config.GlobalConfig.OnlyCapture {
 		return Result{Msg: "in only capture mode"}
 	}

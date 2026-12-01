@@ -2,6 +2,7 @@ package capture
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,9 +39,7 @@ func TestPSPacing(t *testing.T) {
 	expected := executils.SCRIPT_SPAN/executils.JAVACORE_INTERVAL - 1
 
 	t.Run("no gap keeps every snapshot, back to back", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-
-		file, err := (&PS{}).CaptureToFile()
+		file, err := (&PS{}).CaptureToFile(CaptureContext{Dir: t.TempDir()})
 		require.NoError(t, err)
 		defer file.Close()
 
@@ -49,9 +48,7 @@ func TestPSPacing(t *testing.T) {
 	})
 
 	t.Run("a gap paces them and a torn-down run stops early", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-
-		file, err := (&PS{sleepBetweenCaptures: time.Hour, stop: closedStop()}).CaptureToFile()
+		file, err := (&PS{sleepBetweenCaptures: time.Hour, stop: closedStop()}).CaptureToFile(CaptureContext{Dir: t.TempDir()})
 		require.NoError(t, err)
 		defer file.Close()
 
@@ -65,14 +62,14 @@ func TestNetStatStopsBeforeItsSecondSnapshot(t *testing.T) {
 	t.Cleanup(func() { executils.NetState = original })
 	executils.NetState = executils.Command{"echo", "connections"}
 
-	t.Chdir(t.TempDir())
+	dir := t.TempDir()
 
 	ns := &NetStat{sleepBetweenCaptures: time.Hour, stop: closedStop()}
 
-	_, err := ns.Run()
+	_, err := ns.Run(CaptureContext{Dir: dir})
 	require.NoError(t, err)
 
-	assert.Equal(t, 1, strings.Count(readCapture(t, netStatOutputPath), "connections"))
+	assert.Equal(t, 1, strings.Count(readCapture(t, filepath.Join(dir, netStatOutputPath)), "connections"))
 }
 
 // df and dmesg carry one dt whichever capture wrote them, and their format has
@@ -86,9 +83,7 @@ func TestDiskAndDMesgTakeOneUnadornedReading(t *testing.T) {
 	executils.DMesg = executils.Command{"echo", "reading"}
 
 	t.Run("disk.out", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-
-		file, err := (&Disk{}).CaptureToFile()
+		file, err := (&Disk{}).CaptureToFile(CaptureContext{Dir: t.TempDir()})
 		require.NoError(t, err)
 		defer file.Close()
 
@@ -97,9 +92,7 @@ func TestDiskAndDMesgTakeOneUnadornedReading(t *testing.T) {
 	})
 
 	t.Run("dmesg.out", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-
-		file, err := (&DMesg{}).CaptureToFile()
+		file, err := (&DMesg{}).CaptureToFile(CaptureContext{Dir: t.TempDir()})
 		require.NoError(t, err)
 		defer file.Close()
 

@@ -21,7 +21,7 @@ func TestJStack(t *testing.T) {
 	}
 	defer noGC.KillAndWait()
 	capJStack := NewJStack(javaHome, noGC.GetPid())
-	_, err = capJStack.Run()
+	_, err = capJStack.Run(CaptureContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestJStackF_Run(t *testing.T) {
 		javaHome: javaHome,
 		pid:      noGC.GetPid(),
 	}
-	_, err = j.Run()
+	_, err = j.Run(CaptureContext{})
 	if err != nil {
 		t.Fatal(err)
 	}

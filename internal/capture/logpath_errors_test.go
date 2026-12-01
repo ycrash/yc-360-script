@@ -67,7 +67,7 @@ func TestAppLogM3ReportsMissingFile(t *testing.T) {
 	appLog := NewAppLogM3()
 	appLog.Paths = map[int]config.AppLogs{1000: {config.AppLog(missing)}}
 
-	result, err := appLog.Run()
+	result, err := appLog.Run(CaptureContext{})
 
 	// Reported in the result only: an error would make WrapRun log a dump of
 	// the whole task every M3 cycle.
@@ -81,7 +81,7 @@ func TestAccessLogM3ReportsMissingFile(t *testing.T) {
 	accessLog := NewAccessLogM3()
 	accessLog.SetPaths(map[int][]AccessLogEntry{1000: {{Path: config.AccessLogPath(missing), Format: "%h %t %r %s"}}})
 
-	result, err := accessLog.Run()
+	result, err := accessLog.Run(CaptureContext{})
 
 	require.NoError(t, err)
 	assert.False(t, result.Ok)

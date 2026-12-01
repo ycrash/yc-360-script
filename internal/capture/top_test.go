@@ -71,7 +71,8 @@ func TestTop_CaptureToFile(t *testing.T) {
 
 			// Run the capture
 			top := &Top{}
-			file, err := top.CaptureToFile()
+			dir := t.TempDir()
+			file, err := top.CaptureToFile(CaptureContext{Dir: dir})
 
 			// Check error condition
 			if tc.expectedError {
@@ -92,7 +93,7 @@ func TestTop_CaptureToFile(t *testing.T) {
 			if tc.checkContents {
 				assert.Greater(t, fileInfo.Size(), int64(0), "Captured file should not be empty")
 			}
-			assert.Equal(t, "top.out", filepath.Base(file.Name()), "Output file should be named 'top.out'")
+			assert.Equal(t, filepath.Join(dir, "top.out"), file.Name(), "Output file should be top.out in cctx.Dir")
 		})
 	}
 }
@@ -161,7 +162,8 @@ func TestTopH_CaptureToFile(t *testing.T) {
 			}
 
 			// Run the capture
-			file, err := topH.CaptureToFile()
+			dir := t.TempDir()
+			file, err := topH.CaptureToFile(CaptureContext{Dir: dir})
 
 			// Check error condition
 			if tc.expectedError {
@@ -185,9 +187,9 @@ func TestTopH_CaptureToFile(t *testing.T) {
 
 			expectedFileName := fmt.Sprintf("topdashH.%d.out", topH.N)
 			assert.Equal(t,
-				filepath.Base(file.Name()),
-				expectedFileName,
-				"Output file should be named '%s'",
+				filepath.Join(dir, expectedFileName),
+				file.Name(),
+				"Output file should be %s in cctx.Dir",
 				expectedFileName,
 			)
 		})

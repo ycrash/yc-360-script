@@ -40,6 +40,11 @@ type fakeHook struct {
 	gcRecordedDurationMs  atomic.Int64 // durationMs seen by the most recent dumpGC
 	gcNoSleep             atomic.Bool  // skip dumpGC's window sleep (keep the test fast)
 
+	heapProfileCallCount     atomic.Int64 // dumpHeapProfile calls received
+	heapProfileWindowSeconds atomic.Int64 // windowSeconds seen by the most recent dumpHeapProfile
+	heapProfileUnsupported   atomic.Bool  // answer like a hook older than 0.9.0: "unknown method"
+	heapProfileError         atomic.Value // string — when non-empty, dumpHeapProfile replies ok:false with it
+
 	wg sync.WaitGroup
 }
 
@@ -193,6 +198,25 @@ func (fh *fakeHook) handle(conn net.Conn) {
 		outPath, _ := req.Params["outPath"].(string)
 		os.WriteFile(outPath, []byte(`{"totalWorkerCount":0,"skippedCount":0,"unresponsiveCount":0,"profiled":[]}`), 0o644)
 		writeFakeResp(conn, req.ID, true, map[string]any{"path": outPath, "workerCount": 0, "totalWorkerCount": 0, "unresponsiveCount": 0}, "")
+	case "dumpHeapProfile":
+		fh.heapProfileCallCount.Add(1)
+		if w, ok := req.Params["windowSeconds"].(float64); ok {
+			fh.heapProfileWindowSeconds.Store(int64(w))
+		}
+		if fh.heapProfileUnsupported.Load() {
+			writeFakeResp(conn, req.ID, false, nil, "unknown method: "+req.Method)
+			return
+		}
+		if msg, _ := fh.heapProfileError.Load().(string); msg != "" {
+			writeFakeResp(conn, req.ID, false, nil, msg)
+			return
+		}
+		outPath, _ := req.Params["outPath"].(string)
+		os.WriteFile(outPath, []byte(fakeHeapProfileArtifact), 0o644)
+		writeFakeResp(conn, req.ID, true, map[string]any{
+			"path": outPath, "windowSeconds": req.Params["windowSeconds"], "samplingIntervalBytes": 524288,
+			"nodeCount": 2, "sampledBytes": 1048576, "stopPauseMs": 41.5, "captureStartWallClockMs": 1700000000000,
+		}, "")
 	case "dumpEventLoopLag":
 		outPath, _ := req.Params["outPath"].(string)
 		os.WriteFile(outPath, []byte(`[{"timeLabel":"00:00:01","count":0}]`), 0o644)
@@ -221,6 +245,15 @@ func (fh *fakeHook) handle(conn net.Conn) {
 		writeFakeResp(conn, req.ID, false, nil, "unknown method: "+req.Method)
 	}
 }
+
+// fakeHeapProfileArtifact is a minimal heapProfile/v1 file as the real hook
+// writes it: capture metadata plus the allocation call tree as a flat,
+// parent-linked node list.
+const fakeHeapProfileArtifact = `{"schema":"heapProfile/v1","hookVersion":"0.9.0","pid":1,"nodeVersion":"v22.0.0",` +
+	`"captureStartWallClockMs":1700000000000,"captureEndWallClockMs":1700000001000,"windowSeconds":1,` +
+	`"samplingIntervalBytes":524288,"stopPauseMs":41.5,"usedHeapBytes":52428800,"nodeCount":2,"sampledBytes":1048576,` +
+	`"nodes":[{"id":0,"parentId":-1,"functionName":"(root)","url":"","lineNumber":-1,"columnNumber":-1,"selfSize":0},` +
+	`{"id":1,"parentId":0,"functionName":"buildOrder","url":"file:///app/orders.js","lineNumber":11,"columnNumber":20,"selfSize":1048576}]}`
 
 func writeFakeResp(conn net.Conn, id string, ok bool, result map[string]any, errMsg string) {
 	resp := map[string]any{"id": id, "ok": ok}
@@ -399,6 +432,67 @@ func TestNodeHookCPUProfileValidation(t *testing.T) {
 	}
 	if _, err := client.DumpCPUProfile(filepath.Join(fh.dir, "x"), 301); err == nil {
 		t.Errorf("DumpCPUProfile(301) should be rejected")
+	}
+}
+
+// Steps:
+//  1. Call DumpHeapProfile against the fake hook with a 3-second window.
+//
+// Expected output:
+//   - The request reaches the hook as "dumpHeapProfile" with windowSeconds = 3.
+//   - Every field of the hook's response is decoded, including the stop pause.
+//   - The artifact the hook wrote is at the requested path and is valid JSON.
+func TestNodeHookDumpHeapProfileRoundTrip(t *testing.T) {
+	fh := startFakeHook(t, 34595, "tok")
+	client, err := NewNodeHookClient(fh.dir, fh.pid)
+	if err != nil {
+		t.Fatalf("NewNodeHookClient: %v", err)
+	}
+	out := filepath.Join(fh.dir, NodeHeapProfileFileName)
+
+	res, err := client.DumpHeapProfile(out, 3)
+	if err != nil {
+		t.Fatalf("DumpHeapProfile: %v", err)
+	}
+
+	if got := fh.heapProfileWindowSeconds.Load(); got != 3 {
+		t.Errorf("hook saw windowSeconds = %d, want 3", got)
+	}
+	want := NodeHeapProfileResult{
+		Path: out, WindowSeconds: 3, SamplingIntervalBytes: 524288, NodeCount: 2,
+		SampledBytes: 1048576, StopPauseMs: 41.5, CaptureStartWallClockMs: 1700000000000,
+	}
+	if *res != want {
+		t.Errorf("decoded result = %+v, want %+v", *res, want)
+	}
+	if !NodeReportValid(out) {
+		t.Errorf("dumpHeapProfile output is not valid JSON")
+	}
+}
+
+// Steps:
+//  1. Make the fake hook answer dumpHeapProfile the way a hook older than
+//     0.9.0 does ("unknown method").
+//  2. Call DumpHeapProfile.
+//
+// Expected output:
+//   - An error, which nodeHookMethodUnsupported recognises as "this hook does
+//     not implement the RPC" (and does not recognise for another RPC name).
+func TestNodeHookDumpHeapProfileOldHook(t *testing.T) {
+	fh := startFakeHook(t, 34596, "tok")
+	fh.heapProfileUnsupported.Store(true)
+	client, _ := NewNodeHookClient(fh.dir, fh.pid)
+
+	_, err := client.DumpHeapProfile(filepath.Join(fh.dir, NodeHeapProfileFileName), 1)
+
+	if err == nil {
+		t.Fatal("expected an error from a hook that does not implement dumpHeapProfile")
+	}
+	if !nodeHookMethodUnsupported(err, "dumpHeapProfile") {
+		t.Errorf("error %q not recognised as an unsupported method", err)
+	}
+	if nodeHookMethodUnsupported(err, "dumpCPUProfile") {
+		t.Errorf("error %q wrongly recognised as dumpCPUProfile being unsupported", err)
 	}
 }
 

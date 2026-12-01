@@ -78,7 +78,7 @@ type MySQLCapture struct {
 // Run opens the window, writes and uploads every artifact, and runs host capture
 // where allowed. Only file I/O errors are returned; a refused connection is a
 // captured outcome.
-func (c *MySQLCapture) Run() (Result, error) {
+func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 	if c.Target == nil {
 		return Result{Msg: "skipped mysql capture window: no mysql block configured"}, nil
 	}
@@ -115,7 +115,7 @@ func (c *MySQLCapture) Run() (Result, error) {
 		warnMariaDB(m)
 
 		hostStarted = true
-		hostCollectors = c.startHostCapture(ctx, m, duration)
+		hostCollectors = c.startHostCapture(ctx, cctx, m, duration)
 	})
 
 	window := mysql.NewWindow(target, duration,
@@ -131,7 +131,7 @@ func (c *MySQLCapture) Run() (Result, error) {
 
 	// Never reached the server: only the operator's declaration allows host capture.
 	if !hostStarted {
-		hostCollectors = c.startHostCapture(ctx, collected, duration)
+		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration)
 	}
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
@@ -191,7 +191,7 @@ func (c *MySQLCapture) frequency() time.Duration {
 }
 
 // startHostCapture runs host collectors on the database's machine, else records the skip.
-func (c *MySQLCapture) startHostCapture(ctx context.Context, m mysql.Metadata, window time.Duration) []hostCollector {
+func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m mysql.Metadata, window time.Duration) []hostCollector {
 	if m.DeclarationContradicted {
 		logger.Warn().Msgf("mysql agentOnDbHost is set, but this run measured that the database "+
 			"is on another machine (%s); host capture stays off - the measurement wins.",
@@ -208,7 +208,7 @@ func (c *MySQLCapture) startHostCapture(ctx context.Context, m mysql.Metadata, w
 	logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
 		m.AgentOnDBHostBy, window)
 
-	return runHostCollectors(ctx, c.Endpoint(), window)
+	return runHostCollectors(ctx, cctx, c.Endpoint(), window)
 }
 
 func (c *MySQLCapture) uploadArtifacts(artifacts []mysql.ArtifactResult, collected mysql.Metadata) (Result, error) {

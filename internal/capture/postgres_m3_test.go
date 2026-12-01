@@ -28,7 +28,7 @@ func TestPostgresM3RecordsAnUnreachableDatabase(t *testing.T) {
 
 	task := &PostgresM3{Target: unreachablePostgres(t)}
 
-	result, err := task.Run()
+	result, err := task.Run(CaptureContext{})
 	require.NoError(t, err, "a refused connection is a successful capture of a failure")
 
 	payload := readPollPayload(t)
@@ -61,7 +61,7 @@ func TestPostgresM3HonoursTheDeclarationWhenTheDatabaseIsDown(t *testing.T) {
 
 	task := &PostgresM3{Target: target}
 
-	_, err := task.Run()
+	_, err := task.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	payload := readPollPayload(t)
@@ -81,7 +81,7 @@ func TestPostgresM3HonoursTheDeclarationWhenTheDatabaseIsDown(t *testing.T) {
 func TestPostgresM3WithoutATargetDoesNothing(t *testing.T) {
 	chdirToCaptureDir(t)
 
-	result, err := (&PostgresM3{}).Run()
+	result, err := (&PostgresM3{}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	assert.Contains(t, result.Msg, "no postgres block configured")
@@ -98,7 +98,7 @@ func TestPostgresM3HeaderIdentifiesRunnerAndTarget(t *testing.T) {
 	target := unreachablePostgres(t)
 	target.Database = "orders_db"
 
-	_, err := (&PostgresM3{Target: target}).Run()
+	_, err := (&PostgresM3{Target: target}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	header := strings.SplitN(readPollPayload(t), "\n", 2)[0]
@@ -122,7 +122,7 @@ func TestPostgresM3UploadsUnderItsOwnDT(t *testing.T) {
 	task := &PostgresM3{Target: unreachablePostgres(t)}
 	task.SetEndpoint(srv.URLFor(fakeserver.M3Receiver))
 
-	result, err := task.Run()
+	result, err := task.Run(CaptureContext{})
 	require.NoError(t, err)
 	assert.True(t, result.Ok)
 

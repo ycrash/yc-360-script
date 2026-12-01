@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -25,8 +26,8 @@ type VMStat struct {
 
 // Run executes the VMStat capture process and uploads the captured file
 // to the specified endpoint.
-func (v *VMStat) Run() (Result, error) {
-	capturedFile, err := v.CaptureToFile()
+func (v *VMStat) Run(cctx CaptureContext) (Result, error) {
+	capturedFile, err := v.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -36,10 +37,10 @@ func (v *VMStat) Run() (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile captures VMStat output to a file.
+// CaptureToFile captures VMStat output to a file in cctx.Dir.
 // It returns the file handle for the captured data.
-func (v *VMStat) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(vmstatOutputPath)
+func (v *VMStat) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, vmstatOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -203,7 +204,8 @@ func (v *VMStat) preserveOriginalOutput(file *os.File) ([]byte, error) {
 func (v *VMStat) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(v.Endpoint(), "vmstat", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=vmstat", UploadPolicy{}),
 	}
 }
