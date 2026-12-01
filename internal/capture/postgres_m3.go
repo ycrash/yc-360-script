@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -43,12 +44,12 @@ type PostgresM3 struct {
 // Run takes the reading, writes it and uploads it. Only a file-I/O failure returns
 // an error: a database that cannot be reached is the reading this artifact exists
 // to carry, and WrapRun would overwrite the message that says so.
-func (p *PostgresM3) Run(CaptureContext) (Result, error) {
+func (p *PostgresM3) Run(cctx CaptureContext) (Result, error) {
 	if p.Target == nil {
 		return Result{Msg: "skipped postgres capture: no postgres block configured"}, nil
 	}
 
-	capturedFile, err := p.captureToFile()
+	capturedFile, err := p.captureToFile(cctx.Dir)
 	if err != nil {
 		return Result{}, err
 	}
@@ -65,9 +66,9 @@ func (p *PostgresM3) Run(CaptureContext) (Result, error) {
 	return result, nil
 }
 
-// captureToFile creates the output file and writes the reading to it.
-func (p *PostgresM3) captureToFile() (*os.File, error) {
-	file, err := os.Create(postgresM3OutputPath)
+// captureToFile creates the output file in dir and writes the reading to it.
+func (p *PostgresM3) captureToFile(dir string) (*os.File, error) {
+	file, err := os.Create(filepath.Join(dir, postgresM3OutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}

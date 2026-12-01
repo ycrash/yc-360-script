@@ -237,6 +237,7 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 	window := &postgres.Window{
 		Target:   target,
 		Duration: duration,
+		Dir:      cctx.Dir,
 
 		// Each artifact names its connection, the one for its speed, and the three
 		// connections' timelines run at the same time. Within one, registration

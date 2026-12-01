@@ -120,6 +120,7 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	window := mysql.NewWindow(target, duration,
 		mysql.Collectors(metadata, c.Target.Explain, fast, normal, expensive), "")
+	window.Dir = cctx.Dir
 
 	results := window.Run(ctx)
 

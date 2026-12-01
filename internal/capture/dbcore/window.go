@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -405,6 +406,9 @@ type Window[Q, E any] struct {
 	TargetID string
 	Database string
 
+	// Dir is the directory the artifacts are created in; empty is the working directory.
+	Dir string
+
 	Seams Seams
 }
 
@@ -620,7 +624,7 @@ func (w *Window[Q, E]) openArtifacts(results []ArtifactResult, sampleCtx SampleC
 	for i := range results {
 		artifact := results[i].Artifact
 
-		file, err := os.Create(artifact.FileName)
+		file, err := os.Create(filepath.Join(w.Dir, artifact.FileName))
 		if err != nil {
 			results[i].IOErr = fmt.Errorf("failed to create %s: %w", artifact.FileName, err)
 			continue

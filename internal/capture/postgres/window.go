@@ -79,6 +79,9 @@ type Window struct {
 	// gets its own.
 	CaptureID string
 
+	// Dir is the directory the artifacts are created in; empty is the working directory.
+	Dir string
+
 	// Test seams, zero in production: now/after skip real waits, connect skips a server, grace shortens the deadline,
 	// statementClock times each sample's statements from its clock read.
 	now            func() time.Time
@@ -97,6 +100,7 @@ func (w *Window) core() *dbcore.Window[RowQuerier, Facts] {
 		CaptureID:  w.CaptureID,
 		TargetID:   w.Target.id(),
 		Database:   w.Target.Database,
+		Dir:        w.Dir,
 		Seams: dbcore.Seams{
 			Now:            w.now,
 			After:          w.after,
