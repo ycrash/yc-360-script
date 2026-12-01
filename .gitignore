@@ -8,3 +8,4 @@ yc
 .claude
 .codesight
 internal/capture/testdata/ed-*
+.DS_Store
