@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/logger"
 )
@@ -29,13 +30,13 @@ func NewLPM3(pids map[int]string) *LPM3 {
 
 // Run executes the process status capture and uploads the captured file
 // to the specified endpoint.
-func (p *LPM3) Run() (Result, error) {
+func (p *LPM3) Run(cctx CaptureContext) (Result, error) {
 	if len(p.Pids) == 0 {
 		logger.Warn().Msg("LPM3.Run called with nil or empty Pids map, returning empty result")
 		return Result{Msg: "no processes to capture", Ok: true}, nil
 	}
 
-	capturedFile, err := p.CaptureToFile()
+	capturedFile, err := p.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -45,10 +46,10 @@ func (p *LPM3) Run() (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile captures process status output to a file.
+// CaptureToFile captures process status output to a file in cctx.Dir.
 // It returns the file handle for the captured data.
-func (p *LPM3) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(lpM3OutputPath)
+func (p *LPM3) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, lpM3OutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("LPM3: failed to create output file %s: %w", lpM3OutputPath, err)
 	}
@@ -85,7 +86,8 @@ func (p *LPM3) captureOutput(f *os.File) error {
 func (p *LPM3) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(p.Endpoint(), "lp", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=lp", UploadPolicy{}),
 	}
 }

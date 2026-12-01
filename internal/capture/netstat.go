@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"yc-agent/internal/capture/executils"
@@ -22,13 +23,13 @@ type NetStat struct {
 }
 
 // Run captures netstat data twice with a delay between captures, then upload it to the specified endpoint.
-func (ns *NetStat) Run() (Result, error) {
+func (ns *NetStat) Run(cctx CaptureContext) (Result, error) {
 	if ns.sleepBetweenCaptures == 0 {
 		ns.sleepBetweenCaptures = defaultSleepBetweenCaptures
 	}
 
 	// Create the output file.
-	file, err := os.Create(netStatOutputPath)
+	file, err := os.Create(filepath.Join(cctx.Dir, netStatOutputPath))
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -102,8 +103,9 @@ func (ns *NetStat) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(ns.Endpoint(), "ns", file)
 
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=ns", UploadPolicy{}),
 	}
 }
 

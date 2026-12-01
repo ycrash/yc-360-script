@@ -64,7 +64,7 @@ func (a *AccessLogM3) SetPaths(p map[int][]AccessLogEntry) {
 // which is essential for handling rotating log files (e.g., access.log.1, access.log.2).
 // Errors are collected but don't stop processing - this ensures one bad file
 // doesn't prevent capture from other valid logs.
-func (a *AccessLogM3) Run() (Result, error) {
+func (a *AccessLogM3) Run(cctx CaptureContext) (Result, error) {
 	results := []Result{}
 	errs := []error{}
 
@@ -95,7 +95,7 @@ func (a *AccessLogM3) Run() (Result, error) {
 			}
 
 			for _, match := range matches {
-				r, e := a.CaptureSingleAccessLog(match, pid, string(path.Format), string(path.Source))
+				r, e := a.CaptureSingleAccessLog(cctx, match, pid, string(path.Format), string(path.Source))
 
 				results = append(results, r)
 				errs = append(errs, e)
@@ -108,8 +108,8 @@ func (a *AccessLogM3) Run() (Result, error) {
 
 // captureSingleAccessLog processes a single access log file: it opens the file,
 // seeks to the last-read position (or initializes it on the first run),
-// copies new content to a uniquely named destination file, and posts it.
-func (a *AccessLogM3) CaptureSingleAccessLog(filePath string, pid int, format, source string) (Result, error) {
+// copies new content to a uniquely named destination file in cctx.Dir, and posts it.
+func (a *AccessLogM3) CaptureSingleAccessLog(cctx CaptureContext, filePath string, pid int, format, source string) (Result, error) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to stat accesslog %q: %w", filePath, err)
@@ -161,7 +161,7 @@ func (a *AccessLogM3) CaptureSingleAccessLog(filePath string, pid int, format, s
 	logger.Log("accesslogm3: reading %q from pos %d", filePath, readStat.readPosition)
 
 	// Generate a unique destination filename to prevent conflicting file names.
-	dstPath := generateUniqueAccessLogPath(filepath.Base(filePath))
+	dstPath := generateUniqueAccessLogPath(cctx.Dir, filepath.Base(filePath))
 	dst, err := os.Create(dstPath)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create destination file %q: %w", dstPath, err)
@@ -196,18 +196,18 @@ func (a *AccessLogM3) CaptureSingleAccessLog(filePath string, pid int, format, s
 	dt := fmt.Sprintf("accessLog&logName=%s&pid=%d", filepath.Base(filePath), pid)
 	msg, ok := PostData(a.Endpoint(), dt, dst)
 
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(dst, "dt="+dt, UploadPolicy{})}, nil
 }
 
-// generateUniqueAccessLogPath creates a unique file path for storing the log content.
+// generateUniqueAccessLogPath creates a unique file path in dir for storing the log content.
 // It appends a sequential number to the base filename until it finds an unused path.
 // Returns the generated unique path as a string.
-func generateUniqueAccessLogPath(baseFileName string) string {
+func generateUniqueAccessLogPath(dir, baseFileName string) string {
 	counter := 1
 	for {
 		// Generate a unique filename by appending the sequential number
 		// Example: 1.accessLogs.abc.log
-		path := fmt.Sprintf("%d.accessLogs.%s", counter, baseFileName)
+		path := filepath.Join(dir, fmt.Sprintf("%d.accessLogs.%s", counter, baseFileName))
 		if !fileExists(path) {
 			return path
 		}

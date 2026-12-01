@@ -40,6 +40,10 @@ var Wg sync.WaitGroup
 // additional information to pass into FullCapture.
 type CaptureOptions struct {
 	DotnetAsyncGCPaths map[int]string // pid → absolute path to accumulated async GC log
+	// Dir is the absolute path of a capture directory the caller owns. M3
+	// passes the directory of its cycle, which it has already chdir'd into, so
+	// the capture's artifacts go there. Empty means FullCapture uses its own.
+	Dir string
 }
 
 func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, timestamps []string, opts ...CaptureOptions) (rUrls []string, err error) {
@@ -114,6 +118,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 	// -------------------------------------------------------------------
 	var endpoint string
 	var parameters string
+	var cctx capture.CaptureContext
 
 	{
 		var timestamp string
@@ -138,6 +143,26 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 			captureDir := "yc-" + timestamp
 			if len(config.GlobalConfig.StoragePath) > 0 {
 				captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
+			}
+
+			// The directory the capture tasks write to. They still write to
+			// the working directory, so this must be the directory the code
+			// below chdirs into, or the inherited one when it doesn't.
+			switch {
+			case len(opts) > 0 && opts[0].Dir != "":
+				cctx.Dir = opts[0].Dir
+			case !config.GlobalConfig.M3:
+				cctx.Dir, err = filepath.Abs(captureDir)
+				if err != nil {
+					return
+				}
+			default:
+				// Under -m3 without a Dir (API mode running next to M3),
+				// nothing is created or chdir'd into.
+				cctx.Dir, err = os.Getwd()
+				if err != nil {
+					return
+				}
 			}
 
 			{
@@ -203,7 +228,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 	var agentLogFile *os.File
 	if !config.GlobalConfig.M3 {
 		// Renaming the log file name to yc360Logs from agentlog
-		agentLogFile, err = logger.StartWritingToFile("yc360Logs.out")
+		agentLogFile, err = logger.StartWritingToFile(filepath.Join(cctx.Dir, "yc360Logs.out"))
 		if err != nil {
 			logger.Info().Err(err).Msg("Failed to start writing to file")
 		}
@@ -224,7 +249,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 
 	// A.4 MetaInfo
 	{
-		msg, ok, err := writeMetaInfo(pid, appName, endpoint, tags)
+		msg, ok, err := writeMetaInfo(cctx.Dir, pid, appName, endpoint, tags)
 		logger.Log(
 			`META INFO DATA
 Is transmission completed: %t
@@ -296,7 +321,7 @@ Ignored errors: %v
 			now, _ := common.GetAgentCurrentTime()
 			timestamp := now.Format("2006-01-02T15-04-05")
 			logger.Log("CAPTURING BOOMI DETAILS..%s->", config.GlobalConfig.BoomiUrl)
-			capture.CaptureBoomiDetails(endpoint, timestamp, pid)
+			capture.CaptureBoomiDetails(cctx, endpoint, timestamp, pid)
 		}
 	}
 
@@ -333,15 +358,15 @@ Ignored errors: %v
 				dotnetGC.AsyncLogPath = asyncPath
 			}
 		}
-		gc = goCapture(endpoint, capture.WrapRun(dotnetGC))
+		gc = goCapture(endpoint, capture.WrapRun(cctx, dotnetGC))
 
 		// Capture .NET heap statistics
-		hdsubLog = goCapture(endpoint, capture.WrapRun(&capture.DotnetHeap{
+		hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.DotnetHeap{
 			Pid: pid,
 		}))
 
 		// Capture .NET thread dump
-		threadDump = goCapture(endpoint, capture.WrapRun(&capture.DotnetThread{
+		threadDump = goCapture(endpoint, capture.WrapRun(cctx, &capture.DotnetThread{
 			Pid: pid,
 		}))
 	case "nodejs":
@@ -359,25 +384,25 @@ Ignored errors: %v
 		}
 
 		// GC log (continuous split, or on-demand dumpGC fallback).
-		gc = goCapture(endpoint, capture.WrapRun(&capture.NodeGC{
+		gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeGC{
 			Pid: pid,
 			Ctx: nodeCtx,
 		}))
 
 		// Process overview.
-		nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"PROCESS OVERVIEW", goCapture(endpoint, capture.WrapRun(&capture.NodeProcessOverview{
+		nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"PROCESS OVERVIEW", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeProcessOverview{
 			Pid: pid,
 			Ctx: nodeCtx,
 		}))})
 
 		// Heap summary (heap substitute).
-		hdsubLog = goCapture(endpoint, capture.WrapRun(&capture.NodeHeapSummary{
+		hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapSummary{
 			Pid: pid,
 			Ctx: nodeCtx,
 		}))
 
 		// CPU profile (hook-only).
-		nodeCPUProfile = goCapture(endpoint, capture.WrapRun(&capture.NodeCPUProfile{
+		nodeCPUProfile = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeCPUProfile{
 			Pid: pid,
 			Ctx: nodeCtx,
 		}))
@@ -387,7 +412,7 @@ Ignored errors: %v
 		// because concurrent V8 sampling across many worker isolates is a major
 		// CPU-spike source. When enabled, caps via -nodejsWorkerProfileCount.
 		if config.GlobalConfig.NodejsWorkerCPUProfile {
-			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"WORKER CPU PROFILES", goCapture(endpoint, capture.WrapRun(&capture.NodeWorkerCPUProfiles{
+			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"WORKER CPU PROFILES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeWorkerCPUProfiles{
 				Pid: pid,
 				Ctx: nodeCtx,
 			}))})
@@ -402,7 +427,7 @@ Ignored errors: %v
 		// on the application's main thread when the sampling window ends, and
 		// that pause grows with the live heap. See capture.NodeHeapProfile.
 		if config.GlobalConfig.NodejsMemoryProfile {
-			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(&capture.NodeHeapProfile{
+			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapProfile{
 				Pid: pid,
 				Ctx: nodeCtx,
 			}))})
@@ -412,11 +437,11 @@ Ignored errors: %v
 
 		// Diagnostic Report page artifacts (hook-only).
 		nodeExtraCaptures = append(nodeExtraCaptures,
-			nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(&capture.NodeEventLoopLag{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(&capture.NodeUnhandledRejections{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(&capture.NodeModuleInventory{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(&capture.NodeHandleGrowth{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(&capture.NodePendingPromises{Pid: pid, Ctx: nodeCtx}))},
+			nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeEventLoopLag{Pid: pid, Ctx: nodeCtx}))},
+			nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeUnhandledRejections{Pid: pid, Ctx: nodeCtx}))},
+			nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeModuleInventory{Pid: pid, Ctx: nodeCtx}))},
+			nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHandleGrowth{Pid: pid, Ctx: nodeCtx}))},
+			nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodePendingPromises{Pid: pid, Ctx: nodeCtx}))},
 		)
 	default:
 		// ------------------------------------------------------------------------------
@@ -440,15 +465,17 @@ Ignored errors: %v
 		// its own; its result is read last so the recording window overlaps the
 		// rest of the capture instead of adding to it.
 		if config.GlobalConfig.JFREnabled {
-			jfr = goCapture(endpoint, capture.WrapRun(&capture.JFR{
-				Pid:      pid,
-				JavaHome: config.GlobalConfig.JavaHomePath,
-				Duration: config.GlobalConfig.JFRCaptureDuration.Duration(),
+			jfr = goCapture(endpoint, capture.WrapRun(cctx, &capture.JFR{
+				Pid:                  pid,
+				JavaHome:             config.GlobalConfig.JavaHomePath,
+				Duration:             config.GlobalConfig.JFRCaptureDuration.Duration(),
+				Settings:             config.GlobalConfig.JFRSettings,
+				ExcludeSensitiveData: config.GlobalConfig.ExcludeSensitiveData,
 			}))
 		}
 
 		// Capture gc
-		gc = goCapture(endpoint, capture.WrapRun(&capture.GC{
+		gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.GC{
 			Pid:      pid,
 			JavaHome: config.GlobalConfig.JavaHomePath,
 			DockerID: dockerID,
@@ -462,10 +489,10 @@ Ignored errors: %v
 			JavaHome:          config.GlobalConfig.JavaHomePath,
 			TdCaptureDuration: config.GlobalConfig.TDCaptureDuration.Duration(),
 		}
-		threadDump = goCapture(endpoint, capture.WrapRun(capThreadDump))
+		threadDump = goCapture(endpoint, capture.WrapRun(cctx, capThreadDump))
 
 		// Capture hdsub log
-		hdsubLog = goCapture(endpoint, capture.WrapRun(&capture.HDSub{
+		hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.HDSub{
 			Pid:      pid,
 			JavaHome: config.GlobalConfig.JavaHomePath,
 		}))
@@ -486,7 +513,7 @@ Ignored errors: %v
 		// ------------------------------------------------------------------------------
 		//  Collect the first netstat: date at the top, data, and then a blank line
 		capNetStat = &capture.NetStat{}
-		netStat = goCapture(endpoint, capture.WrapRun(capNetStat))
+		netStat = goCapture(endpoint, capture.WrapRun(cctx, capNetStat))
 
 		// ------------------------------------------------------------------------------
 		//                   Capture top
@@ -494,7 +521,7 @@ Ignored errors: %v
 		//  It runs in the background so that other tasks can be completed while this runs.
 		logger.Log("Starting collection of top data...")
 		capTop = &capture.Top{}
-		top = goCapture(endpoint, capture.WrapRun(capTop))
+		top = goCapture(endpoint, capture.WrapRun(cctx, capTop))
 		logger.Log("Collection of top data started.")
 
 		// ------------------------------------------------------------------------------
@@ -503,23 +530,23 @@ Ignored errors: %v
 		//  It runs in the background so that other tasks can be completed while this runs.
 		logger.Log("Starting collection of vmstat data...")
 		capVMStat = &capture.VMStat{}
-		vmstat = goCapture(endpoint, capture.WrapRun(capVMStat))
+		vmstat = goCapture(endpoint, capture.WrapRun(cctx, capVMStat))
 		logger.Log("Collection of vmstat data started.")
 
 		logger.Log("Collecting ps snapshot...")
 		capPS = capture.NewPS()
-		ps = goCapture(endpoint, capture.WrapRun(capPS))
+		ps = goCapture(endpoint, capture.WrapRun(cctx, capPS))
 		logger.Log("Collected ps snapshot.")
 
 		// ------------------------------------------------------------------------------
 		//  				Capture dmesg
 		// ------------------------------------------------------------------------------
 		logger.Log("Collecting other data.  This may take a few moments...")
-		dmesg = goCapture(endpoint, capture.WrapRun(&capture.DMesg{}), capVMStat)
+		dmesg = goCapture(endpoint, capture.WrapRun(cctx, &capture.DMesg{}), capVMStat)
 		// ------------------------------------------------------------------------------
 		//  				Capture Disk Usage
 		// ------------------------------------------------------------------------------
-		disk = goCapture(endpoint, capture.WrapRun(&capture.Disk{}))
+		disk = goCapture(endpoint, capture.WrapRun(cctx, &capture.Disk{}))
 
 		logger.Log("Collected other data.")
 	}
@@ -527,12 +554,12 @@ Ignored errors: %v
 	// ------------------------------------------------------------------------------
 	//   				Capture ping
 	// ------------------------------------------------------------------------------
-	ping := goCapture(endpoint, capture.WrapRun(&capture.Ping{Host: config.GlobalConfig.PingHost}))
+	ping := goCapture(endpoint, capture.WrapRun(cctx, &capture.Ping{Host: config.GlobalConfig.PingHost}))
 
 	// ------------------------------------------------------------------------------
 	//   				Capture kernel params
 	// ------------------------------------------------------------------------------
-	kernel := goCapture(endpoint, capture.WrapRun(&capture.Kernel{}))
+	kernel := goCapture(endpoint, capture.WrapRun(cctx, &capture.Kernel{}))
 
 	useGlobalConfigAppLogs := false
 	// ------------------------------------------------------------------------------
@@ -541,7 +568,7 @@ Ignored errors: %v
 	var appLog chan capture.Result
 	if len(config.GlobalConfig.AppLog) > 0 && config.GlobalConfig.AppLogLineCount != 0 {
 		configAppLogs := config.AppLogs{config.AppLog(config.GlobalConfig.AppLog)}
-		appLog = goCapture(endpoint, capture.WrapRun(&capture.AppLog{Paths: configAppLogs, LineLimit: config.GlobalConfig.AppLogLineCount}))
+		appLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.AppLog{Paths: configAppLogs, LineLimit: config.GlobalConfig.AppLogLineCount}))
 		useGlobalConfigAppLogs = true
 	}
 
@@ -577,7 +604,7 @@ Falling back to capture all configured appLogs without appName filtering.`)
 					allAppLogs = append(allAppLogs, config.AppLog(logPath))
 				}
 
-				appLogs = goCapture(endpoint, capture.WrapRun(&capture.AppLog{Paths: allAppLogs, LineLimit: config.GlobalConfig.AppLogLineCount}))
+				appLogs = goCapture(endpoint, capture.WrapRun(cctx, &capture.AppLog{Paths: allAppLogs, LineLimit: config.GlobalConfig.AppLogLineCount}))
 				useGlobalConfigAppLogs = true
 			} else {
 				// If any of the appLogs contain '$', choose only the matched appName
@@ -593,12 +620,12 @@ Falling back to capture all configured appLogs without appName filtering.`)
 				}
 
 				if len(appLogsMatchingAppName) > 0 {
-					appLogs = goCapture(endpoint, capture.WrapRun(&capture.AppLog{Paths: appLogsMatchingAppName, LineLimit: config.GlobalConfig.AppLogLineCount}))
+					appLogs = goCapture(endpoint, capture.WrapRun(cctx, &capture.AppLog{Paths: appLogsMatchingAppName, LineLimit: config.GlobalConfig.AppLogLineCount}))
 					useGlobalConfigAppLogs = true
 				}
 			}
 		} else {
-			appLogs = goCapture(endpoint, capture.WrapRun(&capture.AppLog{Paths: config.GlobalConfig.AppLogs, LineLimit: config.GlobalConfig.AppLogLineCount}))
+			appLogs = goCapture(endpoint, capture.WrapRun(cctx, &capture.AppLog{Paths: config.GlobalConfig.AppLogs, LineLimit: config.GlobalConfig.AppLogLineCount}))
 			useGlobalConfigAppLogs = true
 		}
 	}
@@ -644,7 +671,7 @@ Falling back to capture all configured appLogs without appName filtering.`)
 			}
 		}
 
-		appLogs = goCapture(endpoint, capture.WrapRun(&capture.AppLog{Paths: paths, LineLimit: config.GlobalConfig.AppLogLineCount}))
+		appLogs = goCapture(endpoint, capture.WrapRun(cctx, &capture.AppLog{Paths: paths, LineLimit: config.GlobalConfig.AppLogLineCount}))
 	}
 
 	// ------------------------------------------------------------------------------
@@ -652,7 +679,7 @@ Falling back to capture all configured appLogs without appName filtering.`)
 	// ------------------------------------------------------------------------------
 	var extendedData chan capture.Result
 	if config.GlobalConfig.EdScript != "" && config.GlobalConfig.EdDataFolder != "" {
-		extendedData = goCapture(endpoint, capture.WrapRun(&capture.ExtendedData{Script: config.GlobalConfig.EdScript, DataFolder: config.GlobalConfig.EdDataFolder}))
+		extendedData = goCapture(endpoint, capture.WrapRun(cctx, &capture.ExtendedData{Script: config.GlobalConfig.EdScript, DataFolder: config.GlobalConfig.EdDataFolder}))
 	}
 
 	// stop started tasks
@@ -912,7 +939,7 @@ Resp: %s
 		}
 		capHeapDump := capture.NewHeapDump(config.GlobalConfig.JavaHomePath, pid, hdPath, effectiveHd)
 		capHeapDump.SetEndpoint(ep)
-		hdResult, err := capHeapDump.Run()
+		hdResult, err := capHeapDump.Run(cctx)
 		if err != nil {
 			hdResult.Msg = fmt.Sprintf("capture heap dump failed: %s", err.Error())
 		}
@@ -951,7 +978,7 @@ Resp: %s
 			Command:   cmdline.Split(string(command.Cmd)),
 		}
 		customCmd.SetEndpoint(endpoint)
-		result, err := customCmd.Run()
+		result, err := customCmd.Run(cctx)
 		if err != nil {
 			logger.Log("WARNING: Failed to execute custom command %d:%s, cause: %s", i, command.Cmd, err.Error())
 			continue
@@ -1193,8 +1220,9 @@ func mergeTags(existing, additional string) string {
 	}
 }
 
-func writeMetaInfo(processId int, appName, endpoint, tags string) (msg string, ok bool, err error) {
-	file, err := os.Create("meta-info.txt")
+// writeMetaInfo writes meta-info.txt in dir and uploads it.
+func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (msg string, ok bool, err error) {
+	file, err := os.Create(filepath.Join(dir, "meta-info.txt"))
 	if err != nil {
 		return
 	}

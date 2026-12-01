@@ -91,10 +91,11 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh.overviewInvalidUntil.Store(1) // invalid on attempt 1, valid on attempt 2+
 		fr := newFakeReceiver(t)
 
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
+		dir := t.TempDir()
+		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
 		task.SetEndpoint(fr.endpoint())
 
-		res, err := task.Run()
+		res, err := task.Run(CaptureContext{Dir: dir})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -107,8 +108,12 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		if dts := fr.dtCodes(); len(dts) != 1 || dts[0] != nodeDTProcessOverview {
 			t.Errorf("uploaded dt codes = %v, want exactly [%q]", dts, nodeDTProcessOverview)
 		}
-		if !NodeReportValid(filepath.Join(task.OutDir, NodeProcessOverviewFileName)) {
+		if !NodeReportValid(filepath.Join(dir, NodeProcessOverviewFileName)) {
 			t.Errorf("final process-overview file should be valid JSON")
+		}
+		a := requireArtifact(t, res, nodeDTProcessOverview, nil, UploadPolicy{})
+		if a.Path != filepath.Join(dir, NodeProcessOverviewFileName) {
+			t.Errorf("artifact Path = %q, want the process-overview file", a.Path)
 		}
 	})
 
@@ -116,9 +121,10 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh := startFakeHook(t, 41002, "tok")
 		fh.overviewInvalidUntil.Store(99) // invalid on every attempt
 
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
+		dir := t.TempDir()
+		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
 
-		res, _ := task.Run()
+		res, _ := task.Run(CaptureContext{Dir: dir})
 		if res.Ok {
 			t.Errorf("expected failure after exhausting retries")
 		}
@@ -136,12 +142,13 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh.overviewInvalidUntil.Store(99)
 		dead := deadPid(t)
 
-		task := &NodeProcessOverview{Pid: dead, Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
+		dir := t.TempDir()
+		task := &NodeProcessOverview{Pid: dead, Ctx: newHookCaptureContext(t, fh)}
 
 		// Run()'s top guard rejects an already-dead PID before the loop, so to
 		// exercise the loop's mid-capture death branch we call runHook directly
 		// with the same PID (which IsProcessExists reports as dead).
-		outPath := filepath.Join(task.OutDir, NodeProcessOverviewFileName)
+		outPath := filepath.Join(dir, NodeProcessOverviewFileName)
 		res, _ := task.runHook(outPath)
 		if res.Ok {
 			t.Errorf("expected failure when the process died mid-capture")
@@ -159,10 +166,11 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh.overviewRPCErrorUntil.Store(1) // RPC fails on attempt 1, ok on attempt 2 (process alive)
 		fr := newFakeReceiver(t)
 
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
+		dir := t.TempDir()
+		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
 		task.SetEndpoint(fr.endpoint())
 
-		res, err := task.Run()
+		res, err := task.Run(CaptureContext{Dir: dir})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -181,9 +189,10 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh := startFakeHook(t, 41006, "tok")
 		fh.overviewRPCErrorUntil.Store(99) // RPC fails on every attempt, process stays alive
 
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
+		dir := t.TempDir()
+		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
 
-		res, _ := task.Run()
+		res, _ := task.Run(CaptureContext{Dir: dir})
 		if res.Ok {
 			t.Errorf("expected failure after exhausting retries on a persistent RPC error")
 		}
@@ -201,9 +210,10 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh.overviewRPCErrorUntil.Store(99)
 		dead := deadPid(t)
 
-		task := &NodeProcessOverview{Pid: dead, Ctx: newHookCaptureContext(t, fh), OutDir: t.TempDir()}
+		dir := t.TempDir()
+		task := &NodeProcessOverview{Pid: dead, Ctx: newHookCaptureContext(t, fh)}
 
-		outPath := filepath.Join(task.OutDir, NodeProcessOverviewFileName)
+		outPath := filepath.Join(dir, NodeProcessOverviewFileName)
 		res, _ := task.runHook(outPath)
 		if res.Ok {
 			t.Errorf("expected failure on RPC error + dead process")
@@ -225,10 +235,10 @@ func TestNodeUnhandledRejectionsPopulated(t *testing.T) {
 	fr := newFakeReceiver(t)
 	outDir := t.TempDir()
 
-	task := &NodeUnhandledRejections{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: outDir}
+	task := &NodeUnhandledRejections{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
 	task.SetEndpoint(fr.endpoint())
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{Dir: outDir})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -283,10 +293,10 @@ func TestNodeHeapProfileUploadsProfile(t *testing.T) {
 	t.Cleanup(func() { config.GlobalConfig = saved })
 	config.GlobalConfig.NodejsDiagnosticWindow = config.Duration(7 * time.Second)
 
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: outDir}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
 	task.SetEndpoint(fr.endpoint())
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{Dir: outDir})
 
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -333,10 +343,10 @@ func TestNodeHeapProfileOldHookIsReportedAsSkip(t *testing.T) {
 	ctx := newHookCaptureContext(t, fh)
 	ctx.Hook = &NodePingResult{HookVersion: "0.8.0"}
 
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: ctx, OutDir: t.TempDir()}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: ctx}
 	task.SetEndpoint(fr.endpoint())
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{Dir: t.TempDir()})
 
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -379,10 +389,10 @@ func TestNodeHeapProfileHookRefusalIsNotRetried(t *testing.T) {
 	fr := newFakeReceiver(t)
 	outDir := t.TempDir()
 
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh), OutDir: outDir}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
 	task.SetEndpoint(fr.endpoint())
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{Dir: outDir})
 
 	if err != nil {
 		t.Fatalf("Run: %v", err)

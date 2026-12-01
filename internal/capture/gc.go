@@ -30,8 +30,8 @@ type GC struct {
 	GCPath   string
 }
 
-func (t *GC) Run() (result Result, err error) {
-	fileName := "gc.log"
+func (t *GC) Run(cctx CaptureContext) (result Result, err error) {
+	fileName := filepath.Join(cctx.Dir, "gc.log")
 	var gcFile *os.File
 
 	gcFile, err = ProcessGCLogFile(t.GCPath, fileName, t.DockerID, t.Pid)
@@ -99,6 +99,7 @@ func (t *GC) Run() (result Result, err error) {
 	}
 
 	result.Msg, result.Ok = PostData(t.Endpoint(), "gc", gcFile)
+	result.Artifacts = newArtifact(gcFile, "dt=gc", UploadPolicy{})
 	absGCPath, err := filepath.Abs(t.GCPath)
 	if err != nil {
 		absGCPath = fmt.Sprintf("path %s: %s", t.GCPath, err.Error())

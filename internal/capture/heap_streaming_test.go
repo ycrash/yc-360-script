@@ -79,6 +79,7 @@ func TestUploadCapturedFileStreamsZstd(t *testing.T) {
 	if !bytes.Equal(gotBody, raw) {
 		t.Errorf("decoded body mismatch: got %d bytes, want %d", len(gotBody), len(raw))
 	}
+	requireArtifact(t, res, "hd", nil, UploadPolicy{Compress: "zst", NoTimeout: true})
 }
 
 // TestUploadCapturedFileSkipsInOnlyCapture verifies no upload is attempted in
@@ -115,6 +116,7 @@ func TestUploadCapturedFileSkipsInOnlyCapture(t *testing.T) {
 	if hit {
 		t.Errorf("server was contacted in only-capture mode; expected no upload")
 	}
+	requireArtifact(t, res, "hd", nil, UploadPolicy{Compress: "zst", NoTimeout: true})
 }
 
 func TestUploadCapturedFileSkipsEmptyFile(t *testing.T) {
@@ -194,18 +196,6 @@ func TestHeapDumpRunPassesThroughZstdExtensions(t *testing.T) {
 			if err := os.Mkdir(captureDir, 0755); err != nil {
 				t.Fatal(err)
 			}
-			oldWd, err := os.Getwd()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chdir(captureDir); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if err := os.Chdir(oldWd); err != nil {
-					t.Fatalf("restore working directory: %v", err)
-				}
-			}()
 
 			var (
 				gotEncoding string
@@ -226,7 +216,7 @@ func TestHeapDumpRunPassesThroughZstdExtensions(t *testing.T) {
 			hd := NewHeapDump("", 0, srcPath, false)
 			hd.SetEndpoint(srv.URL + "?k=test")
 
-			res, err := hd.Run()
+			res, err := hd.Run(CaptureContext{Dir: captureDir})
 			if err != nil {
 				t.Fatal(err)
 			}

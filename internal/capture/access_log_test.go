@@ -32,7 +32,7 @@ func TestAccessLog_CaptureToFile(t *testing.T) {
 		}
 
 		// Call CaptureToFile()
-		file, err := a.CaptureToFile()
+		file, err := a.CaptureToFile(CaptureContext{})
 		require.NoError(t, err, "expected no error during CaptureToFile")
 		require.NotNil(t, file, "returned file should not be nil")
 		defer file.Close()
@@ -67,7 +67,7 @@ func TestAccessLog_CaptureToFile(t *testing.T) {
 		}
 
 		// Call CaptureToFile()
-		file, err := a.CaptureToFile()
+		file, err := a.CaptureToFile(CaptureContext{})
 		require.NoError(t, err, "expected no error during CaptureToFile")
 		require.NotNil(t, file, "returned file should not be nil")
 		defer file.Close()
@@ -97,7 +97,7 @@ func TestAccessLog_CaptureToFile(t *testing.T) {
 		}
 
 		// Expect an error due to missing source file
-		file, err := a.CaptureToFile()
+		file, err := a.CaptureToFile(CaptureContext{})
 		require.Error(t, err, "expected an error for non-existent source file")
 		// If we somehow get a file handle, close it.
 		if file != nil {
@@ -120,18 +120,16 @@ func TestAccessLog_CaptureToFile(t *testing.T) {
 			Position:   0,
 		}
 
-		file, err := a.CaptureToFile()
+		dir := t.TempDir()
+		file, err := a.CaptureToFile(CaptureContext{Dir: dir})
 		require.NoError(t, err, "expected no error during CaptureToFile")
 		require.NotNil(t, file, "returned file should not be nil")
 		defer file.Close()
 
-		// By default, it uses "accesslog.out" in the current working directory
-		info, err := os.Stat("accesslog.out")
+		// By default, it uses "accesslog.out" in cctx.Dir
+		info, err := os.Stat(filepath.Join(dir, "accesslog.out"))
 		require.NoError(t, err, "expected accesslog.out to be created")
 		assert.NotZero(t, info.Size(), "expected accesslog.out to have content, but size=0")
-
-		// Clean up "accesslog.out" from the current directory
-		os.Remove("accesslog.out")
 	})
 
 	t.Run("capture multiple times picks up from last position", func(t *testing.T) {
@@ -153,7 +151,7 @@ func TestAccessLog_CaptureToFile(t *testing.T) {
 		}
 
 		// First call to CaptureToFile()
-		file1, err := a.CaptureToFile()
+		file1, err := a.CaptureToFile(CaptureContext{})
 		require.NoError(t, err, "expected no error during the first CaptureToFile")
 		require.NotNil(t, file1, "returned file is nil")
 		file1.Close()
@@ -171,7 +169,7 @@ func TestAccessLog_CaptureToFile(t *testing.T) {
 		appendToFile(t, sourcePath, string(moreContent))
 
 		// Second call to CaptureToFile()
-		file2, err := a.CaptureToFile()
+		file2, err := a.CaptureToFile(CaptureContext{})
 		require.NoError(t, err, "expected no error on second call")
 		require.NotNil(t, file2, "returned file is nil")
 		file2.Close()

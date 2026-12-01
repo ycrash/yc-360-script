@@ -88,7 +88,8 @@ func TestDMesg_CaptureToFile(t *testing.T) {
 
 			// Run the capture
 			d := &DMesg{}
-			file, err := d.CaptureToFile()
+			dir := t.TempDir()
+			file, err := d.CaptureToFile(CaptureContext{Dir: dir})
 
 			// Check error condition
 			if tc.expectedError {
@@ -116,7 +117,7 @@ func TestDMesg_CaptureToFile(t *testing.T) {
 			if tc.checkContents {
 				assert.Greater(t, fileInfo.Size(), int64(0), "Captured file should not be empty")
 			}
-			assert.Equal(t, "dmesg.out", filepath.Base(file.Name()), "Output file should be named 'dmesg.out'")
+			assert.Equal(t, filepath.Join(dir, "dmesg.out"), file.Name(), "Output file should be dmesg.out in cctx.Dir")
 		})
 	}
 }

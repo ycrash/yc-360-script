@@ -23,12 +23,13 @@ func TestVMStat_CaptureToFile(t *testing.T) {
 		require.NoError(t, err, "Failed to change to temp directory")
 
 		// Create a directory with the same name as output file to cause creation error
-		err = os.Mkdir(vmstatOutputPath, 0755)
+		dir := t.TempDir()
+		err = os.Mkdir(filepath.Join(dir, vmstatOutputPath), 0755)
 		require.NoError(t, err, "Failed to create blocking directory")
 
 		// Run the capture - should fail because vmstat.out is a directory
 		v := &VMStat{}
-		file, err := v.CaptureToFile()
+		file, err := v.CaptureToFile(CaptureContext{Dir: dir})
 
 		// Should fail with file creation error
 		assert.Error(t, err)
@@ -51,7 +52,8 @@ func TestVMStat_CaptureToFile(t *testing.T) {
 		// Run the capture - this will run the actual vmstat command
 		// On CI without vmstat, this may fail, but we're testing file creation
 		v := &VMStat{}
-		file, err := v.CaptureToFile()
+		dir := t.TempDir()
+		file, err := v.CaptureToFile(CaptureContext{Dir: dir})
 
 		// The vmstat command may not be available in all environments
 		// If it succeeds, verify the file properties
@@ -60,10 +62,10 @@ func TestVMStat_CaptureToFile(t *testing.T) {
 			defer file.Close()
 
 			// Verify correct file name
-			assert.Equal(t, "vmstat.out", filepath.Base(file.Name()))
+			assert.Equal(t, filepath.Join(dir, "vmstat.out"), file.Name())
 
 			// Verify the file was created
-			_, statErr := os.Stat(vmstatOutputPath)
+			_, statErr := os.Stat(filepath.Join(dir, vmstatOutputPath))
 			assert.NoError(t, statErr, "Output file should exist")
 		}
 	})

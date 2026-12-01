@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"yc-agent/internal/capture/executils"
@@ -23,7 +24,7 @@ type Top4M3 struct {
 // Run is the main entry point for capturing Top4M3 data.
 // It creates an output file, writes three rounds of data with delays,
 // and then uploads the captured file.
-func (t *Top4M3) Run() (Result, error) {
+func (t *Top4M3) Run(cctx CaptureContext) (Result, error) {
 	// If the command is not available, skip capturing.
 	if len(executils.Top4M3) < 1 {
 		return Result{
@@ -32,7 +33,7 @@ func (t *Top4M3) Run() (Result, error) {
 		}, nil
 	}
 
-	capturedFile, err := t.captureToFile()
+	capturedFile, err := t.captureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -45,9 +46,9 @@ func (t *Top4M3) Run() (Result, error) {
 	return t.UploadCapturedFile(capturedFile), nil
 }
 
-// captureToFile creates the output file and writes the captured data to it.
-func (t *Top4M3) captureToFile() (*os.File, error) {
-	file, err := os.Create(top4m3OutputPath)
+// captureToFile creates the output file in cctx.Dir and writes the captured data to it.
+func (t *Top4M3) captureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, top4m3OutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -100,7 +101,8 @@ func (t *Top4M3) captureOutput(w io.Writer) error {
 func (t *Top4M3) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(t.Endpoint(), "top", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=top", UploadPolicy{}),
 	}
 }

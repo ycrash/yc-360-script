@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 
@@ -20,13 +21,13 @@ type Top struct {
 
 // Run implements the capture by creating the output file, capturing output,
 // and then uploading the captured file.
-func (t *Top) Run() (Result, error) {
+func (t *Top) Run(cctx CaptureContext) (Result, error) {
 	// If the primary top command isn’t configured, skip capturing.
 	if len(executils.Top) == 0 {
 		return Result{Msg: "skipped capturing Top", Ok: false}, nil
 	}
 
-	capturedFile, err := t.CaptureToFile()
+	capturedFile, err := t.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -35,9 +36,9 @@ func (t *Top) Run() (Result, error) {
 	return t.UploadCapturedFile(capturedFile), nil
 }
 
-// CaptureToFile captures the ps to a file and returns it
-func (t *Top) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(topOutputPath)
+// CaptureToFile captures top to a file in cctx.Dir and returns it
+func (t *Top) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, topOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -111,7 +112,11 @@ func (t *Top) captureOutput(f *os.File) error {
 // UploadCapturedFile sends the file data to the endpoint using the service key "top".
 func (t *Top) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(t.Endpoint(), "top", file)
-	return Result{Msg: msg, Ok: ok}
+	return Result{
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=top", UploadPolicy{}),
+	}
 }
 
 // TopH captures "top -H" (threads) data for a specific process.
@@ -124,7 +129,7 @@ type TopH struct {
 // Run captures the "top -H "output (with fallback if needed)
 // and then returns a Result.
 // (Note that unlike Top, TopH does not upload the captured file.)
-func (t *TopH) Run() (Result, error) {
+func (t *TopH) Run(cctx CaptureContext) (Result, error) {
 	// If the primary topH command isn’t configured, skip capturing.
 	if len(executils.TopH) == 0 {
 		return Result{Msg: "skipped capturing TopH", Ok: false}, nil
@@ -137,7 +142,7 @@ func (t *TopH) Run() (Result, error) {
 
 	logger.Log("Collection of top dash H data started for PID %d.", t.Pid)
 
-	capturedFile, err := t.CaptureToFile()
+	capturedFile, err := t.CaptureToFile(cctx)
 	if err != nil {
 		return Result{Msg: err.Error(), Ok: false}, err
 	}
@@ -148,11 +153,11 @@ func (t *TopH) Run() (Result, error) {
 	return Result{Msg: fmt.Sprintf("captured top dash H data to %s", capturedFile.Name()), Ok: true}, nil
 }
 
-// CaptureToFile creates an output file named "topdashH.<N>.out", writes the
+// CaptureToFile creates an output file named "topdashH.<N>.out" in cctx.Dir, writes the
 // command output into it (with fallback if needed), syncs the file and returns it.
-func (t *TopH) CaptureToFile() (*os.File, error) {
+func (t *TopH) CaptureToFile(cctx CaptureContext) (*os.File, error) {
 	fileName := fmt.Sprintf("topdashH.%d.out", t.N)
-	file, err := os.Create(fileName)
+	file, err := os.Create(filepath.Join(cctx.Dir, fileName))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}

@@ -94,7 +94,8 @@ func resolveDotnetToolForPid(pid int) (DotnetToolResolution, error) {
 }
 
 // executeDotnetTool runs the configured .NET tool executable with the given arguments
-// and captures the output to a file. Returns the file handle and any error.
+// and captures the output to a file. outputPath is absolute, and the tool runs in its
+// directory. Returns the file handle and any error.
 func executeDotnetTool(pid int, args []string, outputPath string) (*os.File, error) {
 	toolResolution, err := resolveDotnetToolForPid(pid)
 	if err != nil {
@@ -107,7 +108,7 @@ func executeDotnetTool(pid int, args []string, outputPath string) (*os.File, err
 	logger.Log("Executing dotnet tool: %v", cmdArgs)
 
 	// Execute the command and capture output to file
-	cmd, err := executils.CommandStartInBackground(cmdArgs)
+	cmd, err := executils.CommandStartInBackground(cmdArgs, executils.DirHooker{Dir: filepath.Dir(outputPath)})
 	if err != nil {
 		return nil, wrapDotnetToolStartError(err, cmdArgs)
 	}

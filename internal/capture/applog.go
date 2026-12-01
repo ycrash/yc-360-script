@@ -31,7 +31,7 @@ type AppLog struct {
 // It processes each path as a glob pattern, capturing logs from all matching files.
 // Supports files, directories, and glob patterns.
 // Returns a summary Result of all operations and any errors encountered.
-func (al *AppLog) Run() (Result, error) {
+func (al *AppLog) Run(cctx CaptureContext) (Result, error) {
 	pathStrings := make([]string, len(al.Paths))
 	for i, path := range al.Paths {
 		pathStrings[i] = string(path)
@@ -55,7 +55,7 @@ func (al *AppLog) Run() (Result, error) {
 	for _, filePath := range expandedPaths {
 		logger.Debug().Msgf("AppLog: expanded path: %s", filePath)
 
-		r, err := al.CaptureSingleAppLog(filePath)
+		r, err := al.CaptureSingleAppLog(cctx, filePath)
 		results = append(results, r)
 		errs = append(errs, err)
 	}
@@ -65,9 +65,9 @@ func (al *AppLog) Run() (Result, error) {
 
 // CaptureSingleAppLog processes a single log file at the given filepath.
 // It handles both compressed and uncompressed files, copies the content
-// to a unique destination file, and posts the data to a configured endpoint.
+// to a unique destination file in cctx.Dir, and posts the data to a configured endpoint.
 // Returns a Result indicating success/failure and any error encountered.
-func (al *AppLog) CaptureSingleAppLog(filePath string) (Result, error) {
+func (al *AppLog) CaptureSingleAppLog(cctx CaptureContext, filePath string) (Result, error) {
 	src, err := os.Open(filePath)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to open applog %q: %w", filePath, err)
@@ -82,7 +82,7 @@ func (al *AppLog) CaptureSingleAppLog(filePath string) (Result, error) {
 
 	// Create a new file with a unique name to store the processed log content
 	// Example: 1.appLogs.abc.log
-	dstPath := generateUniqueLogPath(fileBaseName)
+	dstPath := generateUniqueLogPath(cctx.Dir, fileBaseName)
 	dst, err := os.Create(dstPath)
 
 	if err != nil {
@@ -103,18 +103,18 @@ func (al *AppLog) CaptureSingleAppLog(filePath string) (Result, error) {
 	data := buildPostData(fileBaseName, fileExt, isCompressed)
 	msg, ok := PostData(al.Endpoint(), data, dst)
 
-	return Result{Msg: msg, Ok: ok}, nil
+	return Result{Msg: msg, Ok: ok, Artifacts: newArtifact(dst, "dt="+data, UploadPolicy{})}, nil
 }
 
-// generateUniqueLogPath creates a unique file path for storing the log content.
+// generateUniqueLogPath creates a unique file path in dir for storing the log content.
 // It appends a sequential number to the base filename until it finds an unused path.
 // Returns the generated unique path as a string.
-func generateUniqueLogPath(baseFileName string) string {
+func generateUniqueLogPath(dir, baseFileName string) string {
 	counter := 1
 	for {
 		// Generate a unique filename by appending the sequential number
 		// Example: 1.appLogs.abc.log
-		path := fmt.Sprintf("%d.appLogs.%s", counter, baseFileName)
+		path := filepath.Join(dir, fmt.Sprintf("%d.appLogs.%s", counter, baseFileName))
 		if !fileExists(path) {
 			return path
 		}
@@ -176,8 +176,10 @@ func summarizeResults(results []Result, errs []error) (Result, error) {
 	hasSuccess := false // Track if any operation succeeded
 
 	var lastErr error
+	var artifacts []Artifact
 	for i, r := range results {
 		fmt.Fprintf(&buf, "Msg: %s\nOk: %t", r.Msg, r.Ok)
+		artifacts = append(artifacts, r.Artifacts...)
 
 		if r.Ok {
 			hasSuccess = true
@@ -194,14 +196,16 @@ func summarizeResults(results []Result, errs []error) (Result, error) {
 	// Only return error if nothing succeeded - partial success is still success
 	if !hasSuccess && lastErr != nil {
 		return Result{
-			Msg: buf.String(),
-			Ok:  false,
+			Msg:       buf.String(),
+			Ok:        false,
+			Artifacts: artifacts,
 		}, lastErr
 	}
 
 	return Result{
-		Msg: buf.String(),
-		Ok:  hasSuccess,
+		Msg:       buf.String(),
+		Ok:        hasSuccess,
+		Artifacts: artifacts,
 	}, nil
 }
 

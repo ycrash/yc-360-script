@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/logger"
@@ -19,7 +20,7 @@ type Kernel struct {
 
 // Run executes the kernel capture process and uploads the captured file
 // to the specified endpoint.
-func (k *Kernel) Run() (Result, error) {
+func (k *Kernel) Run(cctx CaptureContext) (Result, error) {
 	if executils.KernelParam == nil {
 		return Result{
 			Msg: "skipped capturing Kernel",
@@ -27,7 +28,7 @@ func (k *Kernel) Run() (Result, error) {
 		}, nil
 	}
 
-	capturedFile, err := k.CaptureToFile()
+	capturedFile, err := k.CaptureToFile(cctx)
 	if err != nil {
 		return Result{
 			Msg: err.Error(),
@@ -40,10 +41,10 @@ func (k *Kernel) Run() (Result, error) {
 	return result, nil
 }
 
-// CaptureToFile creates a new file and captures kernel information into it.
+// CaptureToFile creates a new file in cctx.Dir and captures kernel information into it.
 // The function handles file creation and ensures proper cleanup in case of errors.
-func (k *Kernel) CaptureToFile() (*os.File, error) {
-	file, err := os.Create(kernelOutputPath)
+func (k *Kernel) CaptureToFile(cctx CaptureContext) (*os.File, error) {
+	file, err := os.Create(filepath.Join(cctx.Dir, kernelOutputPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create output file: %w", err)
 	}
@@ -90,8 +91,9 @@ func (k *Kernel) captureOutput(w io.Writer) error {
 func (k *Kernel) UploadCapturedFile(file *os.File) Result {
 	msg, ok := PostData(k.Endpoint(), "kernel", file)
 	return Result{
-		Msg: msg,
-		Ok:  ok,
+		Msg:       msg,
+		Ok:        ok,
+		Artifacts: newArtifact(file, "dt=kernel", UploadPolicy{}),
 	}
 }
 

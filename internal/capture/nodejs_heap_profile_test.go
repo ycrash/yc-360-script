@@ -78,10 +78,10 @@ func exitedPid(t *testing.T) int {
 //     Mode, without an error and without uploading anything.
 func TestNodeHeapProfileUnavailableInSignalMode(t *testing.T) {
 	uploads := newHeapProfileUploads(t)
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: &NodeCaptureContext{Mode: NodeCaptureModeSignal}, OutDir: t.TempDir()}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: &NodeCaptureContext{Mode: NodeCaptureModeSignal}}
 	task.SetEndpoint(uploads.URL + "?de=test")
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{Dir: t.TempDir()})
 
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -114,10 +114,10 @@ func TestNodeHeapProfileSkippedWhenHookIsNotLoaded(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			uploads := newHeapProfileUploads(t)
 			outDir := t.TempDir()
-			task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: ctx, OutDir: outDir}
+			task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: ctx}
 			task.SetEndpoint(uploads.URL + "?de=test")
 
-			res, err := task.Run()
+			res, err := task.Run(CaptureContext{Dir: outDir})
 
 			if err != nil {
 				t.Fatalf("Run: %v", err)
@@ -148,9 +148,9 @@ func TestNodeHeapProfileSkippedWhenHookIsNotLoaded(t *testing.T) {
 func TestNodeHeapProfileProcessGone(t *testing.T) {
 	pid := exitedPid(t)
 	ctx := &NodeCaptureContext{PID: pid, Mode: NodeCaptureModeHook, Client: &NodeHookClient{PID: pid}}
-	task := &NodeHeapProfile{Pid: pid, Ctx: ctx, OutDir: t.TempDir()}
+	task := &NodeHeapProfile{Pid: pid, Ctx: ctx}
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{Dir: t.TempDir()})
 
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -318,10 +318,10 @@ setInterval(keepAllocating, 20);
 
 	uploads := newHeapProfileUploads(t)
 	outDir := t.TempDir()
-	task := &NodeHeapProfile{Pid: pid, Ctx: ctx, OutDir: outDir}
+	task := &NodeHeapProfile{Pid: pid, Ctx: ctx}
 	task.SetEndpoint(uploads.URL + "?de=test")
 
-	res, err := task.Run()
+	res, err := task.Run(CaptureContext{Dir: outDir})
 
 	if err != nil {
 		t.Fatalf("Run: %v", err)

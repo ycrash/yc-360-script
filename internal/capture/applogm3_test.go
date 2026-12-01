@@ -2,6 +2,7 @@ package capture
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"yc-agent/internal/config"
@@ -35,7 +36,7 @@ func TestAppLogM3_CaptureSingleAppLog_Initialization(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	// Call CaptureSingleAppLog for the first time.
-	result, err := appLog.CaptureSingleAppLog(filename, 123)
+	result, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 	assert.Contains(t, result.Msg, "initialized read position", "should indicate initialization")
 	assert.True(t, result.Ok)
@@ -71,7 +72,7 @@ func TestAppLogM3_CaptureSingleAppLog_ReadNewContent(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	// First call initializes the read position.
-	res, err := appLog.CaptureSingleAppLog(filename, 123)
+	res, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 	assert.Contains(t, res.Msg, "initialized read position")
 
@@ -88,7 +89,7 @@ func TestAppLogM3_CaptureSingleAppLog_ReadNewContent(t *testing.T) {
 	require.NoError(t, err)
 
 	// Second call should copy only the appended content.
-	_, err = appLog.CaptureSingleAppLog(filename, 123)
+	_, err = appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 
 	// Find the new destination file created.
@@ -138,7 +139,7 @@ func TestCaptureSingleAppLog_Truncated(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	// First call initializes the read position.
-	res, err := appLog.CaptureSingleAppLog(filename, 123)
+	res, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 	assert.Contains(t, res.Msg, "initialized read position")
 
@@ -147,7 +148,7 @@ func TestCaptureSingleAppLog_Truncated(t *testing.T) {
 	require.NoError(t, os.WriteFile(filename, []byte(truncatedContent), 0644))
 
 	// Second call should detect truncation and reset the read position to 0, then copy the new content.
-	_, err = appLog.CaptureSingleAppLog(filename, 123)
+	_, err = appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, filename, 123)
 	require.NoError(t, err)
 
 	// Find the new destination file.
@@ -185,7 +186,7 @@ func TestCaptureSingleAppLog_FileNotFound(t *testing.T) {
 	appLog := NewAppLogM3()
 
 	nonExistent := "nonexistent.log"
-	result, err := appLog.CaptureSingleAppLog(nonExistent, 123)
+	result, err := appLog.CaptureSingleAppLog(CaptureContext{Dir: tmpDir}, nonExistent, 123)
 	require.Error(t, err, "should return an error when file does not exist")
 	assert.Contains(t, err.Error(), "failed to stat applog", "error should mention stat failure")
 
@@ -218,13 +219,37 @@ func TestAppLogM3_Run(t *testing.T) {
 	}
 
 	// Run the capture.
-	result, err := appLog.Run()
+	result, err := appLog.Run(CaptureContext{})
 	require.NoError(t, err)
 
 	// Since these files are encountered for the first time, they should be initialized.
 	assert.Contains(t, result.Msg, file1, "result message should mention first log file")
 	assert.Contains(t, result.Msg, file2, "result message should mention second log file")
 	assert.True(t, result.Ok, "result should indicate success")
+
+	assert.Empty(t, result.Artifacts, "first sighting only records the read position")
+
+	// New content on the second run is captured and reported per file.
+	for _, f := range []string{file1, file2} {
+		fh, err := os.OpenFile(f, os.O_APPEND|os.O_WRONLY, 0644)
+		require.NoError(t, err)
+		_, err = fh.WriteString("more\n")
+		require.NoError(t, err)
+		require.NoError(t, fh.Close())
+	}
+	outDir := t.TempDir()
+	result, err = appLog.Run(CaptureContext{Dir: outDir})
+	require.NoError(t, err)
+
+	require.Len(t, result.Artifacts, 2, "one artifact per captured log")
+	gotLogNames := []string{}
+	for _, a := range result.Artifacts {
+		assert.Equal(t, "applog", a.DataType)
+		assert.Equal(t, "1000", a.Params["pid"])
+		assert.Equal(t, outDir, filepath.Dir(a.Path), "copies go to cctx.Dir")
+		gotLogNames = append(gotLogNames, a.Params["logName"])
+	}
+	assert.ElementsMatch(t, []string{file1, file2}, gotLogNames)
 }
 
 // TestRun_InvalidGlob tests that an invalid glob pattern is handled appropriately.
@@ -242,7 +267,7 @@ func TestRun_InvalidGlob(t *testing.T) {
 		1000: {"["},
 	}
 
-	result, err := appLog.Run()
+	result, err := appLog.Run(CaptureContext{})
 	// A path that matches nothing is reported in the result, not as an error.
 	require.NoError(t, err)
 	assert.False(t, result.Ok, "result should indicate failure")

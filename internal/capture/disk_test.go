@@ -25,7 +25,8 @@ func TestDisk_CaptureToFile(t *testing.T) {
 
 	// Run the capture
 	d := &Disk{}
-	file, err := d.CaptureToFile()
+	dir := t.TempDir()
+	file, err := d.CaptureToFile(CaptureContext{Dir: dir})
 	require.NoError(t, err, "CaptureToFile should not return error")
 	defer file.Close()
 
@@ -34,5 +35,5 @@ func TestDisk_CaptureToFile(t *testing.T) {
 	require.NoError(t, err, "Failed to get file info")
 
 	assert.Greater(t, fileInfo.Size(), int64(0), "Captured file should not be empty")
-	assert.Equal(t, "disk.out", filepath.Base(file.Name()), "Output file should be named 'disk.out'")
+	assert.Equal(t, filepath.Join(dir, "disk.out"), file.Name(), "Output file should be disk.out in cctx.Dir")
 }

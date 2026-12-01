@@ -55,11 +55,12 @@ func TestNetStat_Run(t *testing.T) {
 	ns := &NetStat{sleepBetweenCaptures: 1 * time.Millisecond}
 
 	// Run the capture
-	result, err := ns.Run()
+	dir := t.TempDir()
+	result, err := ns.Run(CaptureContext{Dir: dir})
 	require.NoError(t, err, "Run() should not return error")
 
 	// Verify output file existence and content
-	outputPath := filepath.Join(tmpDir, netStatOutputPath)
+	outputPath := filepath.Join(dir, netStatOutputPath)
 	_, err = os.Stat(outputPath)
 	require.NoError(t, err, "output file should exist at %s", netStatOutputPath)
 

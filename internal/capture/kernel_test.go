@@ -71,7 +71,8 @@ func TestKernel_CaptureToFile(t *testing.T) {
 
 			// Run the capture
 			k := &Kernel{}
-			file, err := k.CaptureToFile()
+			dir := t.TempDir()
+			file, err := k.CaptureToFile(CaptureContext{Dir: dir})
 
 			// Check error condition
 			if tc.expectedError {
@@ -99,7 +100,7 @@ func TestKernel_CaptureToFile(t *testing.T) {
 			if tc.checkContents {
 				assert.Greater(t, fileInfo.Size(), int64(0), "Captured file should not be empty")
 			}
-			assert.Equal(t, "kernel.out", filepath.Base(file.Name()), "Output file should be named 'kernel.out'")
+			assert.Equal(t, filepath.Join(dir, "kernel.out"), file.Name(), "Output file should be kernel.out in cctx.Dir")
 		})
 	}
 }

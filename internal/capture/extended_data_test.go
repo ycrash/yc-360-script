@@ -116,7 +116,8 @@ func TestExtendedData_Run_Success(t *testing.T) {
 	ed.SetEndpoint(server.URL + "/ycrash-receiver?de=localhost")
 
 	// Step 5: Run the script
-	result, err := ed.Run()
+	outDir := t.TempDir()
+	result, err := ed.Run(CaptureContext{Dir: outDir})
 	if err != nil {
 		logPath := filepath.Join(testDir, "script_execution.log")
 		if logContent, readErr := os.ReadFile(logPath); readErr == nil {
@@ -126,6 +127,14 @@ func TestExtendedData_Run_Success(t *testing.T) {
 	}
 	if !result.Ok {
 		t.Fatalf("Run not OK: %s", result.Msg)
+	}
+	if len(result.Artifacts) == 0 {
+		t.Errorf("expected one artifact per uploaded ed- file, got none")
+	}
+	for _, a := range result.Artifacts {
+		if a.DataType != "ed" || !strings.HasPrefix(a.Params["fileName"], "ed-") || filepath.Dir(a.Path) != outDir {
+			t.Errorf("unexpected extended-data artifact, want ed- files in %s: %+v", outDir, a)
+		}
 	}
 
 	// Step 6: Check if output file was created
@@ -155,7 +164,7 @@ func TestExtendedData_Run_ScriptTimeout(t *testing.T) {
 	}
 
 	// Step 4: Run the script and expect timeout
-	_, err = ed.Run()
+	_, err = ed.Run(CaptureContext{})
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Errorf("expected timeout error, got: %v", err)
 	}
@@ -198,7 +207,7 @@ func TestExtendedData_Run_FolderDeleting(t *testing.T) {
 	ed.SetEndpoint(server.URL + "/ycrash-receiver?de=localhost")
 
 	// Step 5: Run the script
-	ed.Run()
+	ed.Run(CaptureContext{})
 
 	// Step 6: Assert hello.txt still exists
 	if _, err := os.Stat(helloFilePath); os.IsNotExist(err) {
@@ -235,7 +244,7 @@ func TestExtendedData_Run_ScriptFolderSameAsDataFolder(t *testing.T) {
 	ed.SetEndpoint(server.URL + "/ycrash-receiver?de=localhost")
 
 	// Step 5: Run the script
-	result, _ := ed.Run()
+	result, _ := ed.Run(CaptureContext{})
 	if !result.Ok {
 		t.Fatalf("Run not OK: %s", result.Msg)
 	}
@@ -257,7 +266,7 @@ func TestExtendedData_Run_EmptyDataFolder(t *testing.T) {
 	}
 
 	// Step 3: Run the script
-	result, err := ed.Run()
+	result, err := ed.Run(CaptureContext{})
 	fmt.Printf("result msg->%s", result.Msg)
 
 	if result.Ok {
@@ -285,7 +294,7 @@ func TestExtendedData_Run_EmptyScript(t *testing.T) {
 	}
 
 	// Step 3: Run the script
-	result, err := ed.Run()
+	result, err := ed.Run(CaptureContext{})
 	if result.Ok {
 		t.Fatalf("Run should not be OK: %s", result.Msg)
 	}
@@ -324,7 +333,7 @@ func TestExtendedData_Run_RelativePath(t *testing.T) {
 	ed.SetEndpoint(server.URL + "/ycrash-receiver?de=localhost")
 
 	// Step 5: Run the script
-	result, err := ed.Run()
+	result, err := ed.Run(CaptureContext{})
 	if err != nil {
 		logPath := filepath.Join(testDir, "script_execution.log")
 		if logContent, readErr := os.ReadFile(logPath); readErr == nil {
