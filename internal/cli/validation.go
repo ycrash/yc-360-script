@@ -93,8 +93,10 @@ func validate() error {
 		}
 	}
 
-	// JAVA_HOME validation (only relevant for Java targets).
-	if appRuntime != "dotnet" && appRuntime != "nodejs" {
+	// JAVA_HOME validation (only relevant for Java targets). A database run
+	// without -p captures no process, so it needs no JDK.
+	databaseOnly := config.GlobalConfig.DBTargetConfigured() && len(config.GlobalConfig.Pid) == 0
+	if appRuntime != "dotnet" && appRuntime != "nodejs" && !databaseOnly {
 		if len(config.GlobalConfig.JavaHomePath) < 1 {
 			config.GlobalConfig.JavaHomePath = os.Getenv("JAVA_HOME")
 		}
@@ -132,6 +134,48 @@ func validate() error {
 			for _, w := range warnings {
 				logger.Warn().Msg(w)
 			}
+		}
+	}
+
+	if config.GlobalConfig.Postgres.IsConfigured() && config.GlobalConfig.MySQL.IsConfigured() {
+		logger.Error().Msgf("%v", config.ErrBothDatabaseTargets)
+		return ErrInvalidArgumentCantContinue
+	}
+
+	if config.GlobalConfig.DBTargetConfigured() {
+		// Only a database block's config file holds credentials.
+		if err := config.CheckConfigFilePermissions(config.GlobalConfig.ConfigPath); err != nil {
+			logger.Error().Msgf("%v", err)
+			return ErrInvalidArgumentCantContinue
+		}
+	}
+
+	// An M3 run keeps the 2h cap even when -onlyCapture survives, as it does alongside -p.
+	localOnly := config.GlobalConfig.OnlyCapture && !config.GlobalConfig.M3
+
+	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
+		warnings, err := pg.ValidateFor(localOnly)
+
+		for _, w := range warnings {
+			logger.Warn().Msg(w)
+		}
+
+		if err != nil {
+			logger.Error().Msgf("invalid postgres configuration: %v", err)
+			return ErrInvalidArgumentCantContinue
+		}
+	}
+
+	if my := config.GlobalConfig.MySQL; my.IsConfigured() {
+		warnings, err := my.ValidateFor(localOnly)
+
+		for _, w := range warnings {
+			logger.Warn().Msg(w)
+		}
+
+		if err != nil {
+			logger.Error().Msgf("invalid mysql configuration: %v", err)
+			return ErrInvalidArgumentCantContinue
 		}
 	}
 
@@ -186,7 +230,9 @@ const m3DocsHint = "See https://docs.ycrash.io/yc-360/launch-modes/m3-mode.html"
 func validateM3() error {
 	// The yCrash server only acts on the PIDs these tokens match, so without
 	// them M3 would upload host data forever and never capture an application.
-	if len(config.GlobalConfig.ProcessTokens) == 0 {
+	// Database monitoring polls the database block's target instead, and
+	// agent.Run refuses tokens alongside a database block.
+	if len(config.GlobalConfig.ProcessTokens) == 0 && !config.GlobalConfig.DBTargetConfigured() {
 		return invalidArg("M3 mode needs at least one process token to know which application to monitor. Add -processTokens (for example -processTokens java) or processTokens: in the YAML config file. %s", m3DocsHint)
 	}
 	// A token matches when its text appears in a process's command line, so a

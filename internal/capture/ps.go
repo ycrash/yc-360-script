@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/logger"
@@ -15,6 +16,13 @@ const psOutputPath = "ps.out"
 // PS handles the capture of process status data.
 type PS struct {
 	Capture
+
+	// sleepBetweenCaptures spaces the snapshots out. Zero is back to back - what
+	// every application capture does: three readings of the same instant.
+	sleepBetweenCaptures time.Duration
+
+	// stop cuts the gap short on teardown; nil waits it out.
+	stop <-chan struct{}
 }
 
 // NewPS creates a new PS capture instance.
@@ -89,6 +97,10 @@ func (p *PS) captureOutput(f *os.File) error {
 
 	// Use the determined PS command for all subsequent iterations
 	for i := 2; i < iterations; i++ {
+		if !snapshotGapElapsed(p.sleepBetweenCaptures, p.stop) {
+			return nil
+		}
+
 		if _, err := fmt.Fprintf(f, "\n%s\n", executils.NowString()); err != nil {
 			return fmt.Errorf("failed to write timestamp: %w", err)
 		}

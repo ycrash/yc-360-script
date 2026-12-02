@@ -1,24 +1,17 @@
 package ondemand
 
 import (
-	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
+	"context"
 	"os"
-	"sync"
 	"testing"
 	"time"
 	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/executils"
+	"yc-agent/internal/config"
+	"yc-agent/internal/fakeserver"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-)
-
-const (
-	api  = "tier1app@12312-12233-1442134-112"
-	host = "https://test.gceasy.io"
 )
 
 func TestFindGCLog(t *testing.T) {
@@ -88,41 +81,8 @@ func TestFindGCLog(t *testing.T) {
 }
 
 func TestPostData(t *testing.T) {
-	// Track received requests for assertions
-	var mu sync.Mutex
-	receivedRequests := make(map[string]struct {
-		method   string
-		bodySize int
-	})
-
-	// Create mock HTTP server
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Read body to get size
-		body, _ := io.ReadAll(r.Body)
-		defer r.Body.Close()
-
-		// Extract dt parameter
-		dt := r.URL.Query().Get("dt")
-
-		mu.Lock()
-		receivedRequests[dt] = struct {
-			method   string
-			bodySize int
-		}{
-			method:   r.Method,
-			bodySize: len(body),
-		}
-		mu.Unlock()
-
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("success"))
-	}))
-	defer server.Close()
-
-	// Build endpoint using mock server URL
-	timestamp := time.Now().Format("2006-01-02T15-04-05")
-	parameters := fmt.Sprintf("de=%s&ts=%s", capture.GetOutboundIP().String(), timestamp)
-	endpoint := fmt.Sprintf("%s/ycrash-receiver?apiKey=%s&%s", server.URL, api, parameters)
+	srv := fakeserver.Start(t, fakeserver.Options{})
+	useFakeServer(t, srv)
 
 	// Test data files - path relative to ondemand package
 	testFiles := []struct {
@@ -144,38 +104,52 @@ func TestPostData(t *testing.T) {
 			require.NoError(t, err, "Failed to open test file: %s", tf.path)
 			defer file.Close()
 
-			msg, ok := capture.PostData(endpoint, tf.dtType, file)
+			msg, ok := capture.PostData(srv.URLFor(fakeserver.Receiver), tf.dtType, file)
 			assert.True(t, ok, "PostData failed for %s: %s", tf.dtType, msg)
 		})
 	}
 
-	// Verify all requests were received correctly
-	mu.Lock()
-	defer mu.Unlock()
+	received := map[string]fakeserver.Request{}
+	for _, r := range srv.Requests() {
+		received[r.DT] = r
+	}
 
 	for _, tf := range testFiles {
-		req, exists := receivedRequests[tf.dtType]
+		req, exists := received[tf.dtType]
 		assert.True(t, exists, "Request for dt=%s was not received", tf.dtType)
 		if exists {
-			assert.Equal(t, "POST", req.method, "Expected POST method for dt=%s", tf.dtType)
-			assert.Greater(t, req.bodySize, 0, "Expected non-empty body for dt=%s", tf.dtType)
+			assert.Equal(t, "POST", req.Method, "Expected POST method for dt=%s", tf.dtType)
+			assert.Greater(t, req.Bytes, int64(0), "Expected non-empty body for dt=%s", tf.dtType)
 		}
 	}
+
+	assert.Empty(t, srv.Violations())
 }
 
 func TestWriteMetaInfo(t *testing.T) {
-	// Skip: Test makes external HTTP calls to test.gceasy.io which is flaky in CI.
-	// This is an integration test that should be run manually or in a dedicated integration test suite.
-	t.Skip("Skipping: test makes external HTTP calls to test.gceasy.io")
-
-	timestamp := time.Now().Format("2006-01-02T15-04-05")
-	parameters := fmt.Sprintf("de=%s&ts=%s", capture.GetOutboundIP().String(), timestamp)
-	endpoint := fmt.Sprintf("%s/ycrash-receiver?apiKey=%s&%s", host, api, parameters)
-	msg, ok, err := writeMetaInfo(t.TempDir(), 11111, "test", endpoint, "tag1")
-	if err != nil || !ok {
-		t.Fatal(err, msg)
+	javaHome := os.Getenv("JAVA_HOME")
+	if javaHome == "" {
+		t.Skip("needs a JDK: JAVA_HOME is unset")
 	}
-	t.Log(msg, ok)
+
+	srv := fakeserver.Start(t, fakeserver.Options{})
+	useFakeServer(t, srv)
+	config.GlobalConfig.JavaHomePath = javaHome
+
+	msg, ok, err := writeMetaInfo(t.TempDir(), 11111, "test", srv.URLFor(fakeserver.Receiver), "tag1")
+	require.NoError(t, err)
+	require.True(t, ok, msg)
+
+	requests := srv.Requests()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "meta", requests[0].DT)
+
+	body, err := requests[0].Body()
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "processId=11111\nappName=test\n")
+	assert.Regexp(t, `(?m)^javaVersion=\S`, string(body))
+	assert.Regexp(t, `(?m)^tags=.*tag1`, string(body))
+	assert.Empty(t, srv.Violations())
 }
 
 func TestComputeSystemTags(t *testing.T) {
@@ -183,22 +157,31 @@ func TestComputeSystemTags(t *testing.T) {
 		name              string
 		appRuntime        string
 		nodejsCaptureMode string
+		databaseTag       string
 		expected          string
 	}{
-		{"dotnet", "dotnet", "", ".net"},
-		{"dotnet ignores capture mode", "dotnet", "signal", ".net"},
-		{"nodejs default hook mode (empty config)", "nodejs", "", "nodejs,hook-mode"},
-		{"nodejs explicit hook mode", "nodejs", "hook", "nodejs,hook-mode"},
-		{"nodejs signal mode", "nodejs", "signal", "nodejs,signal-mode"},
-		{"nodejs signal mode is case/whitespace insensitive", "nodejs", "  SIGNAL  ", "nodejs,signal-mode"},
-		{"nodejs unrecognized capture mode falls back to hook", "nodejs", "bogus", "nodejs,hook-mode"},
-		{"java default runtime", "java", "", ""},
-		{"unknown/empty appRuntime", "", "", ""},
+		{"dotnet", "dotnet", "", "", ".net"},
+		{"dotnet ignores capture mode", "dotnet", "signal", "", ".net"},
+		{"nodejs default hook mode (empty config)", "nodejs", "", "", "nodejs,hook-mode"},
+		{"nodejs explicit hook mode", "nodejs", "hook", "", "nodejs,hook-mode"},
+		{"nodejs signal mode", "nodejs", "signal", "", "nodejs,signal-mode"},
+		{"nodejs signal mode is case/whitespace insensitive", "nodejs", "  SIGNAL  ", "", "nodejs,signal-mode"},
+		{"nodejs unrecognized capture mode falls back to hook", "nodejs", "bogus", "", "nodejs,hook-mode"},
+		{"java default runtime", "java", "", "", ""},
+		{"unknown/empty appRuntime", "", "", "", ""},
+
+		{"database-only run", "java", "", "postgres", "postgres"},
+		{"database-only run, unknown runtime", "", "", "postgres", "postgres"},
+
+		{"postgres alongside a nodejs capture merges", "nodejs", "signal", "postgres", "nodejs,signal-mode,postgres"},
+		{"postgres alongside a dotnet capture merges", "dotnet", "", "postgres", ".net,postgres"},
+
+		{"mysql database-only run", "", "", "mysql", "mysql"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, computeSystemTags(tt.appRuntime, tt.nodejsCaptureMode))
+			assert.Equal(t, tt.expected, computeSystemTags(tt.appRuntime, tt.nodejsCaptureMode, tt.databaseTag))
 		})
 	}
 }
@@ -331,4 +314,34 @@ func TestAllPossibleGCPath(t *testing.T) {
 	cmdLine = "ProcessId java  -Xlog:gc*=debug:stdout -Xlog:gc*=info:file=/tmp/gc.log:noforcetty -Xms2g -Xmx4g -Xss40m -Duser.language=en -Duser.country=en_US -DhprofStrictnessWarning=true -DlogDir=\"D:\tier1appdevelopment\" -DuploadDir=\"D:\tier1appdevelopment\" -DonlyTroubleshootingReport=true -Dapp=yc -jar webapp-runner.jar -AconnectionTimeout=3600000 --secure-error-report-valve --port 8080 yc.war  11232"
 	logFile = ExtractGCLogPathFromCmdline(cmdLine)
 	assert.Equal(t, expected, logFile)
+}
+
+func TestFullCaptureDoesNotStartOnceStopped(t *testing.T) {
+	t.Cleanup(func() { stopping, stop = context.WithCancel(context.Background()) })
+
+	dir := t.TempDir()
+	previous, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(dir))
+	t.Cleanup(func() { os.Chdir(previous) })
+
+	Stop()
+
+	assert.Empty(t, FullCapture(0, "", false, "", ""))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "no capture directory: the capture never began")
+
+	waited := make(chan struct{})
+	go func() {
+		Wg.Wait()
+		close(waited)
+	}()
+
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a capture that did not start is still counted, and Shutdown would wait on it forever")
+	}
 }

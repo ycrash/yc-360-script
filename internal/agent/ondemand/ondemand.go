@@ -2,6 +2,7 @@ package ondemand
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -34,7 +35,37 @@ import (
 	ps "github.com/shirou/gopsutil/v3/process"
 )
 
+// Wg counts captures in flight, upload and cleanup included.
 var Wg sync.WaitGroup
+
+// stopping ends on Stop: a database window in flight closes early (status=cancelled)
+// and is still uploaded; no capture starts after it.
+var stopping, stop = context.WithCancel(context.Background())
+
+// startMu orders Stop against a capture's start, so none escapes Wg.
+var startMu sync.Mutex
+
+// Stop asks the captures in flight to end early, and keeps any more from starting.
+func Stop() {
+	startMu.Lock()
+	defer startMu.Unlock()
+
+	stop()
+}
+
+// start counts a capture in Wg, unless the run is stopping.
+func start() bool {
+	startMu.Lock()
+	defer startMu.Unlock()
+
+	if stopping.Err() != nil {
+		return false
+	}
+
+	Wg.Add(1)
+
+	return true
+}
 
 // CaptureOptions carries optional context from callers (e.g. M3) that have
 // additional information to pass into FullCapture.
@@ -44,6 +75,23 @@ type CaptureOptions struct {
 	// passes the directory of its cycle, which it has already chdir'd into, so
 	// the capture's artifacts go there. Empty means FullCapture uses its own.
 	Dir string
+
+	// SkipPostgres and SkipMySQL suppress the database capture for this call.
+	SkipPostgres bool
+	SkipMySQL    bool
+}
+
+// withSkipDatabase merges both flags into opts rather than replacing it, so M3's
+// DotnetAsyncGCPaths survives.
+func withSkipDatabase(opts []CaptureOptions) []CaptureOptions {
+	merged := CaptureOptions{}
+	if len(opts) > 0 {
+		merged = opts[0]
+	}
+	merged.SkipPostgres = true
+	merged.SkipMySQL = true
+
+	return []CaptureOptions{merged}
 }
 
 func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, timestamps []string, opts ...CaptureOptions) (rUrls []string, err error) {
@@ -95,7 +143,13 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 				timestamp = timestamps[i]
 			}
 
-			url := FullCapture(pid, name, hd, tags, timestamp, opts...)
+			// One database capture per run, on the first pid only.
+			captureOpts := opts
+			if i > 0 {
+				captureOpts = withSkipDatabase(opts)
+			}
+
+			url := FullCapture(pid, name, hd, tags, timestamp, captureOpts...)
 			if len(url) > 0 {
 				rUrls = append(rUrls, url)
 			}
@@ -105,7 +159,28 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 	return
 }
 
+// ProcessDatabase runs the database capture for the configured target. There is no
+// pid to pass: one run monitors one database, so the target is the configuration
+// itself, and PID 0 is the same no-process capture a one-shot database run takes.
+// opts passes on, so M3 can name the directory of its cycle.
+func ProcessDatabase(hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
+	if !config.GlobalConfig.DBTargetConfigured() {
+		logger.Log("No postgres: or mysql: block is configured, no action needed.")
+
+		return
+	}
+
+	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, "", opts...)
+}
+
 func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, opts ...CaptureOptions) (rUrl string) {
+	if !start() {
+		logger.Log("Stopping: the capture for pid %d is not started.", pid)
+
+		return
+	}
+	defer Wg.Done()
+
 	var err error
 	defer func() {
 		if err != nil {
@@ -174,9 +249,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 				}
 				// Cleanup capture dir
 				if config.GlobalConfig.DeferDelete {
-					Wg.Add(1)
 					defer func() {
-						defer Wg.Done()
 						err := RemoveDirWithRetry(captureDir)
 						if err != nil {
 							logger.Log("WARNING: Can not remove the current directory: %s", err)
@@ -275,8 +348,14 @@ Ignored errors: %v
 	gcPath := config.GlobalConfig.GCPath
 	tdPath := config.GlobalConfig.ThreadDumpPath
 	hdPath := config.GlobalConfig.HeapDumpPath
-	UpdatePaths(pid, &gcPath, &tdPath, &hdPath)
+
+	// A database-only run reaches FullCapture with no target process; pid-dependent work below is gated on this.
 	pidPassed := pid > 0
+
+	if pidPassed {
+		// Ungated, this would run the customer's gc/td/hdCaptureCmd against pid 0.
+		UpdatePaths(pid, &gcPath, &tdPath, &hdPath)
+	}
 
 	var dockerID string
 	if pidPassed {
@@ -341,116 +420,118 @@ Ignored errors: %v
 
 	appRuntime := config.GetAppRuntime(pid)
 
-	switch appRuntime {
-	case "dotnet":
-		// ------------------------------------------------------------------------------
-		//   				.NET runtime captures
-		// ------------------------------------------------------------------------------
-		logger.Log("Executing .NET runtime captures for PID %d...", pid)
+	// GetAppRuntime(0) defaults to "java"; without this guard a database-only run would spawn Java captures.
+	// appRuntime is declared above pidPassed since the heap-dump block below also reads it.
+	if pidPassed {
+		switch appRuntime {
+		case "dotnet":
+			// ------------------------------------------------------------------------------
+			//   				.NET runtime captures
+			// ------------------------------------------------------------------------------
+			logger.Log("Executing .NET runtime captures for PID %d...", pid)
 
-		// Capture .NET GC events: reuse async log if available, otherwise fresh capture.
-		dotnetGC := &capture.DotnetGC{
-			Pid:      pid,
-			Duration: 30,
-		}
-		if len(opts) > 0 && opts[0].DotnetAsyncGCPaths != nil {
-			if asyncPath, ok := opts[0].DotnetAsyncGCPaths[pid]; ok {
-				dotnetGC.AsyncLogPath = asyncPath
+			// Capture .NET GC events: reuse async log if available, otherwise fresh capture.
+			dotnetGC := &capture.DotnetGC{
+				Pid:      pid,
+				Duration: 30,
 			}
-		}
-		gc = goCapture(endpoint, capture.WrapRun(cctx, dotnetGC))
-
-		// Capture .NET heap statistics
-		hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.DotnetHeap{
-			Pid: pid,
-		}))
-
-		// Capture .NET thread dump
-		threadDump = goCapture(endpoint, capture.WrapRun(cctx, &capture.DotnetThread{
-			Pid: pid,
-		}))
-	case "nodejs":
-		// ------------------------------------------------------------------------------
-		//   				Node.js runtime captures
-		// ------------------------------------------------------------------------------
-		logger.Log("Executing Node.js runtime captures for PID %d...", pid)
-
-		nodeCtx := capture.ResolveNodeCapture(pid)
-
-		if capture.NodeHasTraceGCFlag(pid) {
-			if stdoutPath, err := capture.ResolveNodeGCStdoutPath(pid); err == nil && stdoutPath != "" {
-				gcPath = stdoutPath
+			if len(opts) > 0 && opts[0].DotnetAsyncGCPaths != nil {
+				if asyncPath, ok := opts[0].DotnetAsyncGCPaths[pid]; ok {
+					dotnetGC.AsyncLogPath = asyncPath
+				}
 			}
-		}
+			gc = goCapture(endpoint, capture.WrapRun(cctx, dotnetGC))
 
-		// GC log (continuous split, or on-demand dumpGC fallback).
-		gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeGC{
-			Pid: pid,
-			Ctx: nodeCtx,
-		}))
+			// Capture .NET heap statistics
+			hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.DotnetHeap{
+				Pid: pid,
+			}))
 
-		// Process overview.
-		nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"PROCESS OVERVIEW", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeProcessOverview{
-			Pid: pid,
-			Ctx: nodeCtx,
-		}))})
+			// Capture .NET thread dump
+			threadDump = goCapture(endpoint, capture.WrapRun(cctx, &capture.DotnetThread{
+				Pid: pid,
+			}))
+		case "nodejs":
+			// ------------------------------------------------------------------------------
+			//   				Node.js runtime captures
+			// ------------------------------------------------------------------------------
+			logger.Log("Executing Node.js runtime captures for PID %d...", pid)
 
-		// Heap summary (heap substitute).
-		hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapSummary{
-			Pid: pid,
-			Ctx: nodeCtx,
-		}))
+			nodeCtx := capture.ResolveNodeCapture(pid)
 
-		// CPU profile (hook-only).
-		nodeCPUProfile = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeCPUProfile{
-			Pid: pid,
-			Ctx: nodeCtx,
-		}))
+			if capture.NodeHasTraceGCFlag(pid) {
+				if stdoutPath, err := capture.ResolveNodeGCStdoutPath(pid); err == nil && stdoutPath != "" {
+					gcPath = stdoutPath
+				}
+			}
 
-		// Per-worker CPU profiles: opt-in only (-nodejsWorkerCPUProfile). Off by
-		// default in all modes (on-demand, onlyCapture, and M3 incident FullCapture)
-		// because concurrent V8 sampling across many worker isolates is a major
-		// CPU-spike source. When enabled, caps via -nodejsWorkerProfileCount.
-		if config.GlobalConfig.NodejsWorkerCPUProfile {
-			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"WORKER CPU PROFILES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeWorkerCPUProfiles{
+			// GC log (continuous split, or on-demand dumpGC fallback).
+			gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeGC{
+				Pid: pid,
+				Ctx: nodeCtx,
+			}))
+
+			// Process overview.
+			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"PROCESS OVERVIEW", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeProcessOverview{
 				Pid: pid,
 				Ctx: nodeCtx,
 			}))})
-		} else {
-			logger.Log("Worker CPU Profiles skipped for PID %d: -nodejsWorkerCPUProfile argument is not passed to the command", pid)
-		}
 
-		// Memory Profile (which functions allocated the memory that is still
-		// alive): opt-in only (-nodejsMemoryProfile). Off by default in all modes
-		// (on-demand, onlyCapture, and M3 incident FullCapture, which reaches this
-		// code through ProcessPids) because V8 runs one full garbage collection
-		// on the application's main thread when the sampling window ends, and
-		// that pause grows with the live heap. See capture.NodeHeapProfile.
-		if config.GlobalConfig.NodejsMemoryProfile {
-			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapProfile{
+			// Heap summary (heap substitute).
+			hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapSummary{
 				Pid: pid,
 				Ctx: nodeCtx,
-			}))})
-		} else {
-			logger.Log("Memory Profile skipped for PID %d: -nodejsMemoryProfile argument is not passed to the command", pid)
-		}
+			}))
 
-		// Diagnostic Report page artifacts (hook-only).
-		nodeExtraCaptures = append(nodeExtraCaptures,
-			nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeEventLoopLag{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeUnhandledRejections{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeModuleInventory{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHandleGrowth{Pid: pid, Ctx: nodeCtx}))},
-			nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodePendingPromises{Pid: pid, Ctx: nodeCtx}))},
-		)
-	default:
-		// ------------------------------------------------------------------------------
-		//   				Java runtime captures (default)
-		// ------------------------------------------------------------------------------
+			// CPU profile (hook-only).
+			nodeCPUProfile = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeCPUProfile{
+				Pid: pid,
+				Ctx: nodeCtx,
+			}))
 
-		// One clear warning up front if the JVM disabled attach, since every
-		// attach-based capture below will then fail.
-		if pid > 0 {
+			// Per-worker CPU profiles: opt-in only (-nodejsWorkerCPUProfile). Off by
+			// default in all modes (on-demand, onlyCapture, and M3 incident FullCapture)
+			// because concurrent V8 sampling across many worker isolates is a major
+			// CPU-spike source. When enabled, caps via -nodejsWorkerProfileCount.
+			if config.GlobalConfig.NodejsWorkerCPUProfile {
+				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"WORKER CPU PROFILES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeWorkerCPUProfiles{
+					Pid: pid,
+					Ctx: nodeCtx,
+				}))})
+			} else {
+				logger.Log("Worker CPU Profiles skipped for PID %d: -nodejsWorkerCPUProfile argument is not passed to the command", pid)
+			}
+
+			// Memory Profile (which functions allocated the memory that is still
+			// alive): opt-in only (-nodejsMemoryProfile). Off by default in all modes
+			// (on-demand, onlyCapture, and M3 incident FullCapture, which reaches this
+			// code through ProcessPids) because V8 runs one full garbage collection
+			// on the application's main thread when the sampling window ends, and
+			// that pause grows with the live heap. See capture.NodeHeapProfile.
+			if config.GlobalConfig.NodejsMemoryProfile {
+				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapProfile{
+					Pid: pid,
+					Ctx: nodeCtx,
+				}))})
+			} else {
+				logger.Log("Memory Profile skipped for PID %d: -nodejsMemoryProfile argument is not passed to the command", pid)
+			}
+
+			// Diagnostic Report page artifacts (hook-only).
+			nodeExtraCaptures = append(nodeExtraCaptures,
+				nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeEventLoopLag{Pid: pid, Ctx: nodeCtx}))},
+				nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeUnhandledRejections{Pid: pid, Ctx: nodeCtx}))},
+				nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeModuleInventory{Pid: pid, Ctx: nodeCtx}))},
+				nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHandleGrowth{Pid: pid, Ctx: nodeCtx}))},
+				nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodePendingPromises{Pid: pid, Ctx: nodeCtx}))},
+			)
+		default:
+			// ------------------------------------------------------------------------------
+			//   				Java runtime captures (default)
+			// ------------------------------------------------------------------------------
+
+			// One clear warning up front if the JVM disabled attach, since every
+			// attach-based capture below will then fail.
 			warnIfAttachDisabled(pid, attachCaptureOptions{
 				tdPath:       tdPath,
 				hdPath:       hdPath,
@@ -458,44 +539,44 @@ Ignored errors: %v
 				jfr:          config.GlobalConfig.JFREnabled,
 				minimalTouch: config.GlobalConfig.MinimalTouch,
 			})
-		}
 
-		// Capture a JFR (Java Flight Recorder) recording. It's started now with
-		// duration=jfrCaptureDuration, so the JVM stops it and writes it out on
-		// its own; its result is read last so the recording window overlaps the
-		// rest of the capture instead of adding to it.
-		if config.GlobalConfig.JFREnabled {
-			jfr = goCapture(endpoint, capture.WrapRun(cctx, &capture.JFR{
-				Pid:                  pid,
-				JavaHome:             config.GlobalConfig.JavaHomePath,
-				Duration:             config.GlobalConfig.JFRCaptureDuration.Duration(),
-				Settings:             config.GlobalConfig.JFRSettings,
-				ExcludeSensitiveData: config.GlobalConfig.ExcludeSensitiveData,
+			// Capture a JFR (Java Flight Recorder) recording. It's started now with
+			// duration=jfrCaptureDuration, so the JVM stops it and writes it out on
+			// its own; its result is read last so the recording window overlaps the
+			// rest of the capture instead of adding to it.
+			if config.GlobalConfig.JFREnabled {
+				jfr = goCapture(endpoint, capture.WrapRun(cctx, &capture.JFR{
+					Pid:                  pid,
+					JavaHome:             config.GlobalConfig.JavaHomePath,
+					Duration:             config.GlobalConfig.JFRCaptureDuration.Duration(),
+					Settings:             config.GlobalConfig.JFRSettings,
+					ExcludeSensitiveData: config.GlobalConfig.ExcludeSensitiveData,
+				}))
+			}
+
+			// Capture gc
+			gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.GC{
+				Pid:      pid,
+				JavaHome: config.GlobalConfig.JavaHomePath,
+				DockerID: dockerID,
+				GCPath:   gcPath,
+			}))
+
+			// Capture thread dumps
+			capThreadDump := &capture.ThreadDump{
+				Pid:               pid,
+				TdPath:            tdPath,
+				JavaHome:          config.GlobalConfig.JavaHomePath,
+				TdCaptureDuration: config.GlobalConfig.TDCaptureDuration.Duration(),
+			}
+			threadDump = goCapture(endpoint, capture.WrapRun(cctx, capThreadDump))
+
+			// Capture hdsub log
+			hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.HDSub{
+				Pid:      pid,
+				JavaHome: config.GlobalConfig.JavaHomePath,
 			}))
 		}
-
-		// Capture gc
-		gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.GC{
-			Pid:      pid,
-			JavaHome: config.GlobalConfig.JavaHomePath,
-			DockerID: dockerID,
-			GCPath:   gcPath,
-		}))
-
-		// Capture thread dumps
-		capThreadDump := &capture.ThreadDump{
-			Pid:               pid,
-			TdPath:            tdPath,
-			JavaHome:          config.GlobalConfig.JavaHomePath,
-			TdCaptureDuration: config.GlobalConfig.TDCaptureDuration.Duration(),
-		}
-		threadDump = goCapture(endpoint, capture.WrapRun(cctx, capThreadDump))
-
-		// Capture hdsub log
-		hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.HDSub{
-			Pid:      pid,
-			JavaHome: config.GlobalConfig.JavaHomePath,
-		}))
 	}
 	var capNetStat *capture.NetStat
 	var netStat chan capture.Result
@@ -559,7 +640,34 @@ Ignored errors: %v
 	// ------------------------------------------------------------------------------
 	//   				Capture kernel params
 	// ------------------------------------------------------------------------------
-	kernel := goCapture(endpoint, capture.WrapRun(cctx, &capture.Kernel{}))
+	// sysctl -a describes whichever machine ran the agent, so it is gated like the
+	// other host collectors. A database-only run has no pid and the database
+	// capture runs kernel itself, once it has established this is the host.
+	var kernel chan capture.Result
+	if pidPassed {
+		kernel = goCapture(endpoint, capture.WrapRun(cctx, &capture.Kernel{}))
+	}
+
+	// ------------------------------------------------------------------------------
+	//   				Capture PostgreSQL
+	// ------------------------------------------------------------------------------
+	// No pid relationship, like ping; the postgres: block's presence is the switch.
+	// Holds its window open for captureDuration, which is why a database-only run takes minutes.
+	var pgCapture chan capture.Result
+	skipPostgres := len(opts) > 0 && opts[0].SkipPostgres
+	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() && !skipPostgres {
+		pgCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.PostgresCapture{Target: pg, RunCtx: stopping}))
+	}
+
+	// ------------------------------------------------------------------------------
+	//   				Capture MySQL
+	// ------------------------------------------------------------------------------
+	// The same switch for a mysql: block; validation refuses a file with both.
+	var myCapture chan capture.Result
+	skipMySQL := len(opts) > 0 && opts[0].SkipMySQL
+	if my := config.GlobalConfig.MySQL; my.IsConfigured() && !skipMySQL {
+		myCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.MySQLCapture{Target: my, RunCtx: stopping}))
+	}
 
 	useGlobalConfigAppLogs := false
 	// ------------------------------------------------------------------------------
@@ -630,7 +738,8 @@ Falling back to capture all configured appLogs without appName filtering.`)
 		}
 	}
 
-	if !useGlobalConfigAppLogs {
+	// Auto-discovery probes the pid's open files; skip when there is no pid.
+	if pidPassed && !useGlobalConfigAppLogs {
 		// Auto discover app logs
 		discoveredLogFiles, err := capture.DiscoverOpenedLogFilesByProcess(pid)
 		if err != nil {
@@ -876,6 +985,37 @@ Resp: %s
 	}
 
 	// -------------------------------
+	//     Transmit PostgreSQL artifacts
+	// -------------------------------
+	// One record for the whole database capture; this is where the run blocks until the capture window completes.
+	if pgCapture != nil {
+		logger.Log("Reading result from postgres capture channel")
+		result := <-pgCapture
+		logger.Log(
+			`POSTGRES CAPTURE
+Is transmission completed: %t
+Resp: %s
+
+--------------------------------
+`, result.Ok, result.Msg)
+	}
+
+	// -------------------------------
+	//     Transmit MySQL artifacts
+	// -------------------------------
+	if myCapture != nil {
+		logger.Log("Reading result from mysql capture channel")
+		result := <-myCapture
+		logger.Log(
+			`MYSQL CAPTURE
+Is transmission completed: %t
+Resp: %s
+
+--------------------------------
+`, result.Ok, result.Msg)
+	}
+
+	// -------------------------------
 	//     Transmit Thread dump
 	// -------------------------------
 	absTDPath, err := filepath.Abs(tdPath)
@@ -931,7 +1071,9 @@ Resp: %s
 	// -------------------------------
 	//     Transmit Heap dump result (Java only)
 	// -------------------------------
-	if appRuntime != "dotnet" && appRuntime != "nodejs" {
+	// pidPassed guard needed: this block is outside the runtime switch, so
+	// GetAppRuntime's "java" default would write HEAP DUMP DATA for a database-only run.
+	if pidPassed && appRuntime != "dotnet" && appRuntime != "nodejs" {
 		ep := fmt.Sprintf("%s/yc-receiver-heap?%s", config.GlobalConfig.Server, parameters)
 		effectiveHd := hd && !config.GlobalConfig.MinimalTouch
 		if hd && config.GlobalConfig.MinimalTouch {
@@ -1186,20 +1328,31 @@ const (
 
 // computeSystemTags derives the system-detected runtime/capture-mode tags
 // for meta-info.txt from already-known values. It takes nodejsCaptureMode
-// as a plain argument (rather than reading config.GlobalConfig directly) so
-// it stays a pure function that's trivial to unit test.
-func computeSystemTags(appRuntime, nodejsCaptureMode string) string {
+// and the database block's key as plain arguments (rather than reading
+// config.GlobalConfig directly) so it stays a pure function that's trivial to
+// unit test. databaseTag is "postgres", "mysql" or empty: configuration intent,
+// not a detected runtime.
+func computeSystemTags(appRuntime, nodejsCaptureMode, databaseTag string) string {
+	var tags string
+
 	switch appRuntime {
 	case "dotnet":
-		return tagDotNet
+		tags = tagDotNet
 	case "nodejs":
 		if capture.NormalizeNodeCaptureMode(nodejsCaptureMode) == capture.NodeCaptureModeSignal {
-			return mergeTags(tagNodeJS, tagSignalMode)
+			tags = mergeTags(tagNodeJS, tagSignalMode)
+		} else {
+			tags = mergeTags(tagNodeJS, tagHookMode)
 		}
-		return mergeTags(tagNodeJS, tagHookMode)
-	default:
-		return ""
 	}
+
+	// Intent only, not the mode: meta-info.txt is written before capture runs;
+	// pg_metadata.txt and my_metadata.txt carry the mode.
+	if databaseTag != "" {
+		tags = mergeTags(tags, databaseTag)
+	}
+
+	return tags
 }
 
 // mergeTags appends additional (comma-delimited) tags to an existing
@@ -1236,41 +1389,45 @@ func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (m
 	var jv string
 	appRuntime := config.GetAppRuntime(processId)
 
-	switch appRuntime {
-	case "dotnet":
-		// Get .NET version using runtime detection
-		runtimeInfo, runtimeErr := runtimedetect.DetectRuntime(processId)
-		if runtimeErr == nil && runtimeInfo != nil && runtimeInfo.Version != "" {
-			jv = ".NET " + runtimeInfo.Version
-			logger.Log("Using .NET runtime: version %s", runtimeInfo.Version)
-		} else {
-			jv = ".NET (version unknown)"
-			logger.Log("Using .NET runtime: version detection failed")
-		}
-	case "nodejs":
-		// Get Node.js version by invoking the target's own node executable.
-		jv = "Node.js (version unknown)"
-		if p, perr := ps.NewProcess(int32(processId)); perr == nil {
-			if exe, exeErr := p.Exe(); exeErr == nil && exe != "" {
-				if out, nerr := executils.CommandCombinedOutput(executils.Command{exe, "--version"}); nerr == nil {
-					v := strings.TrimSpace(strings.ReplaceAll(string(out), "\n", ""))
-					if v != "" {
-						jv = "Node.js " + v
+	// GetAppRuntime(0) defaults to "java"; without this guard a database-only run
+	// would exec java -version and record a spurious javaVersion error.
+	if processId > 0 {
+		switch appRuntime {
+		case "dotnet":
+			// Get .NET version using runtime detection
+			runtimeInfo, runtimeErr := runtimedetect.DetectRuntime(processId)
+			if runtimeErr == nil && runtimeInfo != nil && runtimeInfo.Version != "" {
+				jv = ".NET " + runtimeInfo.Version
+				logger.Log("Using .NET runtime: version %s", runtimeInfo.Version)
+			} else {
+				jv = ".NET (version unknown)"
+				logger.Log("Using .NET runtime: version detection failed")
+			}
+		case "nodejs":
+			// Get Node.js version by invoking the target's own node executable.
+			jv = "Node.js (version unknown)"
+			if p, perr := ps.NewProcess(int32(processId)); perr == nil {
+				if exe, exeErr := p.Exe(); exeErr == nil && exe != "" {
+					if out, nerr := executils.CommandCombinedOutput(executils.Command{exe, "--version"}); nerr == nil {
+						v := strings.TrimSpace(strings.ReplaceAll(string(out), "\n", ""))
+						if v != "" {
+							jv = "Node.js " + v
+						}
 					}
 				}
 			}
-		}
-		logger.Log("Using Node.js runtime: %s", jv)
-	default:
-		// Get Java version
-		javaVersion, jvErr := executils.CommandCombinedOutput(executils.Command{path.Join(config.GlobalConfig.JavaHomePath, "/bin/java"), "-version"})
-		if jvErr != nil {
-			err = fmt.Errorf("javaVersion err: %v, previous err: %v", jvErr, err)
-			logger.Log("Using Java runtime: version detection failed")
-		} else {
-			jv = strings.ReplaceAll(string(javaVersion), "\r\n", ", ")
-			jv = strings.ReplaceAll(jv, "\n", ", ")
-			logger.Log("Using Java runtime: version %s", jv)
+			logger.Log("Using Node.js runtime: %s", jv)
+		default:
+			// Get Java version
+			javaVersion, jvErr := executils.CommandCombinedOutput(executils.Command{path.Join(config.GlobalConfig.JavaHomePath, "/bin/java"), "-version"})
+			if jvErr != nil {
+				err = fmt.Errorf("javaVersion err: %v, previous err: %v", jvErr, err)
+				logger.Log("Using Java runtime: version detection failed")
+			} else {
+				jv = strings.ReplaceAll(string(javaVersion), "\r\n", ", ")
+				jv = strings.ReplaceAll(jv, "\n", ", ")
+				logger.Log("Using Java runtime: version %s", jv)
+			}
 		}
 	}
 
@@ -1299,7 +1456,8 @@ func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (m
 	timestamp := now.Format("2006-01-02T15-04-05")
 	timezone, _ := now.Zone()
 	cpuCount := runtime.NumCPU()
-	allTags := mergeTags(tags, computeSystemTags(appRuntime, config.GlobalConfig.NodejsCaptureMode))
+	allTags := mergeTags(tags, computeSystemTags(appRuntime, config.GlobalConfig.NodejsCaptureMode,
+		config.GlobalConfig.DBTargetKey()))
 	_, e = fmt.Fprintf(file, metaInfoTemplate, hostname, processId, appName, un, timestamp, timezone, timezoneIANA, cpuCount, jv, ov, allTags)
 	if e != nil {
 		err = fmt.Errorf("write result err: %v, previous err: %v", e, err)

@@ -1,0 +1,372 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"yc-agent/internal/config"
+	"yc-agent/internal/logger"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func postgresValidateFixture(pg *config.Postgres) config.Config {
+	return config.Config{
+		Options: config.Options{
+			OnlyCapture:  true,
+			JavaHomePath: "/usr/lib/jvm/java-11",
+			Postgres:     pg,
+		},
+	}
+}
+
+func TestValidatePostgres(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+
+	t.Run("no block leaves the run untouched", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(nil)
+
+		require.NoError(t, validate())
+		assert.Nil(t, config.GlobalConfig.Postgres)
+	})
+
+	t.Run("valid block passes and is normalized in place", func(t *testing.T) {
+		t.Setenv("PG_YCRASH_PASSWORD", "sup3r-s3cr3t")
+
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "  db-prod-01.internal  ",
+				Database: "orders_db",
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+				Password:        "${PG_YCRASH_PASSWORD}",
+			},
+		})
+
+		require.NoError(t, validate())
+
+		pg := config.GlobalConfig.Postgres
+		require.NotNil(t, pg)
+		assert.Equal(t, "db-prod-01.internal", pg.Host, "trimmed")
+		assert.Equal(t, config.DefaultPostgresPort, pg.Port, "defaulted")
+		assert.True(t, pg.TLSEnabled(), "tls defaulted to encrypted")
+		assert.False(t, pg.TLSVerified())
+		assert.Equal(t, "sup3r-s3cr3t", pg.Password, "expanded")
+
+		assert.NotContains(t, pg.String(), "sup3r-s3cr3t")
+	})
+
+	t.Run("warnings do not stop the run", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "db-prod-01.internal",
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+				TLS:             &config.PostgresTLS{Enabled: new(bool)},
+			},
+		})
+
+		require.NoError(t, validate(), "a plaintext connection is warned about, not refused")
+		assert.Equal(t, config.DefaultPostgresDatabase, config.GlobalConfig.Postgres.Database)
+	})
+
+	t.Run("missing host stops the run", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+			},
+		})
+
+		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+	})
+
+	t.Run("a block without captureDuration stops the run", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "db-prod-01.internal",
+				Username: "ycrash_monitor",
+			},
+		})
+
+		assert.Equal(t, ErrInvalidArgumentCantContinue, validate(), "there is no default window")
+	})
+
+	t.Run("empty block stops the run", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{})
+
+		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+	})
+
+	t.Run("unresolvable password reference stops the run", func(t *testing.T) {
+		t.Setenv("PG_YCRASH_PASSWORD", "")
+
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "db-prod-01.internal",
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+				Password:        "${PG_YCRASH_PASSWORD}",
+			},
+		})
+
+		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+	})
+
+	t.Run("a config file open to group or others stops the run", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("no owner, group and other bits to check on Windows")
+		}
+
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "db-prod-01.internal",
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+			},
+		})
+		config.GlobalConfig.ConfigPath = configFileWithMode(t, 0o644)
+
+		assert.Equal(t, ErrInvalidArgumentCantContinue, validate(),
+			"whatever the password holds: the file carries the host, port and user name")
+	})
+
+	t.Run("an owner-only config file passes", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "db-prod-01.internal",
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+			},
+		})
+		config.GlobalConfig.ConfigPath = configFileWithMode(t, 0o600)
+
+		require.NoError(t, validate())
+	})
+
+	t.Run("an application capture's config file keeps whatever mode it has", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(nil)
+		config.GlobalConfig.ConfigPath = configFileWithMode(t, 0o644)
+
+		require.NoError(t, validate(), "no postgres block, no check")
+	})
+
+	t.Run("sslmode stops the run", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "db-prod-01.internal",
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+			},
+			SSLMode: "verify-full",
+		})
+
+		assert.Equal(t, ErrInvalidArgumentCantContinue, validate(),
+			"refused with its tls: form, never read as the unverified default")
+	})
+
+	t.Run("verification over plaintext stops the run", func(t *testing.T) {
+		verify := true
+
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+			DBTarget: config.DBTarget{
+				ID:       "orders-primary",
+				Host:     "db-prod-01.internal",
+				Username: "ycrash_monitor",
+
+				CaptureDuration: twoMinutes(),
+				TLS:             &config.PostgresTLS{Enabled: new(bool), VerifyServerCertificate: &verify},
+			},
+		})
+
+		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+	})
+}
+
+func TestValidateDatabaseWindowCeiling(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+
+	sixteenHours := func() *config.DBTarget {
+		return &config.DBTarget{
+			ID:       "orders-primary",
+			Host:     "db-prod-01.internal",
+			Username: "ycrash_monitor",
+
+			CaptureDuration: hours(16),
+		}
+	}
+
+	t.Run("-onlyCapture keeps a postgres window past two hours", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{DBTarget: *sixteenHours()})
+
+		require.NoError(t, validate())
+		assert.Equal(t, 16*time.Hour, config.GlobalConfig.Postgres.CaptureDuration.Duration())
+	})
+
+	t.Run("-onlyCapture keeps a mysql window past two hours", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(nil)
+		config.GlobalConfig.MySQL = &config.MySQL{DBTarget: *sixteenHours()}
+
+		require.NoError(t, validate())
+		assert.Equal(t, 16*time.Hour, config.GlobalConfig.MySQL.CaptureDuration.Duration())
+	})
+
+	t.Run("-m3 drops -onlyCapture, so the window is clamped to two hours", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{DBTarget: *sixteenHours()})
+		config.GlobalConfig.M3 = true
+		config.GlobalConfig.M3Frequency = config.Duration(3 * time.Minute)
+		config.GlobalConfig.Server = "http://127.0.0.1:18099"
+		config.GlobalConfig.ApiKey = "test@00000000-0000-0000-0000-000000000000"
+
+		require.NoError(t, validate())
+		assert.False(t, config.GlobalConfig.OnlyCapture)
+		assert.Equal(t, config.MaxCaptureDuration, config.GlobalConfig.Postgres.CaptureDuration.Duration())
+	})
+
+	t.Run("an uploading run is clamped to two hours", func(t *testing.T) {
+		config.GlobalConfig = postgresValidateFixture(&config.Postgres{DBTarget: *sixteenHours()})
+		config.GlobalConfig.OnlyCapture = false
+		config.GlobalConfig.Server = "http://127.0.0.1:18099"
+		config.GlobalConfig.ApiKey = "test@00000000-0000-0000-0000-000000000000"
+
+		require.NoError(t, validate())
+		assert.Equal(t, config.MaxCaptureDuration, config.GlobalConfig.Postgres.CaptureDuration.Duration())
+	})
+}
+
+func TestValidateDatabaseMonitoringNeedsNoProcessTokens(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+
+	cfg := postgresValidateFixture(&config.Postgres{DBTarget: config.DBTarget{
+		ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor", CaptureDuration: twoMinutes(),
+	}})
+	cfg.OnlyCapture = false
+	cfg.M3 = true
+	cfg.M3Frequency = config.Duration(3 * time.Minute)
+	cfg.Server = "http://127.0.0.1:18099"
+	cfg.ApiKey = "test@00000000-0000-0000-0000-000000000000"
+	config.GlobalConfig = cfg
+
+	require.NoError(t, validate(), "-m3 polls the database block's target, so it has no process to match")
+}
+
+func TestValidateDatabaseRunSkipsJavaHome(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+	t.Setenv("JAVA_HOME", "/usr/lib/jvm/java-11")
+
+	block := func() *config.Postgres {
+		return &config.Postgres{DBTarget: config.DBTarget{
+			ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor", CaptureDuration: twoMinutes(),
+		}}
+	}
+
+	t.Run("a database run looks up no JDK", func(t *testing.T) {
+		cfg := postgresValidateFixture(block())
+		cfg.JavaHomePath = ""
+		config.GlobalConfig = cfg
+
+		require.NoError(t, validate())
+		assert.Empty(t, config.GlobalConfig.JavaHomePath, "JAVA_HOME is not read, so nothing warns about it")
+	})
+
+	t.Run("with -p the JDK is still looked up", func(t *testing.T) {
+		cfg := postgresValidateFixture(block())
+		cfg.JavaHomePath = ""
+		cfg.Pid = "4821"
+		config.GlobalConfig = cfg
+
+		require.NoError(t, validate(), "agent.Run refuses the combination, not validate")
+		assert.Equal(t, "/usr/lib/jvm/java-11", config.GlobalConfig.JavaHomePath)
+	})
+}
+
+func twoMinutes() *config.Duration {
+	window := config.Duration(2 * time.Minute)
+
+	return &window
+}
+
+func hours(n int) *config.Duration {
+	window := config.Duration(time.Duration(n) * time.Hour)
+
+	return &window
+}
+
+func configFileWithMode(t *testing.T, mode os.FileMode) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "db.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("options:\n"), 0o600))
+	require.NoError(t, os.Chmod(path, mode), "explicitly, since WriteFile's mode is masked by the umask")
+
+	return path
+}
+
+func TestValidateRefusesTwoDatabaseTargets(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+
+	cfg := postgresValidateFixture(&config.Postgres{DBTarget: config.DBTarget{
+		ID: "a", Host: "db", Username: "u", CaptureDuration: twoMinutes(),
+	}})
+	cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{ID: "b", Host: "db", Username: "u", CaptureDuration: twoMinutes()}}
+	config.GlobalConfig = cfg
+
+	assert.ErrorIs(t, validate(), ErrInvalidArgumentCantContinue)
+}
+
+func TestValidateMySQL(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+
+	cfg := postgresValidateFixture(nil)
+	cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{
+		ID: "orders-primary", Host: " db ", Username: "u", CaptureDuration: twoMinutes(),
+	}}
+	config.GlobalConfig = cfg
+
+	require.NoError(t, validate())
+	assert.Equal(t, "db", config.GlobalConfig.MySQL.Host)
+	assert.Equal(t, config.DefaultMySQLPort, config.GlobalConfig.MySQL.Port)
+
+	cfg = postgresValidateFixture(nil)
+	cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{ID: "x", Host: "db", Username: "u",
+		CaptureDuration: twoMinutes(), Explain: "logged"}}
+	config.GlobalConfig = cfg
+
+	assert.ErrorIs(t, validate(), ErrInvalidArgumentCantContinue)
+}

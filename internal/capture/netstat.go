@@ -19,7 +19,11 @@ const defaultSleepBetweenCaptures = 3 * time.Second
 type NetStat struct {
 	Capture
 	sleepBetweenCaptures time.Duration
-	file                 *os.File
+
+	// stop cuts the gap short on teardown; nil waits it out.
+	stop <-chan struct{}
+
+	file *os.File
 }
 
 // Run captures netstat data twice with a delay between captures, then upload it to the specified endpoint.
@@ -46,20 +50,20 @@ func (ns *NetStat) Run(cctx CaptureContext) (Result, error) {
 		logger.Log("First netstat snapshot complete.")
 	}
 
-	// Wait between captures
-	time.Sleep(ns.sleepBetweenCaptures)
+	// False means the run is going away: upload the first snapshot on its own.
+	if snapshotGapElapsed(ns.sleepBetweenCaptures, ns.stop) {
+		// New line separator between captures
+		if _, err := ns.file.WriteString("\n"); err != nil {
+			return Result{}, fmt.Errorf("failed to write capture separator: %w", err)
+		}
 
-	// New line separator between captures
-	if _, err := ns.file.WriteString("\n"); err != nil {
-		return Result{}, fmt.Errorf("failed to write capture separator: %w", err)
-	}
-
-	// Second capture to detect any changes from the first one.
-	logger.Log("Collecting the final netstat snapshot...")
-	if err := ns.CaptureToFile(); err != nil {
-		logger.Log("warning: failed run second netstat capture: %v", err)
-	} else {
-		logger.Log("Final netstat snapshot complete.")
+		// Second capture to detect any changes from the first one.
+		logger.Log("Collecting the final netstat snapshot...")
+		if err := ns.CaptureToFile(); err != nil {
+			logger.Log("warning: failed run second netstat capture: %v", err)
+		} else {
+			logger.Log("Final netstat snapshot complete.")
+		}
 	}
 
 	// Ensure data is flushed / written to the disk before upload

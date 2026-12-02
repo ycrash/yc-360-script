@@ -70,7 +70,7 @@ type Options struct {
 
 	ExcludeSensitiveData bool `yaml:"excludeSensitiveData" usage:"Keep the target's environment variables and system properties out of the JFR recording by turning off the jdk.InitialEnvironmentVariable and jdk.InitialSystemProperty events when the recording starts. Only these two JFR events are affected. Default is false"`
 
-	PingHost string `yaml:"pingHost" usage:"Ping to host three times"`
+	PingHost string `yaml:"pingHost" usage:"Host to ping six times, recorded in ping.out"`
 	Tags     string `yaml:"tags" usage:"Comma delimited strings as tags to transmit to server"`
 
 	GCCaptureMode   bool   `yaml:"gcCaptureMode" usage:"Run in GC Capture mode"`
@@ -133,6 +133,11 @@ type Options struct {
 	NodejsWorkerProfileCount int      `yaml:"nodejsWorkerProfileCount" usage:"Node.js hook-mode: max worker_threads isolates to CPU-profile when -nodejsWorkerCPUProfile is set (1-100, default 10). Hottest workers first."`
 	NodejsDiagnosticWindow   Duration `yaml:"nodejsDiagnosticWindow" usage:"Node.js hook-mode Diagnostic Report capture window (1s-300s, default 30s)."`
 	NodejsMemoryProfile      bool     `yaml:"nodejsMemoryProfile" usage:"Enable the Node.js Memory Profile (dt=nodehp): which functions allocated the memory that is still alive, sampled over -nodejsDiagnosticWindow, without a heap dump. Default false — off in all modes including M3 incident FullCapture. When the window ends V8 runs one full garbage collection on the application's main thread; the pause grows with the live heap (about 0.1s at 80MB, about 1s at 1GB, occasionally several seconds)."`
+
+	Postgres *Postgres `yaml:"postgres"`
+
+	// MySQL is the mysql: block. A file may hold it or postgres:, never both.
+	MySQL *MySQL `yaml:"mysql"`
 }
 
 const (
@@ -214,15 +219,18 @@ func (p *AppLogs) Set(s string) error {
 // Duration wraps time.Duration to provide better YAML unmarshaling with user-friendly error messages
 type Duration time.Duration
 
-func (d *Duration) UnmarshalYAML(unmarshal func(interface{}) error) error {
+// UnmarshalYAML takes the node rather than a value so the error can say where the bad
+// value sits: a file carries several duration keys and the decoder does not name the key.
+func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	var s string
-	if err := unmarshal(&s); err != nil {
+	if err := value.Decode(&s); err != nil {
 		return err
 	}
 
 	duration, err := time.ParseDuration(s)
 	if err != nil {
-		return fmt.Errorf("invalid duration format '%s': %w (expected format like '1m', '30s', '1h30m')", s, err)
+		return fmt.Errorf("invalid duration format '%s' at line %d: %w (expected format like '1m', '30s', '1h30m')",
+			s, value.Line, err)
 	}
 
 	*d = Duration(duration)
@@ -505,6 +513,12 @@ func registerFlags(flagSetName string) (*flag.FlagSet, map[int]interface{}) {
 		case HealthChecks:
 			// Ignore this due to nested structure, we don't support this via CLI for now.
 			continue
+		case *Postgres:
+			// Ignore this due to nested structure, we don't support this via CLI for now.
+			continue
+		case *MySQL:
+			// Nested, like postgres:.
+			continue
 		}
 		switch fieldType.Type.Kind() {
 		case reflect.Uint:
@@ -585,9 +599,17 @@ func EffectiveFlags() string {
 		}
 
 		// Skip nested structures not expressible as a single flag value.
-		switch curElem.Field(i).Interface().(type) {
+		switch v := curElem.Field(i).Interface().(type) {
 		case HealthChecks, []Command:
 			continue
+		case *Postgres:
+			if v == nil {
+				continue
+			}
+		case *MySQL:
+			if v == nil {
+				continue
+			}
 		}
 
 		origin := "set"

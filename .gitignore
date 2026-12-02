@@ -3,6 +3,9 @@ vendor
 .idea
 scripts/bak.*
 yc-*
+!/cmd/yc-fake-server/
 yc
 .claude
 .codesight
+internal/capture/testdata/ed-*
+.DS_Store

@@ -283,7 +283,8 @@ setInterval(keepAllocating, 20);
 		}
 		env = append(env, kv)
 	}
-	cmd.Env = append(env, nodeRuntimeDirEnv+"="+runtimeDir)
+	env = append(env, nodeRuntimeDirEnv+"="+runtimeDir)
+	cmd.Env = env
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start node: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/logger"
@@ -202,6 +203,23 @@ func WrapRun(cctx CaptureContext, task Task) func(endpoint string, c chan Result
 
 func (cap *Capture) Run(CaptureContext) (result Result, err error) {
 	return
+}
+
+// snapshotGapElapsed waits out the gap between readings and reports whether it
+// elapsed. Zero elapses at once - the back-to-back shape every application capture
+// has. False means stop closed first: the run is going away.
+func snapshotGapElapsed(gap time.Duration, stop <-chan struct{}) bool {
+	if gap <= 0 {
+		return true
+	}
+
+	select {
+	case <-time.After(gap):
+		return true
+
+	case <-stop:
+		return false
+	}
 }
 
 func GoCapture(endpoint string, fn func(endpoint string, c chan Result), wait ...Task) (c chan Result) {

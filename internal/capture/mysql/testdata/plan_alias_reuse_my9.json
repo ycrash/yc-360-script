@@ -1,0 +1,134 @@
+{
+  "query": "/* select#1 */ select /*+ NO_SEMIJOIN(@`select#3`) */ `d`.`alice@example.com` AS `alice@example.com`,`d`.`m` AS `m`,`d`.`status` AS `status` from (/* select#2 */ select 'alice@example.com' AS `alice@example.com`,max(`gq`.`g_t`.`id`) AS `m`,`gq`.`g_t`.`status` AS `status` from `gq`.`g_t` group by `gq`.`g_t`.`status` limit 10) `d` where <in_optimizer>(`d`.`m`,<exists>(<primary_index_lookup>(<cache>(`d`.`m`) in g_t on PRIMARY where ((`d`.`status` = 'paid') and (`d`.`note` <> 'bob@example.com'))))) order by `d`.`alice@example.com`",
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "inputs": [
+              {
+                "inputs": [
+                  {
+                    "limit": 10,
+                    "inputs": [
+                      {
+                        "inputs": [
+                          {
+                            "inputs": [
+                              {
+                                "operation": "Table scan on g_t",
+                                "table_name": "g_t",
+                                "access_type": "table",
+                                "schema_name": "gq",
+                                "used_columns": [
+                                  "id",
+                                  "status"
+                                ],
+                                "estimated_rows": 500.0,
+                                "estimated_total_cost": 50.75
+                              }
+                            ],
+                            "operation": "Aggregate using temporary table",
+                            "access_type": "temp_table_aggregate"
+                          }
+                        ],
+                        "operation": "Table scan on <temporary>",
+                        "table_name": "<temporary>",
+                        "access_type": "table"
+                      }
+                    ],
+                    "operation": "Limit: 10 row(s)",
+                    "access_type": "limit",
+                    "limit_offset": 0
+                  }
+                ],
+                "operation": "Materialize",
+                "access_type": "materialize",
+                "estimated_rows": 0.0,
+                "estimated_total_cost": 0.0,
+                "estimated_first_row_cost": 0.0
+              }
+            ],
+            "operation": "Table scan on d",
+            "table_name": "d",
+            "access_type": "table",
+            "used_columns": [
+              "alice@example.com",
+              "m",
+              "status"
+            ],
+            "estimated_rows": 0.0,
+            "estimated_total_cost": 2.5,
+            "estimated_first_row_cost": 2.5
+          },
+          {
+            "limit": 1,
+            "inputs": [
+              {
+                "inputs": [
+                  {
+                    "alias": "d",
+                    "covering": false,
+                    "operation": "Single-row index lookup on d using PRIMARY (id = <cache>(d.m))",
+                    "index_name": "PRIMARY",
+                    "table_name": "g_t",
+                    "access_type": "index",
+                    "key_columns": [
+                      "id"
+                    ],
+                    "schema_name": "gq",
+                    "used_columns": [
+                      "id",
+                      "note",
+                      "status"
+                    ],
+                    "estimated_rows": 1.0,
+                    "lookup_condition": "id = <cache>(d.m)",
+                    "index_access_type": "index_lookup",
+                    "lookup_references": [
+                      "func"
+                    ],
+                    "estimated_total_cost": 0.2600000001490116
+                  }
+                ],
+                "condition": "((d.`status` = 'paid') and (d.note <> 'bob@example.com'))",
+                "operation": "Filter: ((d.`status` = 'paid') and (d.note <> 'bob@example.com'))",
+                "access_type": "filter",
+                "filter_columns": [
+                  "d.`status`",
+                  "d.note"
+                ]
+              }
+            ],
+            "heading": "Select #3 (subquery in condition; dependent)",
+            "subquery": true,
+            "dependent": true,
+            "operation": "Limit: 1 row(s)",
+            "access_type": "limit",
+            "limit_offset": 0,
+            "subquery_location": "condition"
+          }
+        ],
+        "condition": "<in_optimizer>(d.m,<exists>(select #3))",
+        "operation": "Filter: <in_optimizer>(d.m,<exists>(select #3))",
+        "access_type": "filter",
+        "estimated_rows": 0.0,
+        "filter_columns": [
+          "d.m"
+        ],
+        "estimated_total_cost": 2.5,
+        "estimated_first_row_cost": 2.5
+      }
+    ],
+    "operation": "Sort: d.`alice@example.com`",
+    "access_type": "sort",
+    "sort_fields": [
+      "d.`alice@example.com`"
+    ],
+    "estimated_rows": 0.0,
+    "estimated_total_cost": 2.845622119815668,
+    "estimated_first_row_cost": 2.845622119815668
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

@@ -1,0 +1,133 @@
+{
+  "query": "/* select#1 */ select `t`.`id` AS `id`,`d`.`alice@example.com` AS `alice@example.com`,`d`.`max(id)` AS `max(id)`,`d`.`concat(status, '4111')` AS `concat(status, '4111')` from `gq`.`g_t` `t` join (/* select#2 */ select 'alice@example.com' AS `alice@example.com`,max(`gq`.`g_t`.`id`) AS `max(id)`,concat(`gq`.`g_t`.`status`,'4111') AS `concat(status, '4111')` from `gq`.`g_t` group by `gq`.`g_t`.`status` limit 10) `d` where ((`t`.`id` = `d`.`max(id)`) and (`d`.`alice@example.com` <> 'x') and (`t`.`note` <> 'bob@example.com')) order by `d`.`concat(status, '4111')`",
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "inputs": [
+              {
+                "inputs": [
+                  {
+                    "inputs": [
+                      {
+                        "limit": 10,
+                        "inputs": [
+                          {
+                            "inputs": [
+                              {
+                                "inputs": [
+                                  {
+                                    "operation": "Table scan on g_t",
+                                    "table_name": "g_t",
+                                    "access_type": "table",
+                                    "schema_name": "gq",
+                                    "used_columns": [
+                                      "id",
+                                      "status"
+                                    ],
+                                    "estimated_rows": 500.0,
+                                    "estimated_total_cost": 50.75
+                                  }
+                                ],
+                                "operation": "Aggregate using temporary table",
+                                "access_type": "temp_table_aggregate"
+                              }
+                            ],
+                            "operation": "Table scan on <temporary>",
+                            "table_name": "<temporary>",
+                            "access_type": "table"
+                          }
+                        ],
+                        "operation": "Limit: 10 row(s)",
+                        "access_type": "limit",
+                        "limit_offset": 0
+                      }
+                    ],
+                    "operation": "Materialize",
+                    "access_type": "materialize",
+                    "estimated_rows": 0.0,
+                    "estimated_total_cost": 0.0,
+                    "estimated_first_row_cost": 0.0
+                  }
+                ],
+                "operation": "Table scan on d",
+                "table_name": "d",
+                "access_type": "table",
+                "used_columns": [
+                  "alice@example.com",
+                  "max(id)",
+                  "concat(status, '4111')"
+                ],
+                "estimated_rows": 0.0,
+                "estimated_total_cost": 2.5,
+                "estimated_first_row_cost": 2.5
+              }
+            ],
+            "condition": "((d.`alice@example.com` <> 'x') and (d.`max(id)` is not null))",
+            "operation": "Filter: ((d.`alice@example.com` <> 'x') and (d.`max(id)` is not null))",
+            "access_type": "filter",
+            "estimated_rows": 0.0,
+            "filter_columns": [
+              "d.`alice@example.com`",
+              "d.`max(id)`"
+            ],
+            "estimated_total_cost": 2.5,
+            "estimated_first_row_cost": 2.5
+          }
+        ],
+        "operation": "Sort: d.`concat(status, '4111')`",
+        "access_type": "sort",
+        "sort_fields": [
+          "d.`concat(status, '4111')`"
+        ],
+        "estimated_rows": 0.0,
+        "estimated_total_cost": 2.845622119815668,
+        "estimated_first_row_cost": 2.845622119815668
+      },
+      {
+        "inputs": [
+          {
+            "alias": "t",
+            "covering": false,
+            "operation": "Single-row index lookup on t using PRIMARY (id = d.`max(id)`)",
+            "index_name": "PRIMARY",
+            "table_name": "g_t",
+            "access_type": "index",
+            "key_columns": [
+              "id"
+            ],
+            "schema_name": "gq",
+            "used_columns": [
+              "id",
+              "note"
+            ],
+            "estimated_rows": 1.0,
+            "lookup_condition": "id = d.`max(id)`",
+            "index_access_type": "index_lookup",
+            "lookup_references": [
+              "d.max(id)"
+            ],
+            "estimated_total_cost": 0.26111111140545507
+          }
+        ],
+        "condition": "(t.note <> 'bob@example.com')",
+        "operation": "Filter: (t.note <> 'bob@example.com')",
+        "access_type": "filter",
+        "estimated_rows": 1.0,
+        "filter_columns": [
+          "t.note"
+        ],
+        "estimated_total_cost": 0.26111111140545507
+      }
+    ],
+    "join_type": "inner join",
+    "operation": "Nested loop inner join",
+    "access_type": "join",
+    "estimated_rows": 0.0,
+    "join_algorithm": "nested_loop",
+    "estimated_total_cost": 5.095622060211023
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

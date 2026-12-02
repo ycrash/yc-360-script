@@ -15,7 +15,7 @@ import (
 	"yc-agent/internal/logger"
 )
 
-var ErrNothingCanBeDone = errors.New("no capture mode selected: pass -p, -m3 or -port")
+var ErrNothingCanBeDone = errors.New("no capture mode selected: pass -p, -m3 or -port, or configure a postgres: or mysql: block")
 var ErrConflictingMode = errors.New("conflicting mode")
 var ErrAppRuntimeMismatch = errors.New("-appRuntime doesn't match the target process")
 
@@ -29,23 +29,22 @@ func Run() error {
 	m3Mode := config.GlobalConfig.M3
 	apiMode := config.GlobalConfig.Port > 0
 
-	// Validation: if no mode is specified (neither M3, OnDemand, nor API Mode), abort here
-	if !onDemandMode && !apiMode && !m3Mode {
-		logger.Error().Msg(config.WithArgumentsHelpHint(`No target process given, so there is nothing to capture. Pass -p <pid or process token> for on-demand mode, -m3 for M3 mode, or -port <n> for API mode. If you did pass -p, check that every value containing spaces is quoted (for example -a "My App"): yc stops reading options at the second word of an unquoted value, so every option after it is ignored.`))
+	// A configured postgres: or mysql: block is itself the target switch.
+	dbTargetMode := config.GlobalConfig.DBTargetConfigured()
+	appTokensMode := len(config.GlobalConfig.ProcessTokens) > 0
 
-		return ErrNothingCanBeDone
+	if err := checkRunTargets(onDemandMode, m3Mode, apiMode, dbTargetMode, appTokensMode); err != nil {
+		return err
 	}
 
-	// Validation: if ondemand and m3 are both enabled, abort here
-	// Because it causes an issue with capture dir in ondemand.go
-	if onDemandMode && m3Mode {
-		logger.Error().Msg("OnDemand and M3 mode can not run together.")
-
-		return ErrConflictingMode
+	if err := checkM3DatabaseTarget(m3Mode, config.GlobalConfig.MySQL.IsConfigured()); err != nil {
+		return err
 	}
 
-	// On-demand logs it per capture.
-	if !onDemandMode {
+	onDemandRun := capturesOnDemand(onDemandMode, dbTargetMode, m3Mode)
+
+	// An on-demand run logs it per capture.
+	if !onDemandRun {
 		logger.Log("%s", config.EffectiveConfigMessage())
 	}
 
@@ -58,7 +57,7 @@ func Run() error {
 		go runAPIMode()
 	}
 
-	if onDemandMode {
+	if onDemandRun {
 		if err := runOnDemandMode(); err != nil {
 			return err
 		}
@@ -79,7 +78,11 @@ func Run() error {
 	return nil
 }
 
+// Shutdown stops the run and waits: a database window ends early and uploads what
+// it has; other captures finish first.
 func Shutdown() {
+	ondemand.Stop()
+
 	m3AppMu.Lock()
 	if runningM3App != nil {
 		runningM3App.Shutdown()
@@ -115,7 +118,11 @@ func runAPIMode() {
 }
 
 func runM3Mode() {
-	logger.Log("Running M3 mode")
+	if config.GlobalConfig.Postgres.IsConfigured() {
+		logger.Log("Running M3 mode: database monitoring (postgres: block, no application target)")
+	} else {
+		logger.Log("Running M3 mode")
+	}
 
 	m3App := m3.NewM3App()
 	m3AppMu.Lock()
@@ -133,35 +140,90 @@ func runM3Mode() {
 	m3App.RunLoop()
 }
 
+// ErrMySQLM3 refuses a mysql: block under -m3, which polls PostgreSQL only.
+var ErrMySQLM3 = errors.New("mysql: block with -m3")
+
+// checkM3DatabaseTarget refuses a mysql: block under -m3, saying what runs instead.
+func checkM3DatabaseTarget(m3Mode, mysqlConfigured bool) error {
+	if !m3Mode || !mysqlConfigured {
+		return nil
+	}
+
+	logger.Error().Msg("A mysql: block can not run with -m3 - M3 database monitoring covers " +
+		"PostgreSQL only. Run without -m3 for a one-shot MySQL capture over captureDuration.")
+
+	return ErrMySQLM3
+}
+
+// capturesOnDemand reports whether the run takes the on-demand path: a PID, or a database block without -m3.
+func capturesOnDemand(onDemandMode, dbTargetMode, m3Mode bool) bool {
+	return (onDemandMode || dbTargetMode) && !m3Mode
+}
+
+// checkRunTargets validates which capture targets a run may combine.
+func checkRunTargets(onDemandMode, m3Mode, apiMode, dbTargetMode, appTokensMode bool) error {
+	// Validation: abort if no mode is specified (M3, OnDemand, API, or a database target).
+	if !onDemandMode && !apiMode && !m3Mode && !dbTargetMode {
+		logger.Error().Msg(config.WithArgumentsHelpHint(`No target given, so there is nothing to capture. Pass -p <pid or process token> for on-demand mode, -m3 for M3 mode, or -port <n> for API mode, or configure a postgres: or mysql: block for a database capture. If you did pass -p, check that every value containing spaces is quoted (for example -a "My App"): yc stops reading options at the second word of an unquoted value, so every option after it is ignored.`))
+
+		return ErrNothingCanBeDone
+	}
+
+	// Validation: if ondemand and m3 are both enabled, abort here
+	// Because it causes an issue with capture dir in ondemand.go
+	if onDemandMode && m3Mode {
+		logger.Error().Msg("OnDemand and M3 mode can not run together.")
+
+		return ErrConflictingMode
+	}
+
+	// Validation: -m3 with only a database block is database monitoring.
+	if dbTargetMode && m3Mode && !onDemandMode && !apiMode && !appTokensMode {
+		return nil
+	}
+
+	// Validation: database and app targets are separate runs, refused rather than
+	// picking a winner, which would silently produce an incomplete bundle.
+	if dbTargetMode && (onDemandMode || m3Mode || apiMode) {
+		logger.Error().Msg("A postgres: or mysql: block and an application target can not run together - " +
+			"the database capture is a separate run. Use a configuration file with no database " +
+			"block for the application capture, or drop -p/-port and processTokens for the " +
+			"database capture.")
+
+		return ErrConflictingMode
+	}
+
+	return nil
+}
+
 func runOnDemandMode() error {
 	pidStr := config.GlobalConfig.Pid
-	if config.GlobalConfig.OnlyCapture {
+
+	switch {
+	case pidStr == "":
+		// Only reachable for a configured database block.
+		logger.Log("Running database-only capture (no PID; %s: block configured)",
+			config.GlobalConfig.DBTargetKey())
+	case config.GlobalConfig.OnlyCapture:
 		// OnlyCapture mode is technically the same code path as on demand,
 		// but the artifacts aren't uploaded.
 		// This is only for clarity / avoid confusion in the log.
 		logger.Log("Running OnlyCapture mode with PID: %s", pidStr)
-	} else {
+	default:
 		logger.Log("Running OnDemand mode with PID: %s", pidStr)
 	}
 
-	pidInt, err := strconv.Atoi(pidStr)
-	pids := []int{}
-
-	if err == nil {
-		pids = append(pids, pidInt)
-	} else {
-		// if pidStr is not an integer, it probably contains a process token, i.e: buggyApp
-		resolvedPids := resolvePidsFromToken(pidStr)
-		pids = append(pids, resolvedPids...)
-	}
+	pids := resolveCapturePids(pidStr)
 
 	// Check every PID first, so a wrong -appRuntime stops the run before
-	// anything is captured or uploaded.
+	// anything is captured or uploaded. Pid 0 is no process, so there is nothing to check.
 	matching := make([]int, 0, len(pids))
 	for _, pid := range pids {
-		if err := config.CheckAppRuntimeMatches(pid); err != nil {
-			logger.Error().Msg(err.Error())
-			continue
+		if pid > 0 {
+			if err := config.CheckAppRuntimeMatches(pid); err != nil {
+				logger.Error().Msg(err.Error())
+				continue
+			}
 		}
 		matching = append(matching, pid)
 	}
@@ -169,10 +231,33 @@ func runOnDemandMode() error {
 		return ErrAppRuntimeMismatch
 	}
 
-	for _, pid := range matching {
-		ondemand.FullCapture(pid, config.GlobalConfig.AppName, config.GlobalConfig.HeapDump, config.GlobalConfig.Tags, "")
+	for i, pid := range matching {
+		// One database capture per run, not per pid.
+		var opts []ondemand.CaptureOptions
+		if i > 0 {
+			opts = append(opts, ondemand.CaptureOptions{SkipPostgres: true, SkipMySQL: true})
+		}
+
+		ondemand.FullCapture(pid, config.GlobalConfig.AppName, config.GlobalConfig.HeapDump, config.GlobalConfig.Tags, "", opts...)
 	}
 	return nil
+}
+
+// resolveCapturePids turns the -p value into pids to capture.
+// An empty string is handled directly rather than falling through to the
+// token match, which would otherwise match every process on the host.
+func resolveCapturePids(pidStr string) []int {
+	if pidStr == "" {
+		// Pid 0 signals no target process; FullCapture skips process-dependent captures.
+		return []int{0}
+	}
+
+	if pid, err := strconv.Atoi(pidStr); err == nil {
+		return []int{pid}
+	}
+
+	// Not an integer, so it probably contains a process token, i.e: buggyApp
+	return resolvePidsFromToken(pidStr)
 }
 
 func resolvePidsFromToken(pidToken string) []int {
