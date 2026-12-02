@@ -93,8 +93,10 @@ func validate() error {
 		}
 	}
 
-	// JAVA_HOME validation (only relevant for Java targets).
-	if appRuntime != "dotnet" && appRuntime != "nodejs" {
+	// JAVA_HOME validation (only relevant for Java targets). A database run
+	// without -p captures no process, so it needs no JDK.
+	databaseOnly := config.GlobalConfig.DBTargetConfigured() && len(config.GlobalConfig.Pid) == 0
+	if appRuntime != "dotnet" && appRuntime != "nodejs" && !databaseOnly {
 		if len(config.GlobalConfig.JavaHomePath) < 1 {
 			config.GlobalConfig.JavaHomePath = os.Getenv("JAVA_HOME")
 		}

@@ -277,6 +277,39 @@ func TestValidateDatabaseMonitoringNeedsNoProcessTokens(t *testing.T) {
 	require.NoError(t, validate(), "-m3 polls the database block's target, so it has no process to match")
 }
 
+func TestValidateDatabaseRunSkipsJavaHome(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+	t.Setenv("JAVA_HOME", "/usr/lib/jvm/java-11")
+
+	block := func() *config.Postgres {
+		return &config.Postgres{DBTarget: config.DBTarget{
+			ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor", CaptureDuration: twoMinutes(),
+		}}
+	}
+
+	t.Run("a database run looks up no JDK", func(t *testing.T) {
+		cfg := postgresValidateFixture(block())
+		cfg.JavaHomePath = ""
+		config.GlobalConfig = cfg
+
+		require.NoError(t, validate())
+		assert.Empty(t, config.GlobalConfig.JavaHomePath, "JAVA_HOME is not read, so nothing warns about it")
+	})
+
+	t.Run("with -p the JDK is still looked up", func(t *testing.T) {
+		cfg := postgresValidateFixture(block())
+		cfg.JavaHomePath = ""
+		cfg.Pid = "4821"
+		config.GlobalConfig = cfg
+
+		require.NoError(t, validate(), "agent.Run refuses the combination, not validate")
+		assert.Equal(t, "/usr/lib/jvm/java-11", config.GlobalConfig.JavaHomePath)
+	})
+}
+
 func twoMinutes() *config.Duration {
 	window := config.Duration(2 * time.Minute)
 
