@@ -286,9 +286,9 @@ A configured block makes the run a database capture and nothing else. Passing an
 application target alongside it is refused before anything is captured:
 
 ```
-ERR  A postgres: block and an application target can not run together - the
-     database capture is a separate run. Use a configuration file with no
-     postgres: block for the application capture, or drop -p/-port and
+ERR  A postgres: or mysql: block and an application target can not run together -
+     the database capture is a separate run. Use a configuration file with no
+     database block for the application capture, or drop -p/-port and
      processTokens for the database capture.
 ```
 
@@ -311,8 +311,9 @@ One consequence worth knowing before you plan a rollout:
 - **A mis-nested block is silent when an application target is present.** The
   block belongs under `options:`; at the top level of the file it decodes to
   nothing. On a database-only run that is loud — the run has no target left and
-  stops with `nothing can be done`. Alongside `-p` it is not: the run has a
-  target, so it proceeds and simply captures no database. Check the nesting.
+  stops with `No target given, so there is nothing to capture`. Alongside `-p`
+  it is not: the run has a target, so it proceeds and simply captures no
+  database. Check the nesting.
 
 ## Monitoring a database on a loop
 

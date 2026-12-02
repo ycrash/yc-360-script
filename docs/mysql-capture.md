@@ -181,8 +181,9 @@ database.
 **A mis-nested block is silent when an application target is present.** The
 block belongs under `options:`; at the top level of the file it decodes to
 nothing. On a database-only run that is loud - the run has no target left and
-stops with `nothing can be done`. Alongside `-p` it is not: the run has a
-target, so it proceeds and captures no database. Check the nesting.
+stops with `No target given, so there is nothing to capture`. Alongside `-p` it
+is not: the run has a target, so it proceeds and captures no database. Check
+the nesting.
 
 ## Which role to use
 
