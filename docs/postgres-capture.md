@@ -296,9 +296,9 @@ ERR  A postgres: or mysql: block and an application target can not run together 
 already uses.** Give the database capture a file of its own:
 
 ```sh
-./yc-360 -c app.yaml -p 4821        # application capture, no postgres: block
-./yc-360 -c db.yaml                 # database capture, postgres: block, no PID
-./yc-360 -c db.yaml -m3 -k <key>    # database monitoring, the same block on a loop
+./yc -c app.yaml -p 4821 -s <server> -k <key>   # application capture, no postgres: block
+./yc -c db.yaml -s <server> -k <key>            # database capture, postgres: block, no PID
+./yc -c db.yaml -m3 -s <server> -k <key>        # database monitoring, the same block on a loop
 ```
 
 The one combination that is allowed is the third: `-m3` with a `postgres:` block
@@ -324,7 +324,7 @@ run uses the block's own `captureDuration` and `frequency`; the request carries
 neither.
 
 ```sh
-./yc-360 -c db-monitor.yaml -m3 -k <key>
+./yc -c db-monitor.yaml -m3 -s <server> -k <key>
 ```
 
 The reading is a fresh connection and one statement. It carries how long the
@@ -350,7 +350,7 @@ Three things follow from that shape:
   [Where to run it](#where-to-run-it).
 
 The server may answer a cycle by asking for a full capture. When it does, the
-agent runs exactly the deep dive `./yc-360 -c db.yaml` runs, and the next cycle
+agent runs exactly the deep dive `./yc -c db.yaml` runs, and the next cycle
 waits for it to finish.
 
 Two limits to know:
@@ -358,7 +358,7 @@ Two limits to know:
 - **`-onlyCapture` is ignored, as it is for every `-m3` run.** It is cleared at
   startup, with a warning that says so, `captureDuration` keeps the `2h` cap, and
   each cycle's reading uploads like the rest of the M3 stream. A database capture that has to stay local is the one-shot
-  run: `./yc-360 -c db.yaml -onlyCapture` uploads nothing.
+  run: `./yc -c db.yaml -onlyCapture` uploads nothing.
 - **One runner, not N.** See [One sampler per cluster](#one-sampler-per-cluster);
   under `-m3` that rule is now the deployment model rather than a side effect of
   a refusal.
