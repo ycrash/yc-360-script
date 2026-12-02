@@ -92,6 +92,28 @@ func TestRun(t *testing.T) {
 	})
 }
 
+// The effective configuration is logged at startup only when no on-demand
+// capture will log it, so each run prints it once.
+func TestCapturesOnDemand(t *testing.T) {
+	tests := []struct {
+		name                           string
+		onDemandMode, dbTarget, m3Mode bool
+		want                           bool
+	}{
+		{name: "a PID", onDemandMode: true, want: true},
+		{name: "a one-shot database capture", dbTarget: true, want: true},
+		{name: "database monitoring", dbTarget: true, m3Mode: true, want: false},
+		{name: "M3 on its own", m3Mode: true, want: false},
+		{name: "API mode on its own", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, capturesOnDemand(tt.onDemandMode, tt.dbTarget, tt.m3Mode))
+		})
+	}
+}
+
 func TestCheckRunTargets(t *testing.T) {
 	logger.Init("", 0, 0, "info")
 

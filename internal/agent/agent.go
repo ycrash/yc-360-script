@@ -41,8 +41,10 @@ func Run() error {
 		return err
 	}
 
-	// On-demand logs it per capture.
-	if !onDemandMode {
+	onDemandRun := capturesOnDemand(onDemandMode, dbTargetMode, m3Mode)
+
+	// An on-demand run logs it per capture.
+	if !onDemandRun {
 		logger.Log("%s", config.EffectiveConfigMessage())
 	}
 
@@ -55,10 +57,7 @@ func Run() error {
 		go runAPIMode()
 	}
 
-	// A database block with -m3 is database monitoring, which the M3 loop drives.
-	// Without -m3 it is the one-shot deep dive, which shares the on-demand path.
-	// checkRunTargets already excludes an app target from either.
-	if (onDemandMode || dbTargetMode) && !m3Mode {
+	if onDemandRun {
 		if err := runOnDemandMode(); err != nil {
 			return err
 		}
@@ -154,6 +153,11 @@ func checkM3DatabaseTarget(m3Mode, mysqlConfigured bool) error {
 		"PostgreSQL only. Run without -m3 for a one-shot MySQL capture over captureDuration.")
 
 	return ErrMySQLM3
+}
+
+// capturesOnDemand reports whether the run takes the on-demand path: a PID, or a database block without -m3.
+func capturesOnDemand(onDemandMode, dbTargetMode, m3Mode bool) bool {
+	return (onDemandMode || dbTargetMode) && !m3Mode
 }
 
 // checkRunTargets validates which capture targets a run may combine.
