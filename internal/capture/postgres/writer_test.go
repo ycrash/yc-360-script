@@ -671,12 +671,17 @@ func TestWriteRowsErrorsPropagate(t *testing.T) {
 		sinkErr)
 }
 
-// periodicGoldens are the fixtures of the periodic files, whose sample blocks carry two header lines.
+// periodicGoldens are the fixtures of the periodic files and the M3 sample, whose sample
+// blocks carry two header lines.
 var periodicGoldens = []string{
-	"pg_bloat_", "pg_capacity_", "pg_explain_", "pg_health_", "pg_index_usage_", "pg_memory_",
+	"pg_bloat_", "pg_capacity_", "pg_explain_", "pg_health_", "pg_index_usage_", "pg_m3_", "pg_memory_",
 	"pg_nondefault_settings_", "pg_replication_", "pg_sessions_", "pg_slow_queries_", "pg_tablespaces_",
 	"pg_xid_age_",
 }
+
+// pollGoldens are the readings poll.go writes under the M3 sample's name: one block
+// header and a body.
+var pollGoldens = []string{"pg_m3_confirmed.txt", "pg_m3_down.txt", "pg_m3_jump_box.txt"}
 
 func TestGoldensCarryTheSampleHeaderOnPeriodicFilesAlone(t *testing.T) {
 	entries, err := filepath.Glob(filepath.Join("testdata", "*.txt"))
@@ -688,7 +693,7 @@ func TestGoldensCarryTheSampleHeaderOnPeriodicFilesAlone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			periodic := slices.ContainsFunc(periodicGoldens, func(prefix string) bool {
 				return strings.HasPrefix(name, prefix)
-			})
+			}) && !slices.Contains(pollGoldens, name)
 
 			var captures, versions []string
 

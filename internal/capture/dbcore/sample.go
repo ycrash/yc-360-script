@@ -66,6 +66,21 @@ type SampleResult struct {
 	// Report is the console message for a refused connection, set only when the
 	// refusal is new.
 	Report *ConnectReport
+
+	// OnDBHost is the same-host block's answer: the cycle sends host data only where
+	// it is true.
+	OnDBHost bool
+}
+
+// blocksRead is what reading a cycle's blocks found.
+type blocksRead struct {
+	// notRead are the blocks not read because the connection was lost before them.
+	notRead []string
+
+	// readSucceeded reports whether a read of the database came back OK.
+	readSucceeded bool
+
+	onDBHost bool
 }
 
 // Sample runs the cycle scheduled for at, with skipped cycles since the one before,
@@ -79,14 +94,19 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 
 	var blocks bytes.Buffer
 
-	notRead, readSucceeded, readErr := s.readBlocks(ctx, cycle, &blocks)
+	read, readErr := s.readBlocks(ctx, cycle, &blocks)
 
-	cycleResult := s.Monitor.End(cycle, readSucceeded)
+	cycleResult := s.Monitor.End(cycle, read.readSucceeded)
 	if cycleResult.Status == StatusConnectionLost {
-		cycleResult.BlocksNotRead = notRead
+		cycleResult.BlocksNotRead = read.notRead
 	}
 
-	result := SampleResult{CycleResult: cycleResult, CaptureID: cycle.Sample.CaptureID, Report: cycle.Report}
+	result := SampleResult{
+		CycleResult: cycleResult,
+		CaptureID:   cycle.Sample.CaptureID,
+		Report:      cycle.Report,
+		OnDBHost:    read.onDBHost,
+	}
 
 	if readErr != nil {
 		return result, readErr
@@ -126,13 +146,10 @@ func (s *Sampler[Q, E]) writeOpening(w io.Writer, cycle Cycle[Q, E]) error {
 }
 
 // readBlocks reads the blocks in order and writes each one to w. A block that needs
-// the connection is left out when the cycle could not connect. It returns the blocks
-// not read because the connection was lost before them, and whether a read of the
-// database came back OK. An error means w could not be written.
-func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.Writer) ([]string, bool, error) {
-	var notRead []string
-
-	lost, readSucceeded := false, false
+// the connection is left out when the cycle could not connect, and named in notRead
+// once the connection is lost. An error means w could not be written.
+func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.Writer) (blocksRead, error) {
+	var read blocksRead
 
 	for _, block := range s.Blocks {
 		info := block.Info()
@@ -142,9 +159,8 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 				continue
 			}
 
-			if lost || connectionLost(cycle.conn) {
-				lost = true
-				notRead = append(notRead, info.Source)
+			if cycle.Lost() {
+				read.notRead = append(read.notRead, info.Source)
 
 				continue
 			}
@@ -165,20 +181,24 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 		header.Source = info.Source
 
 		if info.NeedsConnection && header.Status == StatusOK {
-			readSucceeded = true
+			read.readSucceeded = true
+		}
+
+		if sameHost, ok := block.(*SameHostBlock[Q, E]); ok {
+			read.onDBHost = sameHost.onDBHost
 		}
 
 		if err := WriteSampleHeader(w, s.Monitor.Engine.Name, s.Monitor.Engine.location(cycle.Sample),
 			s.artifact(info.Format), cycle.Sample, header); err != nil {
-			return notRead, readSucceeded, err
+			return read, err
 		}
 
 		if _, err := w.Write(body.Bytes()); err != nil {
-			return notRead, readSucceeded, err
+			return read, err
 		}
 	}
 
-	return notRead, readSucceeded, nil
+	return read, nil
 }
 
 // writeClosing writes the closing line, timed when the blocks have ended. A key that

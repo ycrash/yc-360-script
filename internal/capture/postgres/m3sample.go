@@ -18,18 +18,46 @@ const m3Version = 1
 // dbcore.Sampler).
 type Sampler = dbcore.Sampler[RowQuerier, Facts]
 
-// NewSampler returns the sampler for t, whose cycles come every interval. Its monitor
-// holds the connection from one cycle to the next.
-func NewSampler(t Target, interval time.Duration) *Sampler {
-	return newSampler(t, interval, nil)
+// SamplerOptions is what an M3 sampler needs beyond its target.
+type SamplerOptions struct {
+	// Interval is the cycles' period.
+	Interval time.Duration
+
+	// YC360Version is the agent's version, written in the target block.
+	YC360Version string
+
+	// Runner names the machine the agent runs on.
+	Runner string
+
+	// DeclaredOnDBHost is the target's agentOnDbHost.
+	DeclaredOnDBHost bool
 }
 
-// newSampler is NewSampler with connect in place of Connect, for tests.
-func newSampler(t Target, interval time.Duration, connect connectFunc) *Sampler {
+// NewSampler returns the sampler for t. Its monitor holds the connection from one
+// cycle to the next.
+func NewSampler(t Target, opts SamplerOptions) *Sampler {
+	return newSampler(t, opts, nil, newProcessInspector)
+}
+
+// newSampler is NewSampler with connect in place of Connect and inspect in place of
+// newProcessInspector, for tests.
+func newSampler(t Target, opts SamplerOptions, connect connectFunc,
+	inspect func(updateProcessTitle string) processInspector,
+) *Sampler {
+	sameHost := m3SameHost{target: t, inspect: inspect}
+
 	return &Sampler{
 		Monitor:  newMonitor(t, connect),
 		Source:   m3Source,
 		Version:  m3Version,
-		Interval: interval,
+		Interval: opts.Interval,
+		Blocks: []dbcore.SampleBlock[RowQuerier, Facts]{
+			m3TargetBlock{target: t, yc360Version: opts.YC360Version},
+			&dbcore.SameHostBlock[RowQuerier, Facts]{
+				Runner:           opts.Runner,
+				DeclaredOnDBHost: opts.DeclaredOnDBHost,
+				CheckSameHost:    sameHost.check,
+			},
+		},
 	}
 }

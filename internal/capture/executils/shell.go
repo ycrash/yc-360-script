@@ -2,6 +2,7 @@ package executils
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -174,10 +175,9 @@ func CommandCombinedOutputToWriterNoTimeout(writer io.Writer, cmd Command, hooke
 	return
 }
 
-// ErrCommandTimeout is returned (wrapped) by CommandCombinedOutputToWriter
-// and CommandCombinedOutputToFile when a command ran longer than its time
-// limit and was stopped. Its output is discarded, so callers fall back to
-// their next way of collecting the data.
+// ErrCommandTimeout is returned (wrapped) when a command ran past its time limit,
+// or its context ended, and was stopped. Its output is discarded, so callers fall
+// back to their next way of collecting the data.
 var ErrCommandTimeout = errors.New("command timed out")
 
 // RunTime is a Hooker for a command that runs for a set time by design, such
@@ -215,57 +215,86 @@ func CommandCombinedOutputToWriter(writer io.Writer, cmd Command, hookers ...Hoo
 		return
 	}
 
-	// The output goes to a buffer that only this function reads, and only
-	// after the command exits, so a stopped command can't write into writer
-	// after we return. One buffer for both streams, as CombinedOutput does.
-	var output bytes.Buffer
-	c.SetStdoutAndStderr(&output)
-	if err = c.Start(); err != nil {
+	runTime := runTimeOf(hookers)
+	limit := runTime + CmdTimeout()
+
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+
+	output, stopped, err := runUntilDone(ctx, c, cmd)
+	if stopped {
+		logger.Warn().Msg(timeoutMessage(cmd, runTime, CmdTimeout(), c.String()))
+		return fmt.Errorf("%w: %s ran longer than %s", ErrCommandTimeout, commandName(cmd), limit)
+	}
+
+	if err != nil {
+		if len(output) > 1 {
+			err = fmt.Errorf("%w because %s", err, TrimJavaStackTrace(string(output)))
+		}
+		if _, e := writer.Write(output); e != nil {
+			err = fmt.Errorf("%w and %s", err, e.Error())
+		}
 		return err
+	}
+	_, err = writer.Write(output)
+	return err
+}
+
+// CommandCombinedOutputContext runs cmd and returns its combined output. A command
+// still running when ctx ends is stopped, and the error wraps ErrCommandTimeout.
+func CommandCombinedOutputContext(ctx context.Context, cmd Command, hookers ...Hooker) ([]byte, error) {
+	c := NewCommand(cmd, hookers...)
+	if c.IsSkipped() {
+		return nil, ErrSkippedNopCommandError
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %s was not started: %w", ErrCommandTimeout, commandName(cmd), err)
+	}
+
+	output, stopped, err := runUntilDone(ctx, c, cmd)
+	if stopped {
+		return nil, fmt.Errorf("%w: %s was stopped: %w", ErrCommandTimeout, commandName(cmd), ctx.Err())
+	}
+
+	return output, err
+}
+
+// runUntilDone starts c and returns its combined output once it exits. A command
+// still running when ctx ends is stopped, with no output.
+func runUntilDone(ctx context.Context, c CmdManager, cmd Command) (output []byte, stopped bool, err error) {
+	// One buffer for both streams, read only after the command exits, so a
+	// stopped command can't write into the caller's writer after we return.
+	var buf bytes.Buffer
+	c.SetStdoutAndStderr(&buf)
+	if err := c.Start(); err != nil {
+		return nil, false, err
 	}
 
 	done := make(chan error, 1) // buffered: Wait never blocks, even after a timeout
 	go func() { done <- c.Wait() }()
 
-	runTime := runTimeOf(hookers)
-	limit := runTime + CmdTimeout()
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-
 	select {
-	case err = <-done:
-	case <-timer.C:
-		killErr := stopProcess(c)
-		finished := false
-		if errors.Is(killErr, os.ErrProcessDone) {
-			// It exited just as the limit was reached: use its result if
-			// Wait returns promptly (it may not, if a child process it
-			// started still holds the output pipe).
-			select {
-			case err = <-done:
-				finished = true
-			case <-time.After(time.Second):
-			}
-		} else if killErr != nil {
-			logger.Warn().Msgf("Could not stop %s after it timed out: %s", commandName(cmd), killErr)
-		}
-		if !finished {
-			logger.Warn().Msg(timeoutMessage(cmd, runTime, CmdTimeout(), c.String()))
-			return fmt.Errorf("%w: %s ran longer than %s", ErrCommandTimeout, commandName(cmd), limit)
-		}
+	case err := <-done:
+		return buf.Bytes(), false, err
+	case <-ctx.Done():
 	}
 
-	if err != nil {
-		if output.Len() > 1 {
-			err = fmt.Errorf("%w because %s", err, TrimJavaStackTrace(output.String()))
+	killErr := stopProcess(c)
+	if errors.Is(killErr, os.ErrProcessDone) {
+		// It exited just as the limit was reached: use its result if Wait
+		// returns promptly (it may not, if a child process it started still
+		// holds the output pipe).
+		select {
+		case err := <-done:
+			return buf.Bytes(), false, err
+		case <-time.After(time.Second):
 		}
-		if _, e := writer.Write(output.Bytes()); e != nil {
-			err = fmt.Errorf("%w and %s", err, e.Error())
-		}
-		return err
+	} else if killErr != nil {
+		logger.Warn().Msgf("Could not stop %s after it timed out: %s", commandName(cmd), killErr)
 	}
-	_, err = writer.Write(output.Bytes())
-	return err
+
+	return nil, true, nil
 }
 
 // stopProcess kills a command that timed out. Kill is a no-op for a

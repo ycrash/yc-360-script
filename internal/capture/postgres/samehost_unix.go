@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -26,8 +27,8 @@ func (u unixInspector) titlesReadable() bool {
 }
 
 // title uses ps rather than /proc, so this works on BSD.
-func (unixInspector) title(pid int) (string, bool) {
-	out, err := executils.CommandCombinedOutput(
+func (unixInspector) title(ctx context.Context, pid int) (string, bool) {
+	out, err := executils.CommandCombinedOutputContext(ctx,
 		executils.Command{"ps", "-o", "command=", "-p", strconv.Itoa(pid)})
 	if err != nil {
 		return "", false
@@ -42,8 +43,8 @@ func (unixInspector) title(pid int) (string, bool) {
 }
 
 // canSeeForeignProcesses asks ps for PID 1: everywhere, and owned by no agent.
-func (unixInspector) canSeeForeignProcesses() bool {
-	out, err := executils.CommandCombinedOutput(
+func (unixInspector) canSeeForeignProcesses(ctx context.Context) bool {
+	out, err := executils.CommandCombinedOutputContext(ctx,
 		executils.Command{"ps", "-o", "command=", "-p", "1"})
 
 	return err == nil && strings.TrimSpace(string(out)) != ""
@@ -54,12 +55,12 @@ func (unixInspector) canSeeForeignProcesses() bool {
 func (unixInspector) inContainer() bool { return false }
 
 // titleByNamespacedPID has no equivalent: PID namespaces are Linux-only.
-func (unixInspector) titleByNamespacedPID(int) (string, bool) { return "", false }
+func (unixInspector) titleByNamespacedPID(context.Context, int) (string, bool) { return "", false }
 
 // parentStartTime uses ps twice. lstart is second-resolution, which the tolerance
 // already allows for.
-func (unixInspector) parentStartTime(pid int) (time.Time, bool) {
-	out, err := executils.CommandCombinedOutput(
+func (unixInspector) parentStartTime(ctx context.Context, pid int) (time.Time, bool) {
+	out, err := executils.CommandCombinedOutputContext(ctx,
 		executils.Command{"ps", "-o", "ppid=", "-p", strconv.Itoa(pid)})
 	if err != nil {
 		return time.Time{}, false
@@ -70,7 +71,7 @@ func (unixInspector) parentStartTime(pid int) (time.Time, bool) {
 		return time.Time{}, false
 	}
 
-	out, err = executils.CommandCombinedOutput(
+	out, err = executils.CommandCombinedOutputContext(ctx,
 		executils.Command{"ps", "-o", "lstart=", "-p", strconv.Itoa(ppid)})
 	if err != nil {
 		return time.Time{}, false

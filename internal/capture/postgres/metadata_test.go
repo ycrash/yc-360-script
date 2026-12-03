@@ -115,6 +115,26 @@ func TestMetadataGoldenFull(t *testing.T) {
 	assert.Equal(t, bloatGolden(t, "pg_metadata_full.txt"), artifactText(t, results[0]))
 }
 
+func TestMetadataGoldenProbeTimeout(t *testing.T) {
+	clock := newScriptedClock(t,
+		metadataAt(12, 44, 118),
+		metadataAt(12, 44, 119),
+		metadataAt(12, 44, 120),
+		metadataAt(12, 44, 120),
+		metadataAt(12, 44, 201),
+		metadataAt(14, 44, 125),
+	)
+
+	m := fullArtifactMetadata()
+	m.InetServerAddr = "127.0.0.1"
+	collectSameHost(shortContext(t), &m, testTarget(), hangingInspector{fakeInspector: baseInspector()})
+
+	results := runMetadataWindow(t, clock, collecting(m), connectTo(newFakeMetadataConn()))
+
+	require.Equal(t, StatusComplete, results[0].Status)
+	assert.Equal(t, bloatGolden(t, "pg_metadata_probe_timeout.txt"), artifactText(t, results[0]))
+}
+
 func TestMetadataGoldenConnectFailure(t *testing.T) {
 	clock := newScriptedClock(t,
 		metadataAt(12, 49, 201),

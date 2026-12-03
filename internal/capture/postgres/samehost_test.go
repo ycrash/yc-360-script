@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -20,26 +21,71 @@ type fakeInspector struct {
 
 func (f fakeInspector) titlesReadable() bool { return f.titles }
 
-func (f fakeInspector) title(pid int) (string, bool) {
+func (f fakeInspector) title(_ context.Context, pid int) (string, bool) {
 	title, ok := f.byPID[pid]
 
 	return title, ok
 }
 
-func (f fakeInspector) canSeeForeignProcesses() bool { return f.seesForeign }
+func (f fakeInspector) canSeeForeignProcesses(context.Context) bool { return f.seesForeign }
 
 func (f fakeInspector) inContainer() bool { return f.container }
 
-func (f fakeInspector) titleByNamespacedPID(pid int) (string, bool) {
+func (f fakeInspector) titleByNamespacedPID(_ context.Context, pid int) (string, bool) {
 	title, ok := f.byNamespacedPID[pid]
 
 	return title, ok
 }
 
-func (f fakeInspector) parentStartTime(pid int) (time.Time, bool) {
+func (f fakeInspector) parentStartTime(_ context.Context, pid int) (time.Time, bool) {
 	at, ok := f.parentStart[pid]
 
 	return at, ok
+}
+
+// hangingInspector's title and parent reads return fakeInspector's answer only once
+// their context has ended, as a ps that never exits is stopped.
+type hangingInspector struct {
+	fakeInspector
+
+	// deadlines receives the context's deadline the first hanging read saw.
+	deadlines chan time.Time
+}
+
+func (h hangingInspector) title(ctx context.Context, pid int) (string, bool) {
+	h.wait(ctx)
+
+	return h.fakeInspector.title(ctx, pid)
+}
+
+func (h hangingInspector) parentStartTime(ctx context.Context, pid int) (time.Time, bool) {
+	h.wait(ctx)
+
+	return h.fakeInspector.parentStartTime(ctx, pid)
+}
+
+func (h hangingInspector) wait(ctx context.Context) {
+	if h.deadlines != nil {
+		deadline, _ := ctx.Deadline()
+
+		select {
+		case h.deadlines <- deadline:
+		default:
+		}
+	}
+
+	<-ctx.Done()
+}
+
+// shortContext ends long before the check's own limit, so a test of the limit
+// does not wait for it.
+func shortContext(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	t.Cleanup(cancel)
+
+	return ctx
 }
 
 // baseInspector is an ordinary runner: titles readable, foreign processes
@@ -129,7 +175,7 @@ func TestSameHostYesFromTheTitleMatch(t *testing.T) {
 	sys := baseInspector()
 	sys.byPID[163] = "postgres: postgres postgres 172.19.0.3(35484) SELECT"
 
-	got := checkSameHost(tcpFacts(), sys)
+	got := checkSameHost(context.Background(), tcpFacts(), sys)
 
 	assert.Equal(t, OnDBHostYes, got.verdict)
 	assert.Equal(t, confirmedByBackendPID, got.by)
@@ -140,7 +186,7 @@ func TestSameHostRejectsAPIDCollisionOnUserAndDatabaseAlone(t *testing.T) {
 	sys := baseInspector()
 	sys.byPID[163] = "postgres: postgres postgres 127.0.0.1(51000) idle"
 
-	got := checkSameHost(tcpFacts(), sys)
+	got := checkSameHost(context.Background(), tcpFacts(), sys)
 
 	require.False(t, sys.container, "not containerised, so the container check does not apply")
 	assert.Equal(t, OnDBHostNo, got.verdict,
@@ -155,7 +201,7 @@ func TestSameHostAcceptsALocalPoolerWhereBothSidesAgree(t *testing.T) {
 	sys := baseInspector()
 	sys.byPID[163] = "postgres: postgres postgres 127.0.0.1(6432) SELECT"
 
-	assert.Equal(t, OnDBHostYes, checkSameHost(facts, sys).verdict)
+	assert.Equal(t, OnDBHostYes, checkSameHost(context.Background(), facts, sys).verdict)
 }
 
 func TestSameHostSocketTitleNeedsTheServerToAgreeItIsASocket(t *testing.T) {
@@ -164,7 +210,7 @@ func TestSameHostSocketTitleNeedsTheServerToAgreeItIsASocket(t *testing.T) {
 	sys := baseInspector()
 	sys.byPID[163] = "postgres: postgres postgres [local] SELECT"
 
-	got := checkSameHost(facts, sys)
+	got := checkSameHost(context.Background(), facts, sys)
 
 	assert.Equal(t, OnDBHostNo, got.verdict,
 		"the server reported a TCP client, so a [local] title is somebody else's backend")
@@ -178,7 +224,7 @@ func TestSameHostSocketCaseMatchesWhenBothSidesSaySocket(t *testing.T) {
 	sys := baseInspector()
 	sys.byPID[163] = "postgres: postgres postgres [local] SELECT"
 
-	assert.Equal(t, OnDBHostYes, checkSameHost(facts, sys).verdict)
+	assert.Equal(t, OnDBHostYes, checkSameHost(context.Background(), facts, sys).verdict)
 }
 
 func TestSameHostAbsentPID(t *testing.T) {
@@ -215,7 +261,7 @@ func TestSameHostAbsentPID(t *testing.T) {
 			sys := baseInspector()
 			sys.seesForeign, sys.container = tt.seesForeign, tt.container
 
-			got := checkSameHost(tcpFacts(), sys)
+			got := checkSameHost(context.Background(), tcpFacts(), sys)
 
 			assert.Equal(t, tt.wantVerdict, got.verdict)
 			assert.Equal(t, tt.wantReason, got.reason)
@@ -230,7 +276,7 @@ func TestSameHostFindsTheBackendThroughAPIDNamespace(t *testing.T) {
 		163: "postgres: postgres postgres 172.19.0.3(35484) SELECT",
 	}
 
-	got := checkSameHost(tcpFacts(), sys)
+	got := checkSameHost(context.Background(), tcpFacts(), sys)
 
 	assert.Equal(t, OnDBHostYes, got.verdict)
 	assert.Equal(t, confirmedByBackendPIDNSpid, got.by)
@@ -243,7 +289,7 @@ func TestSameHostRejectsTheRootNamespaceCollisionAndStillFindsTheRealBackend(t *
 		163: "postgres: postgres postgres 172.19.0.3(35484) SELECT",
 	}
 
-	got := checkSameHost(tcpFacts(), sys)
+	got := checkSameHost(context.Background(), tcpFacts(), sys)
 
 	assert.Equal(t, OnDBHostYes, got.verdict)
 	assert.Equal(t, confirmedByBackendPIDNSpid, got.by,
@@ -255,7 +301,7 @@ func TestSameHostContainerisedAgentWithAForeignTitleIsUnknownNotNo(t *testing.T)
 	sys.container = true
 	sys.byPID[163] = "/usr/local/bin/some-sidecar --serve"
 
-	got := checkSameHost(tcpFacts(), sys)
+	got := checkSameHost(context.Background(), tcpFacts(), sys)
 
 	assert.Equal(t, OnDBHostUnknown, got.verdict)
 	assert.Equal(t, hostReasonContainer, got.reason)
@@ -265,7 +311,7 @@ func TestSameHostUnreadBackendPID(t *testing.T) {
 	facts := tcpFacts()
 	facts.backendPID = ""
 
-	got := checkSameHost(facts, baseInspector())
+	got := checkSameHost(context.Background(), facts, baseInspector())
 
 	assert.Equal(t, OnDBHostUnknown, got.verdict)
 	assert.Equal(t, hostReasonBackendPIDUnread, got.reason)
@@ -282,7 +328,7 @@ func TestSameHostTitleFreeStartTimeTest(t *testing.T) {
 		sys.titles = false
 		sys.parentStart = map[int]time.Time{163: start.Add(-time.Second)}
 
-		got := checkSameHost(facts, sys)
+		got := checkSameHost(context.Background(), facts, sys)
 
 		assert.Equal(t, OnDBHostYes, got.verdict)
 		assert.Equal(t, confirmedByPostmasterStart, got.by)
@@ -293,7 +339,7 @@ func TestSameHostTitleFreeStartTimeTest(t *testing.T) {
 		sys.titles = false
 		sys.parentStart = map[int]time.Time{163: start.Add(time.Hour)}
 
-		got := checkSameHost(facts, sys)
+		got := checkSameHost(context.Background(), facts, sys)
 
 		assert.Equal(t, OnDBHostUnknown, got.verdict,
 			"a disagreeing clock is not positive evidence of absence")
@@ -304,7 +350,7 @@ func TestSameHostTitleFreeStartTimeTest(t *testing.T) {
 		sys := baseInspector()
 		sys.titles = false
 
-		got := checkSameHost(facts, sys)
+		got := checkSameHost(context.Background(), facts, sys)
 
 		assert.Equal(t, OnDBHostUnknown, got.verdict)
 		assert.Equal(t, hostReasonPlatformNoTitles, got.reason)
@@ -319,7 +365,7 @@ func TestSameHostEvidenceIsRecordedNotActedOn(t *testing.T) {
 
 	sys := baseInspector()
 
-	got := checkSameHost(facts, sys)
+	got := checkSameHost(context.Background(), facts, sys)
 
 	assert.Equal(t, []string{evidenceClientSocket, evidenceInetServerNull, evidenceLogFile},
 		got.evidence, "sorted, so the row is stable across runs")
@@ -337,7 +383,7 @@ func TestSameHostAlwaysPairsANonYesWithAReason(t *testing.T) {
 		{titles: false},
 		{titles: true, seesForeign: true, byPID: map[int]string{163: "/usr/sbin/sshd -D"}},
 	} {
-		got := checkSameHost(facts, sys)
+		got := checkSameHost(context.Background(), facts, sys)
 
 		if got.verdict == OnDBHostYes {
 			assert.Empty(t, got.reason)
@@ -443,6 +489,7 @@ func TestHostCaptureHintCoversEveryReason(t *testing.T) {
 		hostReasonPlatformNoTitles,
 		hostReasonPIDAbsent,
 		hostReasonTitleMismatch,
+		hostReasonProbeTimeout,
 	} {
 		assert.NotEmpty(t, HostCaptureHint(reason), "reason %q has no line for the agent log", reason)
 	}
@@ -458,6 +505,7 @@ func TestHostCaptureHintSomeConnectedChangesOnlyNoConnection(t *testing.T) {
 		hostReasonPlatformNoTitles,
 		hostReasonPIDAbsent,
 		hostReasonTitleMismatch,
+		hostReasonProbeTimeout,
 		"",
 	} {
 		assert.Equal(t, HostCaptureHint(reason), HostCaptureHintSomeConnected(reason), "reason %q", reason)
@@ -468,9 +516,103 @@ func TestHostCaptureHintSomeConnectedChangesOnlyNoConnection(t *testing.T) {
 	assert.NotContains(t, hint, "is down", "the database answered on the other connections")
 }
 
+func TestSameHostCheckRunsOutOfTimeAsUnknown(t *testing.T) {
+	sys := hangingInspector{fakeInspector: fakeInspector{titles: false}}
+
+	facts := tcpFacts()
+	facts.postmasterStart = "2026-08-04T09:00:00.000Z"
+
+	start := time.Now()
+	got := checkSameHost(shortContext(t), facts, sys)
+
+	assert.Less(t, time.Since(start), 5*time.Second, "the check returns when its time is up")
+	assert.Equal(t, OnDBHostUnknown, got.verdict)
+	assert.Equal(t, hostReasonProbeTimeout, got.reason, "not platform_no_titles: the read never answered")
+	assert.Empty(t, got.by)
+}
+
+func TestSameHostNoReachedAfterTheTimeRanOutIsNotTrusted(t *testing.T) {
+	sys := hangingInspector{fakeInspector: baseInspector()}
+
+	got := checkSameHost(shortContext(t), tcpFacts(), sys)
+
+	assert.Equal(t, OnDBHostUnknown, got.verdict,
+		"the title read was cut short, so an absent backend is not pid_absent")
+	assert.Equal(t, hostReasonProbeTimeout, got.reason)
+}
+
+func TestSameHostMatchReadAfterTheTimeRanOutIsNotTaken(t *testing.T) {
+	sys := hangingInspector{fakeInspector: baseInspector()}
+	sys.byPID[163] = "postgres: postgres postgres 172.19.0.3(35484) SELECT"
+
+	got := checkSameHost(shortContext(t), tcpFacts(), sys)
+
+	assert.Equal(t, OnDBHostUnknown, got.verdict, "the check had already run out of time")
+	assert.Equal(t, hostReasonProbeTimeout, got.reason)
+}
+
+// unstoppableInspector's title read ignores its context, as a /proc read of a
+// process whose memory is locked does.
+type unstoppableInspector struct {
+	fakeInspector
+
+	release chan struct{}
+}
+
+func (u unstoppableInspector) title(context.Context, int) (string, bool) {
+	<-u.release
+
+	return "", false
+}
+
+func TestSameHostCheckReturnsAtItsLimitThoughAReadCannotStop(t *testing.T) {
+	sys := unstoppableInspector{fakeInspector: baseInspector(), release: make(chan struct{})}
+	t.Cleanup(func() { close(sys.release) })
+
+	start := time.Now()
+	got := checkSameHost(shortContext(t), tcpFacts(), sys)
+
+	assert.Less(t, time.Since(start), 5*time.Second, "the caller is not kept waiting on the read")
+	assert.Equal(t, OnDBHostUnknown, got.verdict)
+	assert.Equal(t, hostReasonProbeTimeout, got.reason)
+}
+
+func TestCollectStopsTheSameHostCheckWhenItsContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	m := Collect(ctx, healthyQuerier(), testTarget(), testAgentNow)
+
+	assert.Equal(t, "48211", m.BackendPID, "the facts were read, so only the check was cut short")
+	assert.Equal(t, OnDBHostUnknown, m.AgentOnDBHost)
+	assert.Equal(t, hostReasonProbeTimeout, m.AgentOnDBHostReason)
+}
+
+func TestSameHostCheckHasALimitOfItsOwn(t *testing.T) {
+	sys := hangingInspector{fakeInspector: fakeInspector{titles: false}, deadlines: make(chan time.Time, 1)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	facts := tcpFacts()
+	facts.postmasterStart = "2026-08-04T09:00:00.000Z"
+
+	start := time.Now()
+	got := checkSameHost(ctx, facts, sys)
+
+	select {
+	case deadline := <-sys.deadlines:
+		assert.WithinDuration(t, start.Add(sameHostTimeout), deadline, time.Second,
+			"the process read is bounded though the caller set no deadline")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the process read never ran")
+	}
+	assert.Equal(t, hostReasonProbeTimeout, got.reason, "a check stopped by its caller has no answer either")
+}
+
 func TestCollectSameHostAlwaysSettlesHostArtifacts(t *testing.T) {
 	m := Metadata{}
-	collectSameHost(&m, Target{})
+	collectSameHost(context.Background(), &m, Target{}, baseInspector())
 
 	assert.Equal(t, OnDBHostUnknown, m.AgentOnDBHost,
 		"no backend pid was read, so the probe has nothing to look for")

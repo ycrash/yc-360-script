@@ -249,21 +249,10 @@ func NewMetadata(t Target, yc360Version string, agentNow time.Time, explainMode 
 		agentNow:     agentNow,
 	}
 
-	m.collected = Metadata{
+	m.collected = withTarget(Metadata{
 		AgentTS:            agentNow,
 		AgentTSAtClockRead: agentNow,
 		YC360Version:       yc360Version,
-		TargetID:           t.id(),
-		TargetHost:         t.Host,
-		TargetPort:         t.Port,
-		TargetDatabase:     t.Database,
-		TargetUsername:     t.Username,
-		TargetSSLMode:      t.TLS.SSLMode(),
-
-		TargetTLSEnabled:    strconv.FormatBool(!t.TLS.Disabled),
-		TargetTLSVerify:     strconv.FormatBool(t.TLS.SSLMode() == "verify-full"),
-		TargetTLSCAFile:     t.TLS.caFileText(),
-		TargetTLSServerName: t.TLS.ServerName,
 
 		ExplainMode: explainModeText(explainMode),
 
@@ -279,7 +268,24 @@ func NewMetadata(t Target, yc360Version string, agentNow time.Time, explainMode 
 		AgentOnDBHost:       OnDBHostUnknown,
 		AgentOnDBHostReason: hostReasonNoConnection,
 		HostArtifacts:       HostArtifactsSkipped,
-	}
+	}, t)
+
+	return m
+}
+
+// withTarget returns m with the configured target's fields set from t.
+func withTarget(m Metadata, t Target) Metadata {
+	m.TargetID = t.id()
+	m.TargetHost = t.Host
+	m.TargetPort = t.Port
+	m.TargetDatabase = t.Database
+	m.TargetUsername = t.Username
+	m.TargetSSLMode = t.TLS.SSLMode()
+
+	m.TargetTLSEnabled = strconv.FormatBool(!t.TLS.Disabled)
+	m.TargetTLSVerify = strconv.FormatBool(t.TLS.SSLMode() == "verify-full")
+	m.TargetTLSCAFile = t.TLS.caFileText()
+	m.TargetTLSServerName = t.TLS.ServerName
 
 	return m
 }
@@ -401,25 +407,14 @@ const metadataScope = "cluster"
 // Collect runs the four statements and resolves the capture mode; never errors, since each probe
 // records its own failure. Split along the privilege boundary, so one missing grant costs one section.
 func Collect(ctx context.Context, q RowQuerier, t Target, agentNow time.Time) Metadata {
-	m := Metadata{
-		AgentTS:        agentNow,
-		TargetID:       t.id(),
-		TargetHost:     t.Host,
-		TargetPort:     t.Port,
-		TargetDatabase: t.Database,
-		TargetUsername: t.Username,
-		TargetSSLMode:  t.TLS.SSLMode(),
-
-		TargetTLSEnabled:    strconv.FormatBool(!t.TLS.Disabled),
-		TargetTLSVerify:     strconv.FormatBool(t.TLS.SSLMode() == "verify-full"),
-		TargetTLSCAFile:     t.TLS.caFileText(),
-		TargetTLSServerName: t.TLS.ServerName,
+	m := withTarget(Metadata{
+		AgentTS: agentNow,
 
 		// collectLogLocation overwrites these on any completed path; an early return can't look
 		// like a determined fact.
 		LogAccess:       LogAccessUnknown,
 		LogAccessReason: reasonSettingsUnread,
-	}
+	}, t)
 
 	collectServerFacts(ctx, q, &m, t.Password)
 
@@ -428,7 +423,7 @@ func Collect(ctx context.Context, q RowQuerier, t Target, agentNow time.Time) Me
 
 	// Runs after both: the same-host check reads the backend PID and client endpoint from
 	// the server facts, and log_access is one of its evidence inputs.
-	collectSameHost(&m, t)
+	collectSameHost(ctx, &m, t, newProcessInspector(m.UpdateProcessTitle))
 
 	collectReplication(ctx, q, &m, t.Password)
 

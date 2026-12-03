@@ -448,6 +448,53 @@ func TestMatrixMonitorRefusedAtARolesLimit(t *testing.T) {
 	}
 }
 
+func TestMatrixSamplerChecksSameHostOverTheHeldConnection(t *testing.T) {
+	for _, server := range matrixServers {
+		for _, role := range matrixRoles {
+			if role.superuser {
+				continue
+			}
+
+			t.Run(fmt.Sprintf("pg%d/%s", server.major, role.user), func(t *testing.T) {
+				sampler := NewSampler(matrixTarget(server, role),
+					SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner"})
+				t.Cleanup(sampler.Monitor.Close)
+
+				var file bytes.Buffer
+
+				result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+				require.NoError(t, err)
+
+				t.Logf("pg%d/%s:\n%s", server.major, role.user, file.String())
+
+				assert.Equal(t, StatusPartial, result.Status, "connected, with no read of the sample's own yet")
+
+				blocks := matrixSampleHeaderBlocks(t, file.String())
+				require.Len(t, blocks, 2)
+
+				target, agent := blocks[0], blocks[1]
+				assert.Contains(t, target.sample, " source=pg_metadata_target start_ts= end_ts= duration_ms= status=OK rows=12 ")
+
+				assert.Contains(t, agent.sample, " source=agent ")
+				assert.Contains(t, agent.sample, " status=OK ", "the facts statement needs only LOGIN")
+				assert.NotContains(t, agent.sample, " start_ts= ", "the statement is timed")
+
+				rows := map[string]string{}
+				for _, line := range agent.body[1:] {
+					key, value, _ := strings.Cut(line, ",")
+					rows[key] = value
+				}
+
+				assertSameHost(t, server, role, rows)
+				assert.NotContains(t, []string{hostReasonBackendPIDUnread, hostReasonNoConnection, hostReasonProbeTimeout},
+					rows["agent_on_db_host_reason"], "the backend's PID was read and looked for")
+				assert.Equal(t, rows["agent_on_db_host"] == OnDBHostYes, result.OnDBHost,
+					"host data follows the block's answer")
+			})
+		}
+	}
+}
+
 // matrixTerminateCaptureSessions is the DBA's kill, from another connection.
 func matrixTerminateCaptureSessions(target Target) error {
 	_, err := matrixTerminateCaptureSessionsWhere(target, "true")
@@ -2460,6 +2507,11 @@ func TestMatrixRefusedReadsLeaveNoErrorInTheServerLog(t *testing.T) {
 
 				m := Collect(ctx, conn, target, time.Now())
 				assert.Empty(t, m.CurrentLogfileError, "no call was refused")
+
+				sampler := NewSampler(target, SamplerOptions{Interval: time.Minute, Runner: "matrix-runner"})
+				_, err = sampler.Sample(ctx, time.Now(), 0, io.Discard)
+				sampler.Monitor.Close()
+				require.NoError(t, err)
 
 				// The method's control: a refusal of this role's own reaches this file.
 				var password *string

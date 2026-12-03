@@ -3,8 +3,8 @@
 package postgres
 
 import (
+	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,55 +24,36 @@ func newProcessInspector(updateProcessTitle string) processInspector {
 
 func (windowsInspector) titlesReadable() bool { return false }
 
-func (windowsInspector) title(int) (string, bool) { return "", false }
+func (windowsInspector) title(context.Context, int) (string, bool) { return "", false }
 
 // canSeeForeignProcesses is false: no title path means no absence to interpret,
 // and claiming visibility would invite a no this platform cannot justify.
-func (windowsInspector) canSeeForeignProcesses() bool { return false }
+func (windowsInspector) canSeeForeignProcesses(context.Context) bool { return false }
 
 func (windowsInspector) inContainer() bool { return false }
 
-func (windowsInspector) titleByNamespacedPID(int) (string, bool) { return "", false }
+func (windowsInspector) titleByNamespacedPID(context.Context, int) (string, bool) { return "", false }
 
-// parentStartTime goes through CIM like the tree's other Windows helpers, in two
-// steps, avoiding the deprecated WMIC. Never exercised against a real Windows
-// database host.
-func (windowsInspector) parentStartTime(pid int) (time.Time, bool) {
-	ppid, ok := windowsParentPID(pid)
-	if !ok {
-		return time.Time{}, false
-	}
-
-	out, err := executils.CommandCombinedOutput(executils.Command{
-		executils.WaitCommand, "PowerShell.exe", "-Command",
-		fmt.Sprintf("(Get-CimInstance Win32_Process -Filter \"ProcessId=%d\")"+
-			".CreationDate.ToUniversalTime().ToString('o')", ppid),
+// parentStartTime asks CIM, not the deprecated WMIC, in one PowerShell run with no
+// profile. Never exercised against a real Windows database host.
+func (windowsInspector) parentStartTime(ctx context.Context, pid int) (time.Time, bool) {
+	out, err := executils.CommandCombinedOutputContext(ctx, executils.Command{
+		executils.WaitCommand, "PowerShell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		fmt.Sprintf("$p = Get-CimInstance Win32_Process -Filter \"ProcessId=%d\"; "+
+			"if ($p -and $p.ParentProcessId -gt 0) { "+
+			"(Get-CimInstance Win32_Process -Filter \"ProcessId=$($p.ParentProcessId)\")"+
+			".CreationDate.ToUniversalTime().ToString('o') }", pid),
 	})
 	if err != nil {
 		return time.Time{}, false
 	}
 
-	started, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(out)))
-	if err != nil {
-		return time.Time{}, false
+	// The output holds stderr too, so a warning beside the answer is skipped.
+	for line := range strings.Lines(string(out)) {
+		if started, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(line)); err == nil {
+			return started.UTC(), true
+		}
 	}
 
-	return started.UTC(), true
-}
-
-func windowsParentPID(pid int) (int, bool) {
-	out, err := executils.CommandCombinedOutput(executils.Command{
-		executils.WaitCommand, "PowerShell.exe", "-Command",
-		fmt.Sprintf("(Get-CimInstance Win32_Process -Filter \"ProcessId=%d\").ParentProcessId", pid),
-	})
-	if err != nil {
-		return 0, false
-	}
-
-	ppid, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil || ppid <= 0 {
-		return 0, false
-	}
-
-	return ppid, true
+	return time.Time{}, false
 }

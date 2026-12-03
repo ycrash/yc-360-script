@@ -2,6 +2,7 @@ package executils
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -111,6 +112,54 @@ func TestCommandCombinedOutputToFileTimeout(t *testing.T) {
 	file, err := CommandCombinedOutputToFile(name, helperCommand("sleep"))
 	assert.Nil(t, file, "no file, so callers fall back to their next method")
 	assert.True(t, errors.Is(err, ErrCommandTimeout), err)
+}
+
+func TestCommandCombinedOutputContextOutput(t *testing.T) {
+	out, err := CommandCombinedOutputContext(context.Background(), helperCommand("print"))
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "hello")
+
+	out, err = CommandCombinedOutputContext(context.Background(), helperCommand("fail"))
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, ErrCommandTimeout))
+	assert.Contains(t, string(out), "bad input", "a failing command's output is returned with its error")
+}
+
+func TestCommandCombinedOutputContextStopsAtTheContextsEnd(t *testing.T) {
+	for name, cmd := range map[string]Command{
+		"command":      helperCommand("sleep"),
+		"wait command": append(Command{WaitCommand}, helperCommand("sleep")...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+
+			start := time.Now()
+			out, err := CommandCombinedOutputContext(ctx, cmd)
+
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrCommandTimeout), err)
+			assert.True(t, errors.Is(err, context.DeadlineExceeded), err)
+			assert.Nil(t, out)
+			assert.Less(t, time.Since(start), 10*time.Second, "returns when the context ends, not when the command does")
+		})
+	}
+}
+
+func TestCommandCombinedOutputContextStartsNothingOnAnEndedContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := CommandCombinedOutputContext(ctx, Command{filepath.Join(t.TempDir(), "no-such-program")})
+
+	assert.True(t, errors.Is(err, ErrCommandTimeout), err)
+	assert.True(t, errors.Is(err, context.Canceled), "the start was never tried: %v", err)
+}
+
+func TestCommandCombinedOutputContextSkipsANopCommand(t *testing.T) {
+	_, err := CommandCombinedOutputContext(context.Background(), NopCommand)
+
+	assert.ErrorIs(t, err, ErrSkippedNopCommandError)
 }
 
 func TestCmdTimeoutDefault(t *testing.T) {

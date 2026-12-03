@@ -50,6 +50,17 @@ func writeKeyValueBody(w io.Writer, fields []field) error {
 
 // targetFields is what was configured; deliberately no password row.
 func targetFields(m Metadata) []field {
+	return append(configuredTargetFields(m),
+		// Policy, not readings: written here so a refused connection still records what
+		// the run intended.
+		field{"explain_mode", m.ExplainMode},
+		field{"explain_literals", m.ExplainLiterals},
+	)
+}
+
+// configuredTargetFields is the target as configured, with the agent's clock and
+// version: no password row, and none of a run's capture policy.
+func configuredTargetFields(m Metadata) []field {
 	return []field{
 		{"agent_ts", timestamp(m.AgentTS)},
 		{"yc360_version", m.YC360Version},
@@ -63,11 +74,6 @@ func targetFields(m Metadata) []field {
 		{"target_tls_verify", m.TargetTLSVerify},
 		{"target_tls_ca_file", m.TargetTLSCAFile},
 		{"target_tls_server_name", m.TargetTLSServerName},
-
-		// Policy, not readings: written here so a refused connection still records what
-		// the run intended.
-		{"explain_mode", m.ExplainMode},
-		{"explain_literals", m.ExplainLiterals},
 	}
 }
 

@@ -41,11 +41,6 @@ const (
 	diskReasonReadFailed         = "read_failed"
 )
 
-// agentCPUInterval is the window agent_cpu_pct is measured over. A cumulative
-// figure since process start would flatten to nothing on a long-running agent, and
-// keeping the previous reading would be state between cycles.
-const agentCPUInterval = 200 * time.Millisecond
-
 // PollRequest is everything one poll needs. Now and Runner are supplied rather
 // than read so the payload is testable without a clock or a hostname.
 type PollRequest struct {
@@ -175,7 +170,7 @@ func (p *PollResult) collect(ctx context.Context, q RowQuerier, req PollRequest)
 
 	p.QueryMS = millisText(elapsed)
 	p.applyRow(row)
-	p.checkOnDBHost(row, req.Target)
+	p.checkOnDBHost(ctx, row, req.Target)
 	p.applyDeclaration(req.DeclaredOnDBHost)
 	p.readRunnerHealth()
 	p.readDisk(ctx, q, text(row.dataDirectory), req.Target.Password)
@@ -196,8 +191,8 @@ func (p *PollResult) applyRow(row pollRow) {
 // checkOnDBHost runs the same function the deep dive runs, on this poll's own
 // connection. There is no memory of the last answer: a fixed deployment reports
 // yes on the next cycle with nothing to reset.
-func (p *PollResult) checkOnDBHost(row pollRow, t Target) {
-	result := checkSameHost(sameHostFacts{
+func (p *PollResult) checkOnDBHost(ctx context.Context, row pollRow, t Target) {
+	result := checkSameHost(ctx, sameHostFacts{
 		backendPID:      int32Text(row.backendPID),
 		role:            text(row.roleName),
 		database:        text(row.databaseName),

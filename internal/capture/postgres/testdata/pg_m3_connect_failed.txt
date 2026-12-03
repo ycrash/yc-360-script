@@ -1,2 +1,31 @@
 # engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid= status=started schedule=periodic interval=60s samples_expected=1 ts=2026-11-16T09:12:00.000Z
-# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid= status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=too_many_connections connect_message="FATAL: too many connections for role \"ycrash_monitor\" (SQLSTATE 53300)" ts=2026-11-16T09:12:00.002Z
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
+# sample_id=1 source=pg_metadata_target start_ts= end_ts= duration_ms= status=OK rows=12 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+agent_ts,2026-11-16T09:12:00.002Z
+yc360_version,3.6.1
+target_id,orders-primary
+target_host,db-prod-01.internal
+target_port,5432
+target_database,orders_db
+target_username,ycrash_monitor
+target_sslmode,require
+target_tls_enabled,true
+target_tls_verify,false
+target_tls_ca_file,
+target_tls_server_name,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
+# sample_id=1 source=agent start_ts= end_ts= duration_ms= status=OK rows=11 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+runner,runner-01
+agent_on_db_host,unknown
+agent_on_db_host_by,
+agent_on_db_host_evidence,
+agent_on_db_host_reason,no_connection
+host_artifacts,skipped
+host_metrics_available,false
+runner_load1,0.42
+agent_cpu_pct,1.5
+deep_capture_running,false
+deep_capture_started,
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid= status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=too_many_connections connect_message="FATAL: too many connections for role \"ycrash_monitor\" (SQLSTATE 53300)" ts=2026-11-16T09:12:00.004Z

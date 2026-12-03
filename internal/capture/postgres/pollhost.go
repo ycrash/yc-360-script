@@ -2,15 +2,13 @@ package postgres
 
 import (
 	"context"
-	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 
 	"github.com/shirou/gopsutil/v3/disk"
-	"github.com/shirou/gopsutil/v3/load"
-	"github.com/shirou/gopsutil/v3/process"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // The two host-side reads. Disk describes the database's volumes and is taken only
@@ -25,31 +23,7 @@ func (p *PollResult) readRunnerHealth() {
 		return
 	}
 
-	// Windows has no load average; gopsutil emulates one, which would be a
-	// different measurement under the same name.
-	if runtime.GOOS != "windows" {
-		if avg, err := load.Avg(); err == nil && avg != nil {
-			p.RunnerLoad1 = strconv.FormatFloat(avg.Load1, 'f', 2, 64)
-		}
-	}
-
-	p.AgentCPUPct = agentCPUPercent()
-}
-
-// agentCPUPercent measures over a short window rather than since process start,
-// which on an agent running for weeks would report an average of nothing.
-func agentCPUPercent() string {
-	self, err := process.NewProcess(int32(os.Getpid()))
-	if err != nil {
-		return ""
-	}
-
-	pct, err := self.Percent(agentCPUInterval)
-	if err != nil {
-		return ""
-	}
-
-	return strconv.FormatFloat(pct, 'f', 1, 64)
+	p.RunnerLoad1, p.AgentCPUPct = dbcore.RunnerHealth()
 }
 
 // readDisk reports the fullest of the database's volumes. It runs only on a

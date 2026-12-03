@@ -1007,7 +1007,11 @@ describe the machine that ran the script, so a database capture takes them only
 when the run establishes that this is the database's machine. It does that by
 looking up the backend process the server reported for its own connection —
 `pg_metadata.txt` records the answer in `agent_on_db_host`, the test behind it,
-and, whenever the answer is not `yes`, the reason. `host_artifacts` says what
+and, whenever the answer is not `yes`, the reason. The lookup has 10 seconds:
+where it does not finish in that time (a `ps` or PowerShell command that does
+not return, or a read of the process table that blocks), or the capture stops
+while it runs, the answer is `unknown` with `reason=probe_timeout`, and host
+artifacts are skipped unless `agentOnDbHost: true` is set. `host_artifacts` says what
 the run did with it, so a bundle with no host files explains itself, and
 `host_metrics_available` says the same as `true` or `false`. The agent log
 carries the deployment change that would turn most reasons into a `yes`.

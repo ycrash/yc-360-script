@@ -88,6 +88,10 @@ type Cycle[Q, E any] struct {
 // Connected reports whether the cycle holds a connection.
 func (c Cycle[Q, E]) Connected() bool { return c.ConnectErr == nil }
 
+// Lost reports whether the cycle held a connection that the driver has since
+// closed. A block that reads the connection without needing it checks this first.
+func (c Cycle[Q, E]) Lost() bool { return c.Connected() && connectionLost(c.conn) }
+
 // ConnectReport is what the console says about a refused connection.
 type ConnectReport struct {
 	ConnectFailure

@@ -57,6 +57,12 @@ The goldens:
   closing block's header says why. There is no `log_access` row: with no
   connection it would be `unknown` by construction, and the closing block says
   the same thing about the capture rather than about the server.
+- `pg_metadata_probe_timeout.txt` — `pg_metadata_full.txt` on a server address
+  of `127.0.0.1`, with a same-host check whose process reads never return. A
+  check that does not finish within its 10-second limit is no answer, whatever
+  it reached by then: `agent_on_db_host=unknown` with
+  `agent_on_db_host_reason=probe_timeout`, no `agent_on_db_host_by`, and host
+  artifacts skipped. The evidence needs no process read and is kept.
 - `pg_bloat_full.txt` — a complete sampled capture: the preamble, two sample
   blocks, and the closing block that says both were written. Each sample block
   opens with two header lines, the capture line and the sample line (see *Reader
@@ -624,7 +630,23 @@ The goldens:
   names the reads it did not make in `blocks_not_read=`, a comma-separated
   list of `source=` names, beside `connection_error=`. Every block of a sample
   has the capture line and the sample line, all with the scheduled start as
-  `ts=`, and the sample is `v=1` throughout.
+  `ts=`, and the sample is `v=1` throughout. Two blocks need no connection and
+  are in every sample. `pg_metadata_target` is `pg_metadata.txt`'s target
+  block without `explain_mode` and `explain_literals`, its `agent_ts` the
+  agent's clock when the block was written. `agent` is the same-host answer
+  under `pg_metadata.txt`'s four keys, with `host_artifacts` and
+  `host_metrics_available`; with no connection to check over it is `unknown`
+  with `reason=no_connection`. Where host data is not sent, `runner_load1` and
+  `agent_cpu_pct` say whether the agent's own machine was busy.
+  No deep capture is running: `deep_capture_running=false`, with
+  `deep_capture_started` empty. A block that runs no statement has empty `start_ts`,
+  `end_ts` and `duration_ms`.
+- `pg_m3_off_host.txt` — an M3 sample whose connection opened, from a machine
+  that is not the database's: the same-host check read the backend's PID and
+  found no process with it (`agent_on_db_host=no`, `reason=pid_absent`), so
+  the `agent` block carries the runner's two figures. The check's statement is
+  timed on the block's sample line. The sample has no reads of the database
+  yet, so the cycle closes `partial` with `samples_written=0`.
 
 ## Reader requirements
 
