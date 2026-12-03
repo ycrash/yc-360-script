@@ -34,8 +34,7 @@ or a list of two; to capture two databases, run the agent once for each.
 `captureDuration`, how long to capture, is required and has no default. It is
 capped at `2h`, or at `24h` on a run with `-onlyCapture`, which saves the
 capture locally and uploads nothing. A longer value is cut to the cap, with a
-warning that says so. `-m3` ignores `-onlyCapture`, so a monitoring run, and any
-capture its server starts, keeps the `2h` cap.
+warning that says so.
 
 A long `-onlyCapture` window needs disk space on the machine running the agent.
 The files grow with every sample until the window closes, and most with the
@@ -292,19 +291,24 @@ ERR  A postgres: or mysql: block and an application target can not run together 
      processTokens for the database capture.
 ```
 
+That applies to every application target: `-p <pid>`, `-port <n>`, and `-m3`
+with `processTokens` set.
+
 **So the block does not go in the configuration file an existing deployment
 already uses.** Give the database capture a file of its own:
 
 ```sh
 ./yc -c app.yaml -p 4821 -s <server> -k <key>   # application capture, no postgres: block
 ./yc -c db.yaml -s <server> -k <key>            # database capture, postgres: block, no PID
-./yc -c db.yaml -m3 -s <server> -k <key>        # database monitoring, the same block on a loop
 ```
 
-The one combination that is allowed is the third: `-m3` with a `postgres:` block
-and **no** application target. That is database monitoring, and it is described
-below. Every other combination is refused — `-p <pid>`, `-port <n>`, and `-m3`
-with `processTokens` set.
+`-m3` with the block and no application target is refused too, because database
+monitoring is not supported yet:
+
+```
+ERR  A postgres: block can not run with -m3 - database monitoring is not
+     supported yet. Run without -m3 for a one-shot capture over captureDuration.
+```
 
 One consequence worth knowing before you plan a rollout:
 
@@ -314,54 +318,6 @@ One consequence worth knowing before you plan a rollout:
   stops with `No target given, so there is nothing to capture`. Alongside `-p`
   it is not: the run has a target, so it proceeds and simply captures no
   database. Check the nesting.
-
-## Monitoring a database on a loop
-
-`-m3` with a `postgres:` block and no application target runs database
-monitoring. Every cycle takes one small reading and sends it; the cycle length is
-`m3Frequency`, three minutes by default. When the server asks for a capture, the
-run uses the block's own `captureDuration` and `frequency`; the request carries
-neither.
-
-```sh
-./yc -c db-monitor.yaml -m3 -s <server> -k <key>
-```
-
-The reading is a fresh connection and one statement. It carries how long the
-connection took, how long the statement took, how many sessions are open against
-the limit, and — when this machine runs the database — how much free space is
-left on the database's own volumes. Nothing else. It computes no ratios and
-applies no thresholds; the server does that.
-
-Three things follow from that shape:
-
-- **One connection per cycle, closed when the cycle ends.** A connection held
-  open would occupy a `max_connections` slot permanently, on a database that may
-  be out of them.
-- **A value that could not be read is never a zero.** It is left out, and a
-  reason row says why — `heartbeat_error` when the database did not answer,
-  `disk_reason` when the volumes could not be read. A database that is down is
-  the most important reading of all, so that payload is still sent.
-- **Host data follows `agent_on_db_host`, not the presence of the block.** The
-  CPU and memory capture describes the machine the agent runs on, so it is sent
-  only where that machine is confirmed to be the database's. Where it is not,
-  the reading carries the runner's load average and the agent's own CPU instead,
-  so a slow heartbeat can be told from a struggling runner. See
-  [Where to run it](#where-to-run-it).
-
-The server may answer a cycle by asking for a full capture. When it does, the
-agent runs exactly the deep dive `./yc -c db.yaml` runs, and the next cycle
-waits for it to finish.
-
-Two limits to know:
-
-- **`-onlyCapture` is ignored, as it is for every `-m3` run.** It is cleared at
-  startup, with a warning that says so, `captureDuration` keeps the `2h` cap, and
-  each cycle's reading uploads like the rest of the M3 stream. A database capture that has to stay local is the one-shot
-  run: `./yc -c db.yaml -onlyCapture` uploads nothing.
-- **One runner, not N.** See [One sampler per cluster](#one-sampler-per-cluster);
-  under `-m3` that rule is now the deployment model rather than a side effect of
-  a refusal.
 
 ## What a capture writes
 
@@ -847,10 +803,8 @@ Three things follow:
   `pg_stat_statements.track_utility` row says whether utility statements are
   tracked at all. Setting it to `off` closes it for future statements; the
   entries already recorded stay until they age out or the statistics are reset.
-- **`-onlyCapture` keeps everything local — on a one-shot run.** It writes the
-  bundle and uploads nothing, which is the mode to use while a security review is
-  pending. Under `-m3` it is ignored and every cycle uploads; see
-  [Monitoring a database on a loop](#monitoring-a-database-on-a-loop).
+- **`-onlyCapture` keeps everything local.** It writes the bundle and uploads
+  nothing, which is the mode to use while a security review is pending.
 
 **`pg_nondefault_settings.txt` carries every setting changed from its default,
 with passwords replaced.** A setting's value can hold a connection string —
@@ -1055,12 +1009,6 @@ the run did with it, so a bundle with no host files explains itself, and
 `host_metrics_available` says the same as `true` or `false`. The agent log
 carries the deployment change that would turn most reasons into a `yes`.
 
-The same answer gates database monitoring's CPU and memory stream: under `-m3`
-the `top` capture runs only on a confirmed database host, and where it does not,
-the cycle's reading carries `runner_load1` and `agent_cpu_pct` in its place. So
-host data in the monitoring stream exists exactly where `agent_on_db_host=yes`,
-with no label to interpret.
-
 Two things follow. A run against a managed service or a remote host never
 uploads a foreign machine's process list and connection table under the
 database's name. And on a database host, `netstat` and `ps` stretch their
@@ -1170,8 +1118,7 @@ it — and keep the `postgres:` block in that host's configuration file and
 nowhere else.
 
 Sharing one configuration file across N hosts running `-m3` is the way this
-usually happens by accident, and since database monitoring runs on `-m3` there is
-no longer a refusal standing in its way: N runners with that file give the
-database N pollers, every cycle, for as long as they run. Each reading names its
-runner and its target, so the server can see the duplication — but the agent
-cannot see the other runners and does not try to. Keep the block on one host.
+usually happens by accident. Today that mistake cannot reach the database,
+because `-m3` refuses a database block (see
+[A database capture is its own run](#a-database-capture-is-its-own-run)) — but
+the refusal is a side effect, not a guard, so the rule stands on its own.

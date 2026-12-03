@@ -37,7 +37,7 @@ func Run() error {
 		return err
 	}
 
-	if err := checkM3DatabaseTarget(m3Mode, config.GlobalConfig.MySQL.IsConfigured()); err != nil {
+	if err := checkM3DatabaseTarget(m3Mode, config.GlobalConfig.Postgres.IsConfigured(), config.GlobalConfig.MySQL.IsConfigured()); err != nil {
 		return err
 	}
 
@@ -140,19 +140,24 @@ func runM3Mode() {
 	m3App.RunLoop()
 }
 
-// ErrMySQLM3 refuses a mysql: block under -m3, which polls PostgreSQL only.
-var ErrMySQLM3 = errors.New("mysql: block with -m3")
+// ErrDatabaseM3 refuses a postgres: or mysql: block under -m3: database monitoring is not supported yet.
+var ErrDatabaseM3 = errors.New("database block with -m3")
 
-// checkM3DatabaseTarget refuses a mysql: block under -m3, saying what runs instead.
-func checkM3DatabaseTarget(m3Mode, mysqlConfigured bool) error {
-	if !m3Mode || !mysqlConfigured {
+// checkM3DatabaseTarget refuses a database block under -m3, saying what runs instead.
+func checkM3DatabaseTarget(m3Mode, postgresConfigured, mysqlConfigured bool) error {
+	if !m3Mode || (!postgresConfigured && !mysqlConfigured) {
 		return nil
 	}
 
-	logger.Error().Msg("A mysql: block can not run with -m3 - M3 database monitoring covers " +
-		"PostgreSQL only. Run without -m3 for a one-shot MySQL capture over captureDuration.")
+	block := "postgres:"
+	if !postgresConfigured {
+		block = "mysql:"
+	}
 
-	return ErrMySQLM3
+	logger.Error().Msgf("A %s block can not run with -m3 - database monitoring is not supported yet. "+
+		"Run without -m3 for a one-shot capture over captureDuration.", block)
+
+	return ErrDatabaseM3
 }
 
 // capturesOnDemand reports whether the run takes the on-demand path: a PID, or a database block without -m3.
@@ -177,7 +182,7 @@ func checkRunTargets(onDemandMode, m3Mode, apiMode, dbTargetMode, appTokensMode 
 		return ErrConflictingMode
 	}
 
-	// Validation: -m3 with only a database block is database monitoring.
+	// Validation: -m3 with only a database block is not a conflict; checkM3DatabaseTarget refuses it.
 	if dbTargetMode && m3Mode && !onDemandMode && !apiMode && !appTokensMode {
 		return nil
 	}

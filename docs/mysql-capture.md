@@ -173,10 +173,8 @@ server's answer.
 
 ## A database capture is its own run
 
-As for `postgres:`. A `mysql:` block cannot run with `-m3`: M3 database
-monitoring polls PostgreSQL only, and the agent refuses the combination at
-startup rather than run a monitoring loop that captures nothing of the
-database.
+As for `postgres:`, including `-m3`: database monitoring is not supported yet,
+so the agent refuses a `mysql:` block under `-m3` at startup.
 
 **A mis-nested block is silent when an application target is present.** The
 block belongs under `options:`; at the top level of the file it decodes to
