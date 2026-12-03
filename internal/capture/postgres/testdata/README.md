@@ -611,6 +611,20 @@ The goldens:
   and the like), because PostgreSQL quotes names and values alike.
 - `pg_errors_unreadable.txt` — the remote regime, three samples with
   `reason=unreadable` and no `matched=` anywhere, as the other tails.
+- `pg_m3_connect_failed.txt` — an M3 sample, one file per cycle, from a cycle
+  whose connection was refused for want of a slot. The opening line has
+  `schedule=periodic`, the cycle's period as `interval=` and
+  `samples_expected=1`, and its `ts=` is the cycle's scheduled start; neither
+  line has `window=` or `samples_skipped=`. The closing line says how the
+  cycle ended: `samples_written=` is 1 when a read of the database succeeded,
+  and `cycles_skipped=` is always written, `0` included. Beside
+  `connect_error=too_many_connections`, `connect_message=` carries the
+  server's own message, which says whose limit was reached. A refused cycle
+  leaves its reads of the database out; a cycle that loses its connection
+  names the reads it did not make in `blocks_not_read=`, a comma-separated
+  list of `source=` names, beside `connection_error=`. Every block of a sample
+  has the capture line and the sample line, all with the scheduled start as
+  `ts=`, and the sample is `v=1` throughout.
 
 ## Reader requirements
 

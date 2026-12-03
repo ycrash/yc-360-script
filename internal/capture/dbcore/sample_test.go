@@ -1,0 +1,322 @@
+package dbcore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeBlock writes body and returns header, timing a read of the connection over two
+// clock reads. onRead runs first, so a test can lose the connection during the read.
+type fakeBlock struct {
+	info   BlockInfo
+	header SampleHeader
+	body   string
+	err    error
+	onRead func()
+
+	cycles []Cycle[*fakeQuerier, fakeFacts]
+}
+
+func (b *fakeBlock) Info() BlockInfo { return b.info }
+
+func (b *fakeBlock) Read(_ context.Context, c Cycle[*fakeQuerier, fakeFacts], body io.Writer) (SampleHeader, error) {
+	b.cycles = append(b.cycles, c)
+
+	if b.onRead != nil {
+		b.onRead()
+	}
+
+	if b.err != nil {
+		return SampleHeader{}, b.err
+	}
+
+	header := b.header
+	if b.info.NeedsConnection {
+		header.Reads = Span{Start: c.Sample.Now(), End: c.Sample.Now()}
+	}
+
+	_, err := io.WriteString(body, b.body)
+
+	return header, err
+}
+
+func targetBlock() *fakeBlock {
+	return &fakeBlock{
+		info:   BlockInfo{Source: "target"},
+		header: SampleHeader{Status: StatusOK, Rows: 1},
+		body:   "key,value\nhost,db1\n",
+	}
+}
+
+func readBlock(source string) *fakeBlock {
+	return &fakeBlock{
+		info:   BlockInfo{Source: source, NeedsConnection: true},
+		header: SampleHeader{Status: StatusOK, Rows: 1},
+		body:   "calls\n7\n",
+	}
+}
+
+func logBlock() *fakeBlock {
+	return &fakeBlock{
+		info:   BlockInfo{Source: "log", Format: FormatText},
+		header: SampleHeader{Status: StatusOK, Rows: 1, Fields: []HeaderField{{"bytes", "6"}}},
+		body:   "ERROR\n",
+	}
+}
+
+// newTestSampler returns a sampler over tm whose statements are timed 1ms apart from
+// each cycle's scheduled start.
+func newTestSampler(tm *testMonitor, blocks ...*fakeBlock) *Sampler[*fakeQuerier, fakeFacts] {
+	tm.StatementClock = func(at time.Time) func() time.Time {
+		reads := 0
+
+		return func() time.Time {
+			reads++
+
+			return at.Add(time.Duration(reads) * time.Millisecond)
+		}
+	}
+
+	sampler := &Sampler[*fakeQuerier, fakeFacts]{Monitor: tm.Monitor, Source: "test_m3", Interval: time.Minute}
+	for _, block := range blocks {
+		sampler.Blocks = append(sampler.Blocks, block)
+	}
+
+	return sampler
+}
+
+func sample(t *testing.T, sampler *Sampler[*fakeQuerier, fakeFacts], at time.Time, skipped int) (SampleResult, string) {
+	t.Helper()
+
+	var file bytes.Buffer
+
+	result, err := sampler.Sample(context.Background(), at, skipped, &file)
+	require.NoError(t, err)
+
+	return result, file.String()
+}
+
+func lines(text ...string) string {
+	return strings.Join(text, "\n") + "\n"
+}
+
+func TestSamplerWritesEveryBlockBetweenTheOpeningAndClosingLines(t *testing.T) {
+	tm := newTestMonitor()
+	counters := readBlock("counters")
+	counters.header.Fields = []HeaderField{{"rows_total", "1"}}
+
+	result, file := sample(t, newTestSampler(tm, targetBlock(), counters, logBlock()), cycleStart(1), 0)
+
+	assert.Equal(t, lines(
+		"# engine=testdb source=test_m3 v=1 format=csv scope=cluster db=orders schema=orders_schema status=started schedule=periodic interval=60s samples_expected=1 ts=2026-10-27T09:01:00.000Z",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version=8.4.3 v=1 format=csv db=orders schema=orders_schema",
+		"# sample_id=1 source=target start_ts= end_ts= duration_ms= status=OK rows=1 truncated=false scope=cluster ts=2026-10-27T09:01:00.000Z",
+		"key,value",
+		"host,db1",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version=8.4.3 v=1 format=csv db=orders schema=orders_schema",
+		"# sample_id=1 source=counters start_ts=2026-10-27T09:01:00.001Z end_ts=2026-10-27T09:01:00.002Z duration_ms=1 status=OK rows=1 truncated=false scope=cluster rows_total=1 ts=2026-10-27T09:01:00.000Z",
+		"calls",
+		"7",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version=8.4.3 v=1 format=text db=orders schema=orders_schema",
+		"# sample_id=1 source=log start_ts= end_ts= duration_ms= status=OK rows=1 truncated=false scope=cluster bytes=6 ts=2026-10-27T09:01:00.000Z",
+		"ERROR",
+		"# engine=testdb source=test_m3 v=1 format=csv scope=cluster db=orders schema=orders_schema status=complete samples_expected=1 samples_written=1 cycles_skipped=0 ts=2026-10-27T09:01:00.003Z",
+	), file)
+
+	assert.Equal(t, SampleResult{
+		CycleResult: CycleResult{Status: StatusComplete, SamplesWritten: 1},
+		CaptureID:   "run-1",
+	}, result)
+}
+
+func TestSamplerCountsSkippedCyclesOnTheClosingLine(t *testing.T) {
+	tm := newTestMonitor()
+	sampler := newTestSampler(tm, readBlock("counters"))
+
+	sample(t, sampler, cycleStart(1), 0)
+	result, file := sample(t, sampler, cycleStart(4), 2)
+
+	assert.Contains(t, file, "\n# sample_id=4 source=counters ", "the two skipped cycles used up sample_ids 2 and 3")
+	assert.Contains(t, file, " status=complete samples_expected=1 samples_written=1 cycles_skipped=2 ts=")
+	assert.Equal(t, "run-1", result.CaptureID)
+}
+
+func TestSamplerRefusedCycleWritesTheBlocksThatNeedNoConnection(t *testing.T) {
+	tm := newTestMonitor(errors.New("refused"))
+	target, counters := targetBlock(), readBlock("counters")
+
+	result, file := sample(t, newTestSampler(tm, target, counters, logBlock()), cycleStart(1), 0)
+
+	assert.Equal(t, lines(
+		"# engine=testdb source=test_m3 v=1 format=csv scope=cluster db=configured schema= status=started schedule=periodic interval=60s samples_expected=1 ts=2026-10-27T09:01:00.000Z",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version= v=1 format=csv db=configured schema=",
+		"# sample_id=1 source=target start_ts= end_ts= duration_ms= status=OK rows=1 truncated=false scope=cluster ts=2026-10-27T09:01:00.000Z",
+		"key,value",
+		"host,db1",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version= v=1 format=text db=configured schema=",
+		"# sample_id=1 source=log start_ts= end_ts= duration_ms= status=OK rows=1 truncated=false scope=cluster bytes=6 ts=2026-10-27T09:01:00.000Z",
+		"ERROR",
+		"# engine=testdb source=test_m3 v=1 format=csv scope=cluster db=configured schema= status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=token:refused connect_message=message:refused ts=2026-10-27T09:01:00.001Z",
+	), file, "a read of the database is left out, not listed as not read")
+
+	assert.Empty(t, counters.cycles)
+	require.Len(t, target.cycles, 1)
+	assert.False(t, target.cycles[0].Connected(), "a block is told the cycle has no connection")
+
+	require.NotNil(t, result.Report, "the first refusal is reported")
+	assert.Equal(t, "run-1", result.CaptureID)
+}
+
+func TestSamplerConnectionLostNamesTheReadsItDidNotMake(t *testing.T) {
+	tm := newTestMonitor()
+
+	locks := readBlock("locks")
+	locks.header = SampleHeader{Status: StatusError, Fields: []HeaderField{{"error", "unexpected EOF"}}}
+	locks.onRead = func() {
+		tm.conns[0].lost = true
+		tm.conns[0].lossErr = errors.New("FATAL: terminating connection, password s3cret (SQLSTATE 57P01)")
+	}
+
+	statements, replication, log := readBlock("statements"), readBlock("replication"), logBlock()
+
+	result, file := sample(t, newTestSampler(tm, readBlock("counters"), locks, statements, replication, log),
+		cycleStart(1), 0)
+
+	assert.Contains(t, file, "\n# sample_id=1 source=locks start_ts=2026-10-27T09:01:00.003Z end_ts=2026-10-27T09:01:00.004Z duration_ms=1 status=ERROR rows=0 truncated=false scope=cluster error=\"unexpected EOF\" ts=")
+	assert.NotContains(t, file, "source=statements", "a read not made is not written as a failed one")
+	assert.NotContains(t, file, "source=replication")
+	assert.Contains(t, file, "\n# sample_id=1 source=log ", "a block that needs no connection is still read")
+
+	assert.True(t, strings.HasSuffix(file, "\n# engine=testdb source=test_m3 v=1 format=csv scope=cluster db=orders schema=orders_schema status=connection_lost samples_expected=1 samples_written=1 cycles_skipped=0 connection_error=\"FATAL: terminating connection, password <redacted> (SQLSTATE 57P01)\" blocks_not_read=statements,replication ts=2026-10-27T09:01:00.005Z\n"), file)
+
+	assert.Empty(t, statements.cycles)
+	assert.Len(t, log.cycles, 1)
+	assert.Equal(t, []string{"statements", "replication"}, result.BlocksNotRead)
+	assert.True(t, tm.conns[0].closed, "the run ended with its connection")
+}
+
+func TestSamplerConnectionLostAfterTheLastReadLeavesNothingNotRead(t *testing.T) {
+	tm := newTestMonitor()
+
+	counters := readBlock("counters")
+	counters.onRead = func() { tm.conns[0].lost = true }
+
+	_, file := sample(t, newTestSampler(tm, counters, logBlock()), cycleStart(1), 0)
+
+	assert.Contains(t, file, " status=connection_lost samples_expected=1 samples_written=1 cycles_skipped=0 connection_error= blocks_not_read= ts=",
+		"the keys are written empty: no error kept, no read left")
+}
+
+func TestSamplerPartialWhenNoReadOfTheDatabaseSucceeded(t *testing.T) {
+	tm := newTestMonitor()
+
+	counters, locks := readBlock("counters"), readBlock("locks")
+	counters.header.Status = StatusError
+	locks.header.Status = StatusTimeout
+
+	result, file := sample(t, newTestSampler(tm, targetBlock(), counters, locks, logBlock()), cycleStart(1), 0)
+
+	assert.Equal(t, StatusPartial, result.Status, "blocks that read no database do not count")
+	assert.Contains(t, file, " status=partial samples_expected=1 samples_written=0 cycles_skipped=0 ts=")
+}
+
+func TestSamplerWritesABlockThatCouldNotBeWrittenAsAnError(t *testing.T) {
+	tm := newTestMonitor(errors.New("refused"))
+
+	target := targetBlock()
+	target.err = errors.New("csv: bad row, password s3cret")
+
+	result, file := sample(t, newTestSampler(tm, target, logBlock()), cycleStart(1), 0)
+
+	assert.Equal(t, lines(
+		"# engine=testdb source=test_m3 v=1 format=csv scope=cluster db=configured schema= status=started schedule=periodic interval=60s samples_expected=1 ts=2026-10-27T09:01:00.000Z",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version= v=1 format=csv db=configured schema=",
+		"# sample_id=1 source=target start_ts= end_ts= duration_ms= status=ERROR rows=0 truncated=false scope=cluster error=\"csv: bad row, password <redacted>\" ts=2026-10-27T09:01:00.000Z",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version= v=1 format=text db=configured schema=",
+		"# sample_id=1 source=log start_ts= end_ts= duration_ms= status=OK rows=1 truncated=false scope=cluster bytes=6 ts=2026-10-27T09:01:00.000Z",
+		"ERROR",
+		"# engine=testdb source=test_m3 v=1 format=csv scope=cluster db=configured schema= status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=token:refused connect_message=message:refused ts=2026-10-27T09:01:00.001Z",
+	), file, "what the cycle collected is still sent")
+
+	assert.Equal(t, StatusConnectFailed, result.Status)
+}
+
+func TestSamplerReadThatCouldNotBeWrittenDoesNotCountAsSucceeded(t *testing.T) {
+	tm := newTestMonitor()
+
+	failing := readBlock("counters")
+	failing.err = errors.New("short write")
+
+	result, file := sample(t, newTestSampler(tm, failing), cycleStart(1), 0)
+
+	assert.Contains(t, file, " source=counters start_ts= end_ts= duration_ms= status=ERROR rows=0 truncated=false scope=cluster error=\"short write\" ts=")
+	assert.NotContains(t, file, "calls\n", "the body is dropped")
+	assert.Equal(t, StatusPartial, result.Status)
+}
+
+func TestSamplerConnectionLostBeforeTheFirstReadNamesEveryRead(t *testing.T) {
+	tm := newTestMonitor()
+
+	sampler := newTestSampler(tm, targetBlock(), readBlock("counters"), readBlock("locks"), logBlock())
+	sample(t, sampler, cycleStart(1), 0)
+
+	tm.Engine.Identify = func(_ context.Context, _ *fakeQuerier, base SampleContext[fakeFacts]) SampleContext[fakeFacts] {
+		tm.conns[0].lost = true
+
+		return base
+	}
+
+	result, file := sample(t, sampler, cycleStart(2), 0)
+
+	assert.Contains(t, file, "\n# sample_id=2 source=target ")
+	assert.Contains(t, file, "\n# sample_id=2 source=log ")
+	assert.NotContains(t, file, "source=counters")
+	assert.True(t, strings.HasSuffix(file, " db=configured schema= status=connection_lost samples_expected=1 samples_written=0 cycles_skipped=0 connection_error= blocks_not_read=counters,locks ts=2026-10-27T09:02:00.001Z\n"), file)
+	assert.Equal(t, "run-1", result.CaptureID, "the run the cycle began in")
+	assert.True(t, tm.conns[0].closed)
+}
+
+func TestSamplerRefusalWithNoMessageLeavesConnectMessageOut(t *testing.T) {
+	tm := newTestMonitor(errors.New("refused"))
+	tm.ConnectMessage = func(error) string { return "" }
+
+	_, file := sample(t, newTestSampler(tm), cycleStart(1), 0)
+
+	assert.True(t, strings.HasSuffix(file, " status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=token:refused ts=2026-10-27T09:01:00.001Z\n"), file)
+}
+
+func TestSamplerWritesItsOwnVersionOnEveryLine(t *testing.T) {
+	sampler := newTestSampler(newTestMonitor(), readBlock("counters"))
+	sampler.Version = 3
+
+	_, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, 3, strings.Count(file, " v=3 "), file)
+	assert.NotContains(t, file, " v=1 ")
+}
+
+func TestSamplerWritesNoNegativeSkippedCount(t *testing.T) {
+	_, file := sample(t, newTestSampler(newTestMonitor(), readBlock("counters")), cycleStart(1), -1)
+
+	assert.Contains(t, file, " cycles_skipped=0 ts=")
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("read-only file system") }
+
+func TestSamplerReturnsTheFilesWriteError(t *testing.T) {
+	result, err := newTestSampler(newTestMonitor(), readBlock("counters")).
+		Sample(context.Background(), cycleStart(1), 0, failingWriter{})
+
+	require.EqualError(t, err, "read-only file system")
+	assert.Equal(t, StatusComplete, result.Status)
+}

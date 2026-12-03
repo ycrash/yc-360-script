@@ -118,6 +118,10 @@ type CycleResult struct {
 	// ConnectionError is connection_error=: the first error the lost connection met.
 	// The statements after it fail with a driver error that names nothing.
 	ConnectionError string
+
+	// BlocksNotRead is blocks_not_read=: the reads the cycle did not make because it
+	// stopped before them.
+	BlocksNotRead []string
 }
 
 // Begin starts the cycle scheduled for at, with skipped cycles since the last one. A

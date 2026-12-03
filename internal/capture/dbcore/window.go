@@ -969,11 +969,17 @@ func (w *Window[Q, E]) BaseSampleContext() SampleContext[E] {
 }
 
 func (w *Window[Q, E]) location(s SampleContext[E]) []HeaderField {
-	if w.Engine.Location == nil {
+	return w.Engine.location(s)
+}
+
+// location is the fields naming where a block was read; db= alone for an engine that
+// names nothing more.
+func (e Engine[Q, E]) location(s SampleContext[E]) []HeaderField {
+	if e.Location == nil {
 		return []HeaderField{{"db", s.Database}}
 	}
 
-	return w.Engine.Location(s)
+	return e.Location(s)
 }
 
 func (w *Window[Q, E]) errorText(err error) string {

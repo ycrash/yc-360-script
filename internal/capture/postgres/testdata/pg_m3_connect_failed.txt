@@ -1,0 +1,2 @@
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid= status=started schedule=periodic interval=60s samples_expected=1 ts=2026-11-16T09:12:00.000Z
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid= status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=too_many_connections connect_message="FATAL: too many connections for role \"ycrash_monitor\" (SQLSTATE 53300)" ts=2026-11-16T09:12:00.002Z

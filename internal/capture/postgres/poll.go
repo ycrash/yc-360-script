@@ -17,14 +17,6 @@ import (
 // database's - the free space on its volumes. Every value is raw; nothing is kept
 // between cycles.
 
-// M3FileName is the artifact's name, and m3Source the header's source=, the way
-// pg_metadata.txt matches pg_metadata_server. The function that produces it is
-// named for the reading it takes, not for the artifact - as Collect produces
-// pg_metadata.
-const M3FileName = "pg_m3.txt"
-
-const m3Source = "pg_m3"
-
 // m3Scope is "cluster": the connection counts and settings are the server's, not
 // the connected database's.
 const m3Scope = "cluster"

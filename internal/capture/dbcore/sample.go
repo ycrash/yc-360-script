@@ -1,0 +1,219 @@
+package dbcore
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// sampleScope is scope= on an M3 sample's lines: what it reads is the whole server's.
+const sampleScope = "cluster"
+
+// SampleBlock is one block of an M3 sample: a read of the database, or something the
+// agent knows without one.
+type SampleBlock[Q, E any] interface {
+	Info() BlockInfo
+
+	// Read writes the block's body to body and returns its sample line, whose source=
+	// is Info's. A read that failed is a block whose status says so. An error means the
+	// body could not be written: the block is then written with status=ERROR, the
+	// error and no body, and the cycle goes on.
+	Read(ctx context.Context, c Cycle[Q, E], body io.Writer) (SampleHeader, error)
+}
+
+// BlockInfo is what a cycle knows of a block before reading it.
+type BlockInfo struct {
+	// Source is source= on the block's sample line, and its name in blocks_not_read=.
+	Source string
+
+	// Format is format= on the block's capture line; FormatCSV when empty.
+	Format string
+
+	// NeedsConnection marks a read of the held connection. It is not made in a cycle
+	// that could not connect, and once the connection is lost it is named in
+	// blocks_not_read= instead.
+	NeedsConnection bool
+}
+
+// Sampler writes one target's M3 sample, a file per cycle.
+type Sampler[Q, E any] struct {
+	Monitor *Monitor[Q, E]
+
+	// Source is source= on the file's opening and closing lines.
+	Source string
+
+	// Version is v= on every line of the file; DefaultArtifactVersion when zero. Each
+	// engine's sample has its own.
+	Version int
+
+	// Interval is the cycles' period, interval= on the opening line.
+	Interval time.Duration
+
+	// Blocks are read in this order and written in the file in the same order.
+	Blocks []SampleBlock[Q, E]
+}
+
+// SampleResult is how a cycle's sample came out.
+type SampleResult struct {
+	CycleResult
+
+	// CaptureID names the cycle's run, whose RunState an upload's answer goes to.
+	CaptureID string
+
+	// Report is the console message for a refused connection, set only when the
+	// refusal is new.
+	Report *ConnectReport
+}
+
+// Sample runs the cycle scheduled for at, with skipped cycles since the one before,
+// and writes its file to w: an opening line, each block's capture line, sample line
+// and body, and a closing line that says how the cycle ended. The file is rendered in
+// memory and written to w in one call. An error means it could not be written, and w
+// may hold part of it.
+func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (SampleResult, error) {
+	skipped = max(skipped, 0)
+	cycle := s.Monitor.Begin(ctx, at, skipped)
+
+	var blocks bytes.Buffer
+
+	notRead, readSucceeded, readErr := s.readBlocks(ctx, cycle, &blocks)
+
+	cycleResult := s.Monitor.End(cycle, readSucceeded)
+	if cycleResult.Status == StatusConnectionLost {
+		cycleResult.BlocksNotRead = notRead
+	}
+
+	result := SampleResult{CycleResult: cycleResult, CaptureID: cycle.Sample.CaptureID, Report: cycle.Report}
+
+	if readErr != nil {
+		return result, readErr
+	}
+
+	var file bytes.Buffer
+
+	if err := s.writeOpening(&file, cycle); err != nil {
+		return result, err
+	}
+
+	file.Write(blocks.Bytes())
+
+	if err := s.writeClosing(&file, cycle, cycleResult, skipped); err != nil {
+		return result, err
+	}
+
+	_, err := w.Write(file.Bytes())
+
+	return result, err
+}
+
+func (s *Sampler[Q, E]) writeOpening(w io.Writer, cycle Cycle[Q, E]) error {
+	schedule := Periodic(s.Interval)
+
+	fields := append(s.Monitor.Engine.location(cycle.Sample),
+		HeaderField{"status", "started"},
+		HeaderField{"schedule", schedule.Name()},
+		HeaderField{"interval", schedule.IntervalText()},
+		HeaderField{"samples_expected", "1"},
+	)
+
+	artifact := s.artifact(FormatCSV)
+
+	return WriteBlockHeader(w, s.Monitor.Engine.Name, artifact.Name, artifact.FormatVersion(), artifact.Scope,
+		artifact.BodyFormat(), fields, cycle.Sample.At)
+}
+
+// readBlocks reads the blocks in order and writes each one to w. A block that needs
+// the connection is left out when the cycle could not connect. It returns the blocks
+// not read because the connection was lost before them, and whether a read of the
+// database came back OK. An error means w could not be written.
+func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.Writer) ([]string, bool, error) {
+	var notRead []string
+
+	lost, readSucceeded := false, false
+
+	for _, block := range s.Blocks {
+		info := block.Info()
+
+		if info.NeedsConnection {
+			if !cycle.Connected() {
+				continue
+			}
+
+			if lost || connectionLost(cycle.conn) {
+				lost = true
+				notRead = append(notRead, info.Source)
+
+				continue
+			}
+		}
+
+		var body bytes.Buffer
+
+		header, readErr := block.Read(ctx, cycle, &body)
+		if readErr != nil {
+			header = SampleHeader{
+				Reads:  header.Reads,
+				Status: StatusError,
+				Fields: []HeaderField{{"error", cycle.Sample.ErrorText(readErr)}},
+			}
+			body.Reset()
+		}
+
+		header.Source = info.Source
+
+		if info.NeedsConnection && header.Status == StatusOK {
+			readSucceeded = true
+		}
+
+		if err := WriteSampleHeader(w, s.Monitor.Engine.Name, s.Monitor.Engine.location(cycle.Sample),
+			s.artifact(info.Format), cycle.Sample, header); err != nil {
+			return notRead, readSucceeded, err
+		}
+
+		if _, err := w.Write(body.Bytes()); err != nil {
+			return notRead, readSucceeded, err
+		}
+	}
+
+	return notRead, readSucceeded, nil
+}
+
+// writeClosing writes the closing line, timed when the blocks have ended. A key that
+// says why the cycle stopped is written only for the status it explains.
+func (s *Sampler[Q, E]) writeClosing(w io.Writer, cycle Cycle[Q, E], result CycleResult, skipped int) error {
+	fields := append(s.Monitor.Engine.location(cycle.Sample),
+		HeaderField{"status", result.Status},
+		HeaderField{"samples_expected", "1"},
+		HeaderField{"samples_written", strconv.Itoa(result.SamplesWritten)},
+		HeaderField{"cycles_skipped", strconv.Itoa(skipped)},
+	)
+
+	if result.Status == StatusConnectFailed {
+		fields = append(fields, HeaderField{"connect_error", result.ConnectError})
+	}
+
+	if result.ConnectMessage != "" {
+		fields = append(fields, HeaderField{"connect_message", result.ConnectMessage})
+	}
+
+	if result.Status == StatusConnectionLost {
+		fields = append(fields,
+			HeaderField{"connection_error", result.ConnectionError},
+			HeaderField{"blocks_not_read", strings.Join(result.BlocksNotRead, ",")},
+		)
+	}
+
+	artifact := s.artifact(FormatCSV)
+
+	return WriteBlockHeader(w, s.Monitor.Engine.Name, artifact.Name, artifact.FormatVersion(), artifact.Scope,
+		artifact.BodyFormat(), fields, cycle.Sample.Now())
+}
+
+// artifact describes the sample to the header writers, for a block of the given
+// format.
+func (s *Sampler[Q, E]) artifact(format string) Artifact {
+	return Artifact{Name: s.Source, Scope: sampleScope, Format: format, Version: s.Version}
+}
