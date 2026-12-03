@@ -52,10 +52,7 @@ func logConnectFailures(engine string, results []dbcore.ArtifactResult, describe
 	}
 
 	for _, f := range failures {
-		text := engine + " connection failed: " + f.Cause + "."
-		if f.Fix != "" {
-			text += " " + f.Fix + "."
-		}
+		text := f.Summary(engine)
 
 		if failed == len(results) {
 			logger.Error().Msg(text + " No database data was captured. Details: " + f.detail)

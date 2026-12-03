@@ -19,6 +19,17 @@ type ConnectFailure struct {
 	Fix string
 }
 
+// Summary returns the start of every console message for a refused connection:
+// "<engine> connection failed: <cause>. <fix>."
+func (f ConnectFailure) Summary(engine string) string {
+	text := engine + " connection failed: " + f.Cause + "."
+	if f.Fix != "" {
+		text += " " + f.Fix + "."
+	}
+
+	return text
+}
+
 // CheckSettings renders "Check <keys> in the <block>: block".
 func CheckSettings(block string, keys ...string) string {
 	return fmt.Sprintf("Check %s in the %s: block", joinWords(keys), block)

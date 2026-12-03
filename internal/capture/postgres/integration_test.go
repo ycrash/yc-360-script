@@ -363,6 +363,91 @@ func TestMatrixARefusedConnectionFailsOnlyItsOwnArtifacts(t *testing.T) {
 	}
 }
 
+func TestMatrixMonitorHoldsOneConnectionForARun(t *testing.T) {
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			ctx := context.Background()
+
+			monitor := NewMonitor(matrixTarget(server, matrixRestricted(t)))
+			t.Cleanup(monitor.Close)
+
+			backendPID := func(cycle MonitorCycle) int32 {
+				var pid int32
+
+				require.NoError(t, cycle.Querier.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+
+				return pid
+			}
+
+			first := monitor.Begin(ctx, time.Now(), 0)
+			require.True(t, first.Connected(), "%v", first.ConnectErr)
+			firstPID := backendPID(first)
+			assert.Equal(t, StatusComplete, monitor.End(first, true).Status)
+
+			second := monitor.Begin(ctx, time.Now(), 0)
+			require.True(t, second.Connected())
+			assert.Equal(t, first.Sample.CaptureID, second.Sample.CaptureID)
+			assert.Equal(t, 2, second.Sample.Index)
+			assert.Equal(t, firstPID, backendPID(second), "the same backend: the connection is held")
+			assert.True(t, strings.HasPrefix(second.Sample.EngineVersion, strconv.Itoa(server.major)),
+				"engine_version=%s, read by a LOGIN-only role", second.Sample.EngineVersion)
+			assert.NotEmpty(t, second.Sample.Engine.DBID)
+			monitor.End(second, true)
+
+			killed, err := matrixTerminateCaptureSessionsWhere(matrixTarget(server, matrixSuperuser(t)), "true")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, killed, "the held connection is the agent's one session")
+
+			lost := monitor.Begin(ctx, time.Now(), 0)
+			require.True(t, lost.Connected(), "the cycle does not know yet")
+
+			result := monitor.End(lost, false)
+			assert.Equal(t, StatusConnectionLost, result.Status)
+			assert.Contains(t, result.ConnectionError, "SQLSTATE 57P01", "the server's own message")
+			assert.NotContains(t, result.ConnectionError, "deallocate")
+
+			t.Logf("pg%d: connection_error=%q", server.major, result.ConnectionError)
+
+			next := monitor.Begin(ctx, time.Now(), 0)
+			require.True(t, next.Connected(), "%v", next.ConnectErr)
+			assert.NotEqual(t, first.Sample.CaptureID, next.Sample.CaptureID, "a new connection, a new run")
+			assert.Equal(t, 1, next.Sample.Index)
+			assert.NotEqual(t, firstPID, backendPID(next))
+			assert.Equal(t, StatusComplete, monitor.End(next, true).Status)
+		})
+	}
+}
+
+func TestMatrixMonitorRefusedAtARolesLimit(t *testing.T) {
+	const limited = "yc_360_matrix_no_slots"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			matrixDDL(t, server, "postgres",
+				"DROP ROLE IF EXISTS "+limited,
+				"CREATE ROLE "+limited+" LOGIN CONNECTION LIMIT 0 PASSWORD 'yc-no-slots-pw'")
+
+			t.Cleanup(func() { matrixDDL(t, server, "postgres", "DROP ROLE IF EXISTS "+limited) })
+
+			monitor := NewMonitor(matrixTarget(server, matrixRole{user: limited, password: "yc-no-slots-pw"}))
+			t.Cleanup(monitor.Close)
+
+			cycle := monitor.Begin(context.Background(), time.Now(), 0)
+			require.False(t, cycle.Connected())
+
+			result := monitor.End(cycle, false)
+			assert.Equal(t, StatusConnectFailed, result.Status)
+			assert.Equal(t, "too_many_connections", result.ConnectError)
+			assert.Equal(t, `FATAL: too many connections for role "`+limited+`" (SQLSTATE 53300)`, result.ConnectMessage)
+			require.NotNil(t, cycle.Report)
+
+			again := monitor.Begin(context.Background(), time.Now(), 0)
+			assert.Nil(t, again.Report, "the console says it once")
+			assert.NotEqual(t, cycle.Sample.CaptureID, again.Sample.CaptureID, "each refused cycle is a run of its own")
+		})
+	}
+}
+
 // matrixTerminateCaptureSessions is the DBA's kill, from another connection.
 func matrixTerminateCaptureSessions(target Target) error {
 	_, err := matrixTerminateCaptureSessionsWhere(target, "true")
