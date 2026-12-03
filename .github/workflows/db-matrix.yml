@@ -45,7 +45,7 @@ concurrency:
 
 jobs:
   postgres:
-    name: PostgreSQL 14-18
+    name: PostgreSQL 14-19
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -62,7 +62,7 @@ jobs:
       # both sides, so the agent can open the path pg_current_logfile() returns.
       - name: Prepare log directories
         run: |
-          mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18}
+          mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18,19}
           chmod 777 /tmp/yc-pglogs/pg*
 
       - name: Start servers

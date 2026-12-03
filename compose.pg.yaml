@@ -1,11 +1,11 @@
-# PostgreSQL 14-18 for the capture matrix.
+# PostgreSQL 14-19 for the capture matrix.
 #
-#   mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18} && chmod 777 /tmp/yc-pglogs/pg*
+#   mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18,19} && chmod 777 /tmp/yc-pglogs/pg*
 #   docker compose -f compose.pg.yaml up -d --wait
 #   go test -tags pgintegration ./internal/capture/postgres/...
 #   docker compose -f compose.pg.yaml down -v
 #
-# Opt-in rather than part of `go test ./...`: it needs Docker and five servers.
+# Opt-in rather than part of `go test ./...`: it needs Docker and six servers.
 # The version and privilege rules this module rests on are not findable by
 # reading Go code or by testing against a single server.
 #
@@ -28,7 +28,7 @@
 # file already does with the published port. Because YAML merge keys REPLACE a
 # sequence rather than extend it, a service declaring its own command: or
 # volumes: loses the anchor's whole list, so both are spelled out per service.
-# The five blocks are a lockstep edit: change one, change all five.
+# The six blocks are a lockstep edit: change one, change all six.
 
 x-pg-common: &pg-common
   environment:
@@ -139,6 +139,24 @@ services:
     volumes:
       - ./internal/capture/postgres/testdata/pg_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro
       - /tmp/yc-pglogs/pg18:/tmp/yc-pglogs/pg18
+
+  pg19:
+    <<: *pg-common
+    image: postgres:19
+    ports: ["15419:5432"]
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - logging_collector=on
+      - -c
+      - log_directory=/tmp/yc-pglogs/pg19
+      - -c
+      - log_file_mode=0644
+    volumes:
+      - ./internal/capture/postgres/testdata/pg_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro
+      - /tmp/yc-pglogs/pg19:/tmp/yc-pglogs/pg19
 
   # Opt-in services for manual-tests/16-replica.sh and 17-log-permissions.sh,
   # started with --profile replica / --profile perms. Not part of the Go matrix.

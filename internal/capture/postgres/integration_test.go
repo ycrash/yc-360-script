@@ -38,6 +38,7 @@ var matrixServers = []matrixServer{
 	{major: 16, port: 15416},
 	{major: 17, port: 15417},
 	{major: 18, port: 15418},
+	{major: 19, port: 15419},
 }
 
 type matrixRole struct {
@@ -2523,6 +2524,7 @@ var matrixOptionalColumns = map[int]string{
 	16: "conflicting",
 	17: "conflicting,failover,inactive_since,invalidation_reason,synced",
 	18: "conflicting,failover,inactive_since,invalidation_reason,synced,two_phase_at",
+	19: "conflicting,failover,inactive_since,invalidation_reason,synced,two_phase_at",
 }
 
 func matrixSuperuser(t *testing.T) matrixRole {
@@ -2767,13 +2769,20 @@ var matrixSenderViewColumns = []string{
 	"sync_priority", "sync_state", "reply_time",
 }
 
+// matrixSlotColumnsNotTaken lists the columns a version's pg_replication_slots has that the
+// capture does not take yet. Each entry is a choice made on purpose, not a column gone unnoticed.
+var matrixSlotColumnsNotTaken = map[int][]string{
+	19: {"slotsync_skip_reason"},
+}
+
 func matrixSlotViewColumns(server matrixServer) []string {
-	optional := matrixOptionalColumns[server.major]
-	if optional == "" {
-		return stableSlotColumns
+	columns := slices.Clone(stableSlotColumns)
+
+	if optional := matrixOptionalColumns[server.major]; optional != "" {
+		columns = append(columns, strings.Split(optional, ",")...)
 	}
 
-	return append(slices.Clone(stableSlotColumns), strings.Split(optional, ",")...)
+	return append(columns, matrixSlotColumnsNotTaken[server.major]...)
 }
 
 const matrixViewColumnsSQL = `SELECT attname::text FROM pg_catalog.pg_attribute
@@ -3441,6 +3450,8 @@ var matrixStatementOptionalColumns = map[int]string{
 	17: "local_blk_read_time,local_blk_write_time,minmax_stats_since,shared_blk_read_time," +
 		"shared_blk_write_time,stats_since,temp_blk_read_time,temp_blk_write_time,toplevel",
 	18: "local_blk_read_time,local_blk_write_time,minmax_stats_since,shared_blk_read_time," +
+		"shared_blk_write_time,stats_since,temp_blk_read_time,temp_blk_write_time,toplevel",
+	19: "local_blk_read_time,local_blk_write_time,minmax_stats_since,shared_blk_read_time," +
 		"shared_blk_write_time,stats_since,temp_blk_read_time,temp_blk_write_time,toplevel",
 }
 
@@ -4131,7 +4142,7 @@ func requireMatrixLogDir(t *testing.T, server matrixServer) {
 
 	if _, err := os.Stat(matrixLogDir(server)); err != nil {
 		t.Skipf("the log bind mount is missing: run\n\n"+
-			"  mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18} && chmod 777 /tmp/yc-pglogs/pg*\n"+
+			"  mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18,19} && chmod 777 /tmp/yc-pglogs/pg*\n"+
 			"  docker compose -f compose.pg.yaml down -v && docker compose -f compose.pg.yaml up -d --wait\n\n%v", err)
 	}
 }
@@ -4451,8 +4462,16 @@ func TestMatrixLogTailTimeouts(t *testing.T) {
 			assert.Contains(t, body, "canceling statement due to lock timeout")
 			assert.Contains(t, body, "terminating connection due to idle-in-transaction timeout")
 
-			assert.Contains(t, body, "CONTEXT:  while updating tuple",
-				"the lock timeout's third line")
+			if server.major >= 19 {
+				// From 19 the lock wait is a CONTEXT frame of its own, before the tuple's.
+				assert.Contains(t, body, "CONTEXT:  waiting for ShareLock on transaction",
+					"the lock timeout's third line")
+				assert.Contains(t, body, "\n\twhile updating tuple",
+					"and the tuple's frame continues it on a TAB line")
+			} else {
+				assert.Contains(t, body, "CONTEXT:  while updating tuple",
+					"the lock timeout's third line")
+			}
 
 			idleLine := matrixEventStartingWith(t, body, "terminating connection due to idle-in-transaction timeout")
 			assert.Equal(t, 1, strings.Count(idleLine, "\n"),
@@ -5253,6 +5272,14 @@ func TestMatrixStringsBackslashReadings(t *testing.T) {
 				statement := "SELECT " + tt.prefix + `'\' AS v`
 
 				for setting, escapes := range map[string]bool{"off": tt.escapesWhenOff, "on": tt.escapesWhenOn} {
+					if setting == "off" && server.major >= 19 {
+						// From 19 the server refuses off, so only the standard reading exists.
+						require.ErrorContains(t, matrixLogExec(t, conn, "SET standard_conforming_strings = off"),
+							"SQLSTATE 0A000", "19 refuses standard_conforming_strings = off")
+
+						continue
+					}
+
 					require.NoError(t, matrixLogExec(t, conn, "SET standard_conforming_strings = "+setting))
 
 					err := matrixLogExec(t, conn, statement)
