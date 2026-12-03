@@ -165,8 +165,9 @@ func DurationMillis(reads Span) string {
 	return strconv.FormatInt(reads.End.Sub(reads.Start).Milliseconds(), 10)
 }
 
-// MaxHeaderValue bounds a header value in runes.
-const MaxHeaderValue = 200
+// MaxHeaderValue bounds a header value in runes, so a driver error with its DETAIL and HINT
+// cannot fill the line.
+const MaxHeaderValue = 512
 
 // HeaderValue quotes anything that would break k=v tokenisation. QuoteToGraphic
 // keeps non-ASCII identifiers readable.
