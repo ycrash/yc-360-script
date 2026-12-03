@@ -39,12 +39,13 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 	return newSampler(t, opts, nil, newProcessInspector)
 }
 
-// newSampler is NewSampler with connect in place of Connect and inspect in place of
-// newProcessInspector, for tests.
+// newSampler is NewSampler with connect and inspect replaced, for tests. A cycle also
+// runs currentDatabaseSQL, sameHostFactsSQL and m3ExtensionSQL on the held connection.
 func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 	inspect func(updateProcessTitle string) processInspector,
 ) *Sampler {
 	sameHost := m3SameHost{target: t, inspect: inspect}
+	facts := &m3CycleFacts{}
 
 	return &Sampler{
 		Monitor:  newMonitor(t, connect),
@@ -58,6 +59,21 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 				DeclaredOnDBHost: opts.DeclaredOnDBHost,
 				CheckSameHost:    sameHost.check,
 			},
+			// The reads of the database, the most expensive last.
+			m3ServerBlock{facts: facts},
+			m3DatabaseBlock(),
+			m3ActivityCountsBlock(),
+			m3LockWaitsBlock(),
+			m3PreparedBlock(),
+			m3HealthCheckBlock{},
+			m3ByApplicationBlock(),
+			m3SendersBlock(),
+			m3ReplayBlock(facts),
+			m3WALReceiverBlock(facts),
+			m3SlotsBlock(),
+			m3WALDirBlock{},
+			m3StatementInfoBlock{facts: facts},
+			m3StatementsBlock{facts: facts},
 		},
 	}
 }

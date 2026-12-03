@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,27 +19,171 @@ import (
 	"yc-agent/internal/capture/dbcore"
 )
 
-// fakeM3Conn is a held connection that also answers the same-host check's
-// statement.
+// fakeM3Conn is a held connection that answers the sample's statements.
 type fakeM3Conn struct {
 	*fakeWindowConn
 
 	sameHostFacts fakeRow
 	sameHostReads int
+
+	extension fakeRow
+
+	// answers holds each row-set statement's rows or error, by its SQL.
+	answers map[string]fakeAnswer
+
+	// closeConnectionOn is a statement during which the server ends the connection.
+	closeConnectionOn string
+
+	// ran lists the row-set statements run, in order.
+	ran []string
+}
+
+type fakeAnswer struct {
+	rows [][]any
+	err  error
 }
 
 func newFakeM3Conn() *fakeM3Conn {
-	return &fakeM3Conn{fakeWindowConn: newFakeWindowConn(), sameHostFacts: fakeRow{values: sameHostFactsValues()}}
+	return &fakeM3Conn{
+		fakeWindowConn: newFakeWindowConn(),
+		sameHostFacts:  fakeRow{values: sameHostFactsValues()},
+		extension:      fakeRow{values: extensionValues("1.11", ptr("stats_since,toplevel"))},
+		answers:        fullAnswers(),
+	}
 }
 
 func (c *fakeM3Conn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if sql == sameHostFactsSQL {
+	switch sql {
+	case sameHostFactsSQL:
 		c.sameHostReads++
 
 		return c.sameHostFacts
+
+	case m3ExtensionSQL:
+		return c.extension
 	}
 
 	return c.fakeWindowConn.QueryRow(ctx, sql, args...)
+}
+
+func (c *fakeM3Conn) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	c.ran = append(c.ran, sql)
+
+	if sql == c.closeConnectionOn {
+		c.lost = true
+		c.lossErr = terminatedByAdministrator()
+
+		return nil, c.lossErr
+	}
+
+	answer, ok := c.answers[sql]
+	if !ok {
+		return nil, fmt.Errorf("unexpected query: %s", sql)
+	}
+
+	if answer.err != nil {
+		return nil, answer.err
+	}
+
+	return &fakeRows{values: answer.rows}, nil
+}
+
+func terminatedByAdministrator() error {
+	return &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: "terminating connection due to administrator command"}
+}
+
+// extensionValues is the extension check's row for pg_stat_statements at version,
+// installed in public, preloaded, found on the search path and open to the role.
+func extensionValues(version string, optional *string) []any {
+	return []any{"public", version, true, true, true, version != "1.8", true, optional, true, version != "1.8"}
+}
+
+var (
+	testM3StatsReset    = time.Date(2026, 10, 30, 2, 11, 10, 0, time.UTC)
+	testStatementsReset = time.Date(2026, 10, 30, 2, 11, 10, 0, time.UTC)
+	testOrdersSince     = time.Date(2026, 10, 30, 2, 14, 55, 120_000_000, time.UTC)
+	testItemsSince      = time.Date(2026, 10, 30, 2, 12, 3, 7_000_000, time.UTC)
+)
+
+func settingRows(settings map[string]string) [][]any {
+	var rows [][]any
+
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		rows = append(rows, []any{ptr(name), ptr(settings[name])})
+	}
+
+	return rows
+}
+
+func m3Settings() map[string]string {
+	return map[string]string{
+		"server_version_num":             "170004",
+		"max_connections":                "100",
+		"superuser_reserved_connections": "3",
+		"reserved_connections":           "0",
+		"data_directory":                 "/var/lib/postgresql/17/main",
+		"logging_collector":              "on",
+		"log_destination":                "stderr",
+		"log_directory":                  "log",
+		"log_filename":                   "postgresql-%Y-%m-%d_%H%M%S.log",
+		"log_timezone":                   "UTC",
+		"lc_messages":                    "en_US.UTF-8",
+		"track_activities":               "on",
+		"compute_query_id":               "auto",
+		"pg_stat_statements.track":       "top",
+	}
+}
+
+func int64s(values ...int64) []any {
+	cells := make([]any, len(values))
+	for i, v := range values {
+		cells[i] = ptr(v)
+	}
+
+	return cells
+}
+
+// fullAnswers is a primary read by a pg_monitor role, with pg_stat_statements 1.11.
+func fullAnswers() map[string]fakeAnswer {
+	statementsSQL, _ := m3StatementsSQL([]string{"stats_since", "toplevel"})
+
+	return map[string]fakeAnswer{
+		m3ServerSettingsSQL: {rows: settingRows(m3Settings())},
+		m3ServerStateSQL: {rows: [][]any{
+			{ptr(false), ptr(testPostmasterStart), ptr(testM3StatsReset), ptr(true)},
+		}},
+		m3DatabaseSQL: {rows: [][]any{
+			append([]any{ptr("0"), nil}, append(int64s(182044, 9120, 0, 0, 0, 0, 0, 0), nil, ptr(int64(3)))...),
+			append([]any{ptr("5"), ptr("postgres")},
+				append(int64s(5521003, 4410, 120331, 12, 0, 0, 0, 0), nil, ptr(int64(3)))...),
+			append([]any{ptr("16401"), ptr("orders_db")},
+				append(int64s(8823401, 158220, 91822311, 12001, 4, 268435456, 3, 3), ptr(testM3StatsReset),
+					ptr(int64(3)))...),
+		}},
+		m3ActivityCountsSQL: {rows: [][]any{
+			append(int64s(45, 9, 30, 6, 0, 2, 5, 1, 0, 1, 0),
+				ptr("858.412345"), ptr("idle in transaction"), ptr("48.901122"), ptr(int64(0))),
+		}},
+		m3LockWaitsSQL:      {rows: [][]any{{ptr(int64(5)), ptr("48.200417")}}},
+		m3PreparedSQL:       {rows: [][]any{{ptr(int64(0)), nil}}},
+		m3MonitoringUserSQL: {rows: [][]any{int64s(2, 6)}},
+		m3ByApplicationSQL: {rows: [][]any{
+			append([]any{ptr("order-service"), ptr("app_rw"), ptr("10.0.4.21")}, int64s(7, 22, 6, 35, 2)...),
+			append([]any{ptr("reporting-job"), ptr("report_ro"), ptr("10.0.4.40")}, int64s(2, 8, 0, 10, 2)...),
+		}},
+		m3SendersSQL:         {},
+		m3SlotsSQL:           {},
+		m3WALDirPrivilegeSQL: {rows: [][]any{{ptr(true)}}},
+		m3WALDirSQL:          {rows: [][]any{{ptr(int64(41)), ptr("687865856")}}},
+		infoSQL:              {rows: [][]any{{ptr(int64(0)), ptr(testStatementsReset)}}},
+		statementsSQL: {rows: [][]any{
+			{ptr(int64(-5842585100180774615)), ptr("16390"), ptr("16401"), ptr(true), ptr(int64(410233)),
+				ptr(7412211.4), ptr(testOrdersSince), ptr(int64(2))},
+			{ptr(int64(2129409088583881841)), ptr("16390"), ptr("16401"), ptr(true), ptr(int64(1920551)),
+				ptr(4033157.0), ptr(testItemsSince), ptr(int64(2))},
+		}},
+		m3HiddenStatementsSQL: {rows: [][]any{int64s(0)}},
+	}
 }
 
 // sameHostFactsValues is the backend at PID 48211, reached from 10.0.4.9:35484 on
@@ -199,4 +345,169 @@ func TestSamplerChecksSameHostOnlyOverALiveConnection(t *testing.T) {
 
 	assert.Zero(t, conn.sameHostReads, "the connection was lost before the same-host block")
 	assert.Contains(t, file, "\nagent_on_db_host_reason,no_connection\n")
+}
+
+// loginOnlyAnswers is fullAnswers read by a role with LOGIN alone: superuser-only
+// settings absent, other roles' sessions hidden, pg_ls_waldir refused, and no
+// statement it may key.
+func loginOnlyAnswers() map[string]fakeAnswer {
+	answers := fullAnswers()
+
+	settings := m3Settings()
+	for _, name := range []string{"data_directory", "log_directory", "log_filename"} {
+		delete(settings, name)
+	}
+
+	statementsSQL, _ := m3StatementsSQL([]string{"stats_since", "toplevel"})
+
+	answers[m3ServerSettingsSQL] = fakeAnswer{rows: settingRows(settings)}
+	answers[m3ServerStateSQL] = fakeAnswer{rows: [][]any{
+		{ptr(false), ptr(testPostmasterStart), ptr(testM3StatsReset), ptr(false)},
+	}}
+	answers[m3ActivityCountsSQL] = fakeAnswer{rows: [][]any{
+		append(int64s(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), nil, nil, nil, ptr(int64(47))),
+	}}
+	answers[m3ByApplicationSQL] = fakeAnswer{}
+	answers[m3SendersSQL] = fakeAnswer{rows: [][]any{{ptr(int64(48302)), ptr("standby-a"), nil, nil, nil, nil}}}
+	answers[m3SlotsSQL] = fakeAnswer{rows: [][]any{
+		{ptr("standby_a_slot"), ptr("physical"), ptr(true), ptr("reserved"), ptr("16777216")},
+	}}
+	answers[m3WALDirPrivilegeSQL] = fakeAnswer{rows: [][]any{{ptr(false)}}}
+	answers[statementsSQL] = fakeAnswer{}
+	answers[m3HiddenStatementsSQL] = fakeAnswer{rows: [][]any{int64s(23)}}
+
+	return answers
+}
+
+var testLastReplay = time.Date(2026, 11, 16, 9, 11, 58, 904_000_000, time.UTC)
+
+// standbyAnswers is fullAnswers on a streaming standby with nothing to replay.
+func standbyAnswers() map[string]fakeAnswer {
+	answers := fullAnswers()
+
+	answers[m3ServerStateSQL] = fakeAnswer{rows: [][]any{
+		{ptr(true), ptr(testPostmasterStart), ptr(testM3StatsReset), ptr(true)},
+	}}
+	answers[m3ReplaySQL] = fakeAnswer{rows: [][]any{
+		{ptr("0/5A3F2B8"), ptr("0/5A3F2B8"), ptr(testLastReplay), ptr(0.0)},
+	}}
+	answers[m3WALReceiverSQL] = fakeAnswer{rows: [][]any{
+		{ptr("streaming"), ptr("10.0.4.5"), ptr(int64(5432)), ptr("0/5A3F2B8"), ptr(testLastReplay), ptr(1.096)},
+	}}
+
+	return answers
+}
+
+func TestSamplerFullSampleOnTheDatabasesHost(t *testing.T) {
+	sys := baseInspector()
+	sys.byPID[48211] = testBackendTitle
+
+	conn := newFakeM3Conn()
+
+	result, file := sampleOnce(t, context.Background(), testSamplerWith(testSamplerOptions(), connectTo(conn), sys))
+
+	assert.Equal(t, golden(t, "pg_m3_full.txt"), file)
+	assert.Equal(t, StatusComplete, result.Status)
+	assert.NotContains(t, conn.ran, m3ReplaySQL, "a primary has no replay to read")
+	assert.NotContains(t, conn.ran, m3WALReceiverSQL)
+}
+
+func TestSamplerLoginOnlyRole(t *testing.T) {
+	conn := newFakeM3Conn()
+	conn.answers = loginOnlyAnswers()
+
+	result, file := sampleOnce(t, context.Background(),
+		testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
+
+	assert.Equal(t, golden(t, "pg_m3_login_only.txt"), file)
+	assert.Equal(t, StatusComplete, result.Status)
+	assert.NotContains(t, conn.ran, m3WALDirSQL, "a refused function is not called")
+}
+
+func TestSamplerStandby(t *testing.T) {
+	conn := newFakeM3Conn()
+	conn.answers = standbyAnswers()
+
+	result, file := sampleOnce(t, context.Background(),
+		testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
+
+	assert.Equal(t, golden(t, "pg_m3_standby.txt"), file)
+	assert.Equal(t, StatusComplete, result.Status)
+}
+
+func TestSamplerConnectionLostDuringARead(t *testing.T) {
+	conn := newFakeM3Conn()
+	conn.closeConnectionOn = m3LockWaitsSQL
+
+	result, file := sampleOnce(t, context.Background(),
+		testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
+
+	assert.Equal(t, golden(t, "pg_m3_connection_lost.txt"), file)
+	assert.Equal(t, StatusConnectionLost, result.Status)
+	assert.Equal(t, []string{
+		"pg_prepared_xacts", "pg_stat_activity_by_application", "pg_stat_replication", "pg_replication_slots",
+		"pg_ls_waldir", "pg_stat_statements_info", "pg_stat_statements",
+	}, result.BlocksNotRead, "the standby reads do not apply to a primary")
+	assert.Equal(t, m3LockWaitsSQL, conn.ran[len(conn.ran)-1], "nothing runs after the loss")
+}
+
+// sampleBlockOf returns the sample line's keys and the body lines of the block whose
+// source= is source; ok is false when the sample has no such block.
+func sampleBlockOf(t *testing.T, file, source string) (header map[string]string, body []string, ok bool) {
+	t.Helper()
+
+	lines := strings.Split(strings.TrimSuffix(file, "\n"), "\n")
+
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "# sample_id=") {
+			continue
+		}
+
+		fields := headerFields(t, line)
+		if fields["source"] != source {
+			continue
+		}
+
+		for _, next := range lines[i+1:] {
+			if strings.HasPrefix(next, "#") {
+				break
+			}
+
+			body = append(body, next)
+		}
+
+		return fields, body, true
+	}
+
+	return nil, nil, false
+}
+
+func sampleWith(t *testing.T, conn *fakeM3Conn) string {
+	t.Helper()
+
+	_, file := sampleOnce(t, context.Background(), testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
+
+	return file
+}
+
+func TestSamplerStandbyReadsFollowEachCycle(t *testing.T) {
+	conn := newFakeM3Conn()
+	conn.answers = standbyAnswers()
+
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+
+	var first, second bytes.Buffer
+
+	_, err := sampler.Sample(context.Background(), testCycleStart, 0, &first)
+	require.NoError(t, err)
+
+	conn.answers[m3ServerStateSQL] = fakeAnswer{err: statementTimedOut()}
+
+	_, err = sampler.Sample(context.Background(), testCycleStart.Add(time.Minute), 0, &second)
+	require.NoError(t, err)
+
+	assert.Contains(t, first.String(), " source=pg_wal_replay ")
+	assert.NotContains(t, second.String(), " source=pg_wal_replay ",
+		"a cycle that did not read whether the server is a standby does not use the last cycle's answer")
+	assert.NotContains(t, second.String(), " source=pg_stat_wal_receiver ")
 }

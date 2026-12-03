@@ -320,3 +320,48 @@ func TestSamplerReturnsTheFilesWriteError(t *testing.T) {
 	require.EqualError(t, err, "read-only file system")
 	assert.Equal(t, StatusComplete, result.Status)
 }
+
+// conditionalBlock is a read that belongs in a cycle's sample only where applies
+// says so.
+type conditionalBlock struct {
+	*fakeBlock
+
+	applies bool
+}
+
+func (b conditionalBlock) Applies(Cycle[*fakeQuerier, fakeFacts]) bool { return b.applies }
+
+func TestSamplerLeavesOutABlockThatDoesNotApply(t *testing.T) {
+	tm := newTestMonitor()
+
+	replay := conditionalBlock{fakeBlock: readBlock("replay")}
+	receiver := conditionalBlock{fakeBlock: readBlock("receiver"), applies: true}
+
+	sampler := newTestSampler(tm, readBlock("counters"))
+	sampler.Blocks = append(sampler.Blocks, replay, receiver)
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.NotContains(t, file, "source=replay")
+	assert.Empty(t, replay.cycles, "a block that does not apply is not read")
+	assert.Contains(t, file, "\n# sample_id=1 source=receiver ")
+	assert.Equal(t, StatusComplete, result.Status)
+}
+
+func TestSamplerConnectionLostNamesOnlyTheBlocksThatApply(t *testing.T) {
+	tm := newTestMonitor()
+
+	counters := readBlock("counters")
+	counters.onRead = func() { tm.conns[0].lost = true }
+
+	sampler := newTestSampler(tm, counters)
+	sampler.Blocks = append(sampler.Blocks,
+		conditionalBlock{fakeBlock: readBlock("replay")},
+		conditionalBlock{fakeBlock: readBlock("receiver"), applies: true},
+		readBlock("slots"))
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, []string{"receiver", "slots"}, result.BlocksNotRead)
+	assert.Contains(t, file, " blocks_not_read=receiver,slots ts=")
+}

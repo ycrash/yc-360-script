@@ -24,6 +24,16 @@ type SampleBlock[Q, E any] interface {
 	Read(ctx context.Context, c Cycle[Q, E], body io.Writer) (SampleHeader, error)
 }
 
+// ConditionalBlock is a block that belongs in some samples only, such as a read that
+// applies to a standby.
+type ConditionalBlock[Q, E any] interface {
+	SampleBlock[Q, E]
+
+	// Applies reports whether the block belongs in the cycle's sample, asked at its
+	// turn. A block that does not is neither read nor named in blocks_not_read=.
+	Applies(c Cycle[Q, E]) bool
+}
+
 // BlockInfo is what a cycle knows of a block before reading it.
 type BlockInfo struct {
 	// Source is source= on the block's sample line, and its name in blocks_not_read=.
@@ -153,6 +163,10 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 
 	for _, block := range s.Blocks {
 		info := block.Info()
+
+		if conditional, ok := block.(ConditionalBlock[Q, E]); ok && !conditional.Applies(cycle) {
+			continue
+		}
 
 		if info.NeedsConnection {
 			if !cycle.Connected() {

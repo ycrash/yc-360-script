@@ -630,7 +630,7 @@ The goldens:
   names the reads it did not make in `blocks_not_read=`, a comma-separated
   list of `source=` names, beside `connection_error=`. Every block of a sample
   has the capture line and the sample line, all with the scheduled start as
-  `ts=`, and the sample is `v=1` throughout. Two blocks need no connection and
+  `ts=`, and the sample is `v=1` throughout. Three blocks need no connection and
   are in every sample. `pg_metadata_target` is `pg_metadata.txt`'s target
   block without `explain_mode` and `explain_literals`, its `agent_ts` the
   agent's clock when the block was written. `agent` is the same-host answer
@@ -639,14 +639,54 @@ The goldens:
   with `reason=no_connection`. Where host data is not sent, `runner_load1` and
   `agent_cpu_pct` say whether the agent's own machine was busy.
   No deep capture is running: `deep_capture_running=false`, with
-  `deep_capture_started` empty. A block that runs no statement has empty `start_ts`,
-  `end_ts` and `duration_ms`.
-- `pg_m3_off_host.txt` — an M3 sample whose connection opened, from a machine
-  that is not the database's: the same-host check read the backend's PID and
-  found no process with it (`agent_on_db_host=no`, `reason=pid_absent`), so
-  the `agent` block carries the runner's two figures. The check's statement is
-  timed on the block's sample line. The sample has no reads of the database
-  yet, so the cycle closes `partial` with `samples_written=0`.
+  `deep_capture_started` empty. `health_check` heads one row per connection
+  attempt of the cycle's health check, none yet, and its sample line carries
+  `monitoring_user_sessions=` and `monitoring_user_limit=`, read over the held
+  connection and empty without one. A block that runs no statement has empty
+  `start_ts`, `end_ts` and `duration_ms`.
+- `pg_m3_full.txt` — an M3 sample from the database's host, read by a role
+  with `pg_monitor` on a primary with `pg_stat_statements` 1.11. After the
+  three blocks above come the reads of the database, each a block of its own
+  in read order: `pg_metadata_server` (19 keys; `settings_unavailable` lists
+  the asked settings with no row, here none), `pg_stat_database`,
+  `pg_stat_activity_counts`, `pg_locks_waits`, `pg_prepared_xacts`,
+  `pg_stat_activity_by_application`, `pg_stat_replication`,
+  `pg_replication_slots`, `pg_ls_waldir`, `pg_stat_statements_info` and
+  `pg_stat_statements`. `health_check` sits among them, where its read runs.
+  Values are written as the full capture writes them; a numeric, such as an
+  age in seconds or `lag_bytes`, as its exact decimal value, without the
+  trailing zeros of the server's own text (`0`, not `0.000000`). An
+  empty cell is a NULL: no open transaction, nothing waiting. A read whose
+  list has a limit says how many rows it wrote and how many there were
+  (`databases_written=`/`databases_total=`, `groups_written=`/`groups_total=`,
+  `statements_written=`/`statements_total=`) and `truncated=true` when they
+  differ. `pg_stat_statements` always has seven columns; `optional_columns=`
+  names those of `toplevel` and `stats_since` the extension has, and the
+  others are empty. The cycle closes `complete` with `samples_written=1`.
+- `pg_m3_off_host.txt` — the same reads from a machine that is not the
+  database's: the same-host check read the backend's PID and found no process
+  with it (`agent_on_db_host=no`, `reason=pid_absent`), so the `agent` block
+  carries the runner's two figures. The check's statement is timed on the
+  block's sample line.
+- `pg_m3_login_only.txt` — the reads by a role with LOGIN alone. The settings
+  it may not read are written empty and listed in `settings_unavailable`, and
+  `has_pg_read_all_stats=false`. Other roles' sessions are in no count but
+  `hidden`, the by-application list is empty, a WAL sender's row holds only
+  its `pid` and `application_name`, `pg_ls_waldir` is asked first and says
+  `reason=permission_denied` with no rows, and the statement block has no rows
+  and counts the ones it could not key in `statements_hidden=`. Every block is
+  still `status=OK`: nothing was refused.
+- `pg_m3_standby.txt` — the reads on a standby. Where `pg_metadata_server`
+  read `is_in_recovery=true`, the sample adds `pg_wal_replay` and
+  `pg_stat_wal_receiver` after `pg_stat_replication`; a primary's sample, and
+  one whose `is_in_recovery` was not read, has neither.
+- `pg_m3_connection_lost.txt` — a cycle whose connection the server ended
+  during `pg_locks_waits`. That block is written with `status=ERROR` and the
+  server's message; the reads after it are not made and not written, and the
+  closing line names them in `blocks_not_read=`, in read order, beside
+  `connection_error=`. The blocks that need no connection are still written,
+  `health_check` with its two keys empty. A read made before the loss
+  succeeded, so `samples_written=1`.
 
 ## Reader requirements
 

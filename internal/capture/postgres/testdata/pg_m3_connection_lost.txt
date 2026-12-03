@@ -1,0 +1,69 @@
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid=16401 status=started schedule=periodic interval=60s samples_expected=1 ts=2026-11-16T09:12:00.000Z
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=pg_metadata_target start_ts= end_ts= duration_ms= status=OK rows=12 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+agent_ts,2026-11-16T09:12:00.002Z
+yc360_version,3.6.1
+target_id,orders-primary
+target_host,db-prod-01.internal
+target_port,5432
+target_database,orders_db
+target_username,ycrash_monitor
+target_sslmode,require
+target_tls_enabled,true
+target_tls_verify,false
+target_tls_ca_file,
+target_tls_server_name,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=agent start_ts=2026-11-16T09:12:00.004Z end_ts=2026-11-16T09:12:00.006Z duration_ms=2 status=OK rows=11 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+runner,runner-01
+agent_on_db_host,no
+agent_on_db_host_by,
+agent_on_db_host_evidence,
+agent_on_db_host_reason,pid_absent
+host_artifacts,skipped
+host_metrics_available,false
+runner_load1,0.42
+agent_cpu_pct,1.5
+deep_capture_running,false
+deep_capture_started,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=pg_metadata_server start_ts=2026-11-16T09:12:00.008Z end_ts=2026-11-16T09:12:00.014Z duration_ms=6 status=OK rows=19 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+server_version_num,170004
+max_connections,100
+superuser_reserved_connections,3
+reserved_connections,0
+is_in_recovery,false
+postmaster_start_time,2026-07-30T02:11:09.482Z
+bgwriter_stats_reset,2026-10-30T02:11:10.000Z
+has_pg_read_all_stats,true
+data_directory,/var/lib/postgresql/17/main
+logging_collector,on
+log_destination,stderr
+log_directory,log
+log_filename,postgresql-%Y-%m-%d_%H%M%S.log
+log_timezone,UTC
+lc_messages,en_US.UTF-8
+track_activities,on
+compute_query_id,auto
+pg_stat_statements.track,top
+settings_unavailable,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=pg_stat_database start_ts=2026-11-16T09:12:00.016Z end_ts=2026-11-16T09:12:00.018Z duration_ms=2 status=OK rows=3 truncated=false scope=cluster databases_written=3 databases_total=3 ts=2026-11-16T09:12:00.000Z
+datid,datname,blks_hit,blks_read,xact_commit,xact_rollback,temp_files,temp_bytes,deadlocks,sessions_fatal,stats_reset
+0,,182044,9120,0,0,0,0,0,0,
+5,postgres,5521003,4410,120331,12,0,0,0,0,
+16401,orders_db,8823401,158220,91822311,12001,4,268435456,3,3,2026-10-30T02:11:10.000Z
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=pg_stat_activity_counts start_ts=2026-11-16T09:12:00.020Z end_ts=2026-11-16T09:12:00.022Z duration_ms=2 status=OK rows=1 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+total,active,idle,idle_in_txn,starting,w_cpu,w_lock,w_io,w_latch,w_client,w_other,oldest_txn_age_seconds,oldest_txn_state,longest_query_seconds,hidden
+45,9,30,6,0,2,5,1,0,1,0,858.412345,idle in transaction,48.901122,0
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=pg_locks_waits start_ts=2026-11-16T09:12:00.024Z end_ts=2026-11-16T09:12:00.026Z duration_ms=2 status=ERROR rows=0 truncated=false scope=cluster error="FATAL: terminating connection due to administrator command (SQLSTATE 57P01)" ts=2026-11-16T09:12:00.000Z
+blocked,max_block_wait_seconds
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=health_check start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster monitoring_user_sessions= monitoring_user_limit= ts=2026-11-16T09:12:00.000Z
+attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid=16401 status=connection_lost samples_expected=1 samples_written=1 cycles_skipped=0 connection_error="FATAL: terminating connection due to administrator command (SQLSTATE 57P01)" blocks_not_read=pg_prepared_xacts,pg_stat_activity_by_application,pg_stat_replication,pg_replication_slots,pg_ls_waldir,pg_stat_statements_info,pg_stat_statements ts=2026-11-16T09:12:00.028Z
