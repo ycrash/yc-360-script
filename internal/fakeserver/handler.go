@@ -29,6 +29,7 @@ const (
 	RuleQuery       = "query"
 	RuleKeyLeak     = "key-leak"
 	RuleSecretLeak  = "secret-leak"
+	RuleTargetID    = "target-id"
 )
 
 // Values of Request.Auth.
@@ -45,13 +46,16 @@ const sniffLen = 512
 // record comes first, so a client that has its answer finds it in Requests.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	e := Endpoint(r.URL.Path)
+	query := r.URL.Query()
 
+	// The reply is chosen on arrival, with the request's number, so the two agree.
 	s.mu.Lock()
 	s.seq++
 	seq := s.seq
+	reply := s.takeReply(e, query.Get("dt"))
 	s.mu.Unlock()
 
-	query := r.URL.Query()
 	req := Request{
 		Seq:    seq,
 		Time:   start,
@@ -69,7 +73,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	auth, authDetail := s.checkAuth(r.Header)
 	req.Auth = auth
 
-	shape, known := endpointShapes[Endpoint(r.URL.Path)]
+	shape, known := endpointShapes[e]
 	if known {
 		s.checkRequest(&req, r, shape, query, authDetail)
 	} else {
@@ -94,7 +98,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, body, delay, drop := s.answer(r, Endpoint(r.URL.Path), known, auth)
+	status, replyBody, delay, drop := answer(reply, known, auth)
 
 	if delay > 0 && !wait(r.Context(), delay) {
 		req.Err = "the connection closed before the reply"
@@ -105,25 +109,30 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !bodyAllowed(r.Method, status) {
-		body = ""
-	}
-
 	if drop {
 		req.Err = "dropped without a reply"
-	} else {
-		req.Status = status
-		req.Reply = body
-	}
-
-	req.Duration = time.Since(start)
-	s.record(req, storeErr, nil)
-
-	if drop {
+		req.Duration = time.Since(start)
+		s.record(req, storeErr, nil)
 		dropConnection(w)
 
 		return
 	}
+
+	// The default body is made only for a reply that sends it, so a reply never
+	// sent uses up no entry of FinReplies.
+	var body string
+	if bodyAllowed(r.Method, status) {
+		if replyBody != nil {
+			body = *replyBody
+		} else {
+			body = s.defaultBody(r, e)
+		}
+	}
+
+	req.Status = status
+	req.Reply = body
+	req.Duration = time.Since(start)
+	s.record(req, storeErr, nil)
 
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
@@ -181,6 +190,45 @@ func (s *Server) checkRequest(req *Request, r *http.Request, shape endpointShape
 
 	if len(missing) > 0 {
 		req.violate(RuleQuery, "missing "+strings.Join(missing, ", "))
+	}
+
+	s.checkTargetID(req, Endpoint(r.URL.Path), q)
+}
+
+// carriesTargetID reports whether a database's request to e with dt names the
+// database by target_id: its M3 sample, its m3-fin, and every request to
+// ycrash-receiver, yc-receiver-heap and yc-fin. An M3 cycle's host files carry none.
+func carriesTargetID(e Endpoint, dt string) bool {
+	switch e {
+	case M3Receiver:
+		return dt == "pgM3" || dt == "myM3"
+	case M3Fin, Receiver, HeapReceiver, Fin:
+		return true
+	default:
+		return false
+	}
+}
+
+// checkTargetID requires target_id, once and equal to the configured id, where
+// carriesTargetID asks for it, and refuses it on every other request.
+func (s *Server) checkTargetID(req *Request, e Endpoint, q url.Values) {
+	values, sent := q["target_id"]
+
+	switch {
+	case s.opts.TargetID == "":
+		if sent {
+			req.violate(RuleTargetID, "target_id on an application's request")
+		}
+	case !carriesTargetID(e, q.Get("dt")):
+		if sent {
+			req.violate(RuleTargetID, "target_id on a request that is not the database's")
+		}
+	case !sent:
+		req.violate(RuleTargetID, "missing target_id")
+	case len(values) > 1:
+		req.violate(RuleTargetID, fmt.Sprintf("target_id sent %d times", len(values)))
+	case values[0] != s.opts.TargetID:
+		req.violate(RuleTargetID, fmt.Sprintf("target_id %q, want %q", s.masker.mask(values[0]), s.masker.mask(s.opts.TargetID)))
 	}
 }
 
@@ -445,13 +493,12 @@ func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// answer chooses the reply. Only a refused key changes it from what the test set.
-func (s *Server) answer(r *http.Request, e Endpoint, known bool, auth string) (status int, body string, delay time.Duration, drop bool) {
+// answer turns a Reply into what is sent; a nil body is the endpoint's default.
+// Only a refused key changes it from what the test set.
+func answer(reply Reply, known bool, auth string) (status int, body *string, delay time.Duration, drop bool) {
 	if !known {
-		return http.StatusNotFound, "", 0, false
+		return http.StatusNotFound, new(""), 0, false
 	}
-
-	reply := s.opts.Replies[e]
 
 	if auth != AuthOK {
 		status = reply.AuthStatus
@@ -459,7 +506,7 @@ func (s *Server) answer(r *http.Request, e Endpoint, known bool, auth string) (s
 			status = http.StatusUnauthorized
 		}
 
-		return status, "", 0, false
+		return status, new(""), 0, false
 	}
 
 	status = reply.Status
@@ -467,13 +514,21 @@ func (s *Server) answer(r *http.Request, e Endpoint, known bool, auth string) (s
 		status = http.StatusOK
 	}
 
-	if reply.Body != nil {
-		body = *reply.Body
-	} else {
-		body = s.defaultBody(r, e)
+	return status, reply.Body, reply.Delay, reply.Drop
+}
+
+// takeReply uses up the reply for the next request with dt to e. s.mu must be held.
+func (s *Server) takeReply(e Endpoint, dt string) Reply {
+	replies := s.opts.Replies[e]
+	if len(replies) == 0 {
+		return Reply{}
 	}
 
-	return status, body, reply.Delay, reply.Drop
+	key := replyKey{endpoint: e, dt: dt}
+	n := s.requestCounts[key]
+	s.requestCounts[key]++
+
+	return replies[min(n, len(replies)-1)]
 }
 
 // defaultBody lets a run with no options finish cleanly: /yc-fin names a report,
@@ -490,27 +545,28 @@ func (s *Server) defaultBody(r *http.Request, e Endpoint) string {
 
 		return string(b)
 	case M3Fin:
-		return s.nextFinActions()
+		return s.nextFinReply()
 	default:
 		return "OK"
 	}
 }
 
-// nextFinActions answers one /m3-fin call with the next list of actions.
-func (s *Server) nextFinActions() string {
+// nextFinReply uses up the next of FinReplies and returns it as JSON.
+func (s *Server) nextFinReply() string {
 	s.mu.Lock()
 	call := s.finCalls
 	s.finCalls++
 	s.mu.Unlock()
 
-	actions := []string{}
-	if n := len(s.opts.FinActions); n > 0 {
-		actions = append(actions, s.opts.FinActions[min(call, n-1)]...)
+	// Actions is always a list, so a reply with none reads {"actions":[]}.
+	reply := FinReply{Actions: []string{}}
+	if n := len(s.opts.FinReplies); n > 0 {
+		next := s.opts.FinReplies[min(call, n-1)]
+		reply.Actions = append(reply.Actions, next.Actions...)
+		reply.Timestamps = next.Timestamps
 	}
 
-	b, _ := json.Marshal(struct {
-		Actions []string `json:"actions"`
-	}{actions})
+	b, _ := json.Marshal(reply)
 
 	return string(b)
 }

@@ -43,8 +43,8 @@ func TestRequestFinReadsTheReportURL(t *testing.T) {
 // RequestFin returns the body of any reply, so a failed yc-fin that carries a
 // JSON body reads like a successful one.
 func TestRequestFinIgnoresTheStatusCode(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Fin: {Status: http.StatusInternalServerError, Body: new(`{"dashboardReportURL":"https://report.example/1"}`)},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Fin: {{Status: http.StatusInternalServerError, Body: new(`{"dashboardReportURL":"https://report.example/1"}`)}},
 	}})
 	useFakeServer(t, srv)
 
@@ -79,8 +79,8 @@ func TestRequestFinReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 }
 
 func TestRequestFinOnADroppedConnectionIsAnError(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Fin: {Drop: true},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Fin: {{Drop: true}},
 	}})
 	useFakeServer(t, srv)
 

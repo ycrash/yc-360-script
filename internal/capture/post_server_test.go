@@ -136,8 +136,8 @@ func TestUploadsOverTLS(t *testing.T) {
 }
 
 func TestAnUploadOnADroppedConnectionIsNotOk(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Receiver: {Drop: true},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver: {{Drop: true}},
 	}})
 	useFakeServer(t, srv)
 
@@ -151,8 +151,8 @@ func TestAnUploadOnADroppedConnectionIsNotOk(t *testing.T) {
 }
 
 func TestAnUploadPastTheClientTimeoutIsNotOk(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Receiver: {Delay: time.Minute},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver: {{Delay: time.Minute}},
 	}})
 	useFakeServer(t, srv)
 	config.GlobalConfig.HttpClientTimeout = config.Duration(200 * time.Millisecond)

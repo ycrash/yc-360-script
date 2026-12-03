@@ -96,9 +96,9 @@ func nilIfEmpty(s []string) []string {
 func TestARefusedKeyGetsAuthStatusAtOnce(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{
 		APIKey: "team@00000000-0000-0000-0000-000000000000",
-		Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-			fakeserver.Receiver: {AuthStatus: http.StatusForbidden},
-			fakeserver.Fin:      {Drop: true},
+		Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+			fakeserver.Receiver: {{AuthStatus: http.StatusForbidden}},
+			fakeserver.Fin:      {{Drop: true}},
 		},
 	})
 
@@ -268,4 +268,100 @@ func TestTheKeyAndSecretsStayOutOfTheRecords(t *testing.T) {
 	body, err := srv.Requests()[0].Body()
 	require.NoError(t, err)
 	assert.Contains(t, string(body), secret, "the stored body is what arrived")
+}
+
+func TestTargetIDOnADatabasesRequests(t *testing.T) {
+	const (
+		id       = "orders-primary"
+		onDemand = "de=1&ts=t&timezoneId=VVRD"
+		m3       = "de=1&ts=t&timezoneID=VVRD"
+	)
+
+	for _, tt := range []struct {
+		name  string
+		path  fakeserver.Endpoint
+		query string
+		want  []string
+	}{
+		{"the sample", fakeserver.M3Receiver, m3 + "&dt=pgM3&target_id=" + id, nil},
+		{"a MySQL sample", fakeserver.M3Receiver, m3 + "&dt=myM3&target_id=" + id, nil},
+		{"the sample without it", fakeserver.M3Receiver, m3 + "&dt=pgM3", []string{"target-id: missing target_id"}},
+		{"another id", fakeserver.M3Receiver, m3 + "&dt=pgM3&target_id=billing",
+			[]string{`target-id: target_id "billing", want "orders-primary"`}},
+		{"an empty id", fakeserver.M3Receiver, m3 + "&dt=pgM3&target_id=",
+			[]string{`target-id: target_id "", want "orders-primary"`}},
+		{"sent twice", fakeserver.M3Receiver, m3 + "&dt=pgM3&target_id=" + id + "&target_id=" + id,
+			[]string{"target-id: target_id sent 2 times"}},
+		{"the cycle's top", fakeserver.M3Receiver, m3 + "&dt=top", nil},
+		{"the cycle's df", fakeserver.M3Receiver, m3 + "&dt=df", nil},
+		{"the cycle's top with it", fakeserver.M3Receiver, m3 + "&dt=top&target_id=" + id,
+			[]string{"target-id: target_id on a request that is not the database's"}},
+		{"m3-fin", fakeserver.M3Fin, m3 + "&cpuCount=1&target_id=" + id, nil},
+		{"m3-fin without it", fakeserver.M3Fin, m3 + "&cpuCount=1", []string{"target-id: missing target_id"}},
+		{"a full capture's file", fakeserver.Receiver, onDemand + "&dt=pgSessions&target_id=" + id, nil},
+		{"a full capture's host file", fakeserver.Receiver, onDemand + "&dt=top&target_id=" + id, nil},
+		{"a full capture's file without it", fakeserver.Receiver, onDemand + "&dt=pgSessions",
+			[]string{"target-id: missing target_id"}},
+		{"yc-fin", fakeserver.Fin, onDemand + "&target_id=" + id, nil},
+		{"yc-fin without it", fakeserver.Fin, onDemand, []string{"target-id: missing target_id"}},
+		{"a process capture's upload", fakeserver.Receiver, onDemand + "&dt=td&target_id=" + id, nil},
+		{"a process capture's heap dump without it", fakeserver.HeapReceiver, onDemand + "&dt=hd",
+			[]string{"target-id: missing target_id"}},
+		{"attendance", fakeserver.Attendance, "type=startup&de=1&ts=t", nil},
+		{"attendance with it", fakeserver.Attendance, "type=startup&de=1&ts=t&target_id=" + id,
+			[]string{"target-id: target_id on a request that is not the database's"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := fakeserver.Start(t, fakeserver.Options{TargetID: id})
+
+			method := http.MethodPost
+			if tt.path == fakeserver.Attendance {
+				method = http.MethodGet
+			}
+
+			status, _ := send(t, agentRequest(t, srv, method, srv.URL()+string(tt.path)+"?"+tt.query, "x"))
+			assert.Equal(t, http.StatusOK, status, "the check changes no reply")
+			assert.Equal(t, tt.want, nilIfEmpty(rules(srv.Violations())))
+		})
+	}
+}
+
+func TestTargetIDNeverOnAnApplicationsRequests(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{})
+
+	post(t, srv, srv.URLFor(fakeserver.M3Receiver)+"&dt=gc&pid=4711", "x")
+	post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
+	post(t, srv, srv.URLFor(fakeserver.M3Fin)+"&target_id=orders-primary", "")
+	post(t, srv, srv.URLFor(fakeserver.Receiver)+"&dt=td&target_id=", "x")
+
+	assert.Equal(t, []string{
+		"target-id: target_id on an application's request",
+		"target-id: target_id on an application's request",
+	}, rules(srv.Violations()))
+	assert.Equal(t, 3, srv.Violations()[0].Seq)
+	assert.Equal(t, 4, srv.Violations()[1].Seq)
+}
+
+func TestTargetIDIsNotCheckedOnAnUnknownPath(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: "orders-primary"})
+
+	send(t, agentRequest(t, srv, http.MethodPost, srv.URL()+"/report?target_id=billing", "x"))
+
+	assert.Equal(t, []string{"path: not an endpoint the agent requests"}, rules(srv.Violations()))
+}
+
+func TestAWrongTargetIDIsMaskedInTheViolation(t *testing.T) {
+	const secret = "s3cr3t-pw"
+
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: "orders-primary", Secrets: []string{secret}})
+
+	post(t, srv, srv.URLFor(fakeserver.M3Fin)+"&target_id="+url.QueryEscape(srv.APIKey()), "")
+	post(t, srv, srv.URLFor(fakeserver.M3Fin)+"&target_id="+secret, "")
+
+	assert.Equal(t, []string{
+		`target-id: target_id "<api-key>", want "orders-primary"`,
+		"key-leak: the API key is in the URL",
+		`target-id: target_id "<secret-1>", want "orders-primary"`,
+		"secret-leak: secret 1 is in the URL",
+	}, rules(srv.Violations()))
 }

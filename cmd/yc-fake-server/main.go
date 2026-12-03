@@ -53,7 +53,8 @@ Flags:
 type config struct {
 	addr         string
 	apiKey       string
-	finActions   [][]string
+	targetID     string
+	finReplies   []fakeserver.FinReply
 	customParams []string
 	secretsFile  string
 	replies      map[fakeserver.Endpoint]fakeserver.Reply
@@ -98,11 +99,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Startup and shutdown lines show at every -log-level.
 	always := newLogger(out, cfg.logFormat, slog.LevelInfo)
 
+	// Each flag sets an endpoint's one reply, for every request.
+	replies := make(map[fakeserver.Endpoint][]fakeserver.Reply, len(cfg.replies))
+	for e, reply := range cfg.replies {
+		replies[e] = []fakeserver.Reply{reply}
+	}
+
 	srv, err := fakeserver.New(fakeserver.Options{
 		APIKey:       cfg.apiKey,
 		Secrets:      secrets,
-		Replies:      cfg.replies,
-		FinActions:   cfg.finActions,
+		Replies:      replies,
+		FinReplies:   cfg.finReplies,
+		TargetID:     cfg.targetID,
 		CustomParams: cfg.customParams,
 		TLS:          cfg.tls,
 		TLSHosts:     cfg.tlsHosts,
@@ -173,7 +181,7 @@ func logStartup(logger *slog.Logger, cfg config, addr string) {
 		key = cfg.apiKey
 	}
 
-	logger.Info("listening", "addr", addr, "out", cfg.out, "tls", cfg.tls, "api_key", key)
+	logger.Info("listening", "addr", addr, "out", cfg.out, "tls", cfg.tls, "api_key", key, "target_id", cfg.targetID)
 
 	for _, e := range fakeserver.Endpoints {
 		reply, ok := cfg.replies[e]
@@ -194,9 +202,9 @@ func logStartup(logger *slog.Logger, cfg config, addr string) {
 			"drop", reply.Drop, "auth_status", authStatus)
 	}
 
-	for i, actions := range cfg.finActions {
-		logger.Info("fin actions", "call", i+1, "actions", strings.Join(actions, ","),
-			"repeats", i == len(cfg.finActions)-1)
+	for i, reply := range cfg.finReplies {
+		logger.Info("fin actions", "call", i+1, "actions", strings.Join(reply.Actions, ","),
+			"timestamps", strings.Join(reply.Timestamps, ","), "repeats", i == len(cfg.finReplies)-1)
 	}
 }
 
@@ -275,16 +283,30 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 		fs.PrintDefaults()
 	}
 
-	var logLevel string
+	var (
+		logLevel      string
+		finTimestamps [][]string
+	)
 
 	fs.StringVar(&cfg.addr, "addr", "127.0.0.1:18099", "`host:port` to listen on; port 0 picks a free one, named in the listening line")
 	fs.StringVar(&cfg.apiKey, "api-key", fakeserver.DefaultAPIKey, "the ApiKey header every request must carry, the agent's -k")
-	fs.Func("fin-actions", "comma-separated `actions` for one /m3-fin reply, e.g. \"capture db\"; "+
+	fs.StringVar(&cfg.targetID, "target-id", "", "the `id` of the database the agent is configured for: its sample, "+
+		"its m3-fin and its full capture's requests must carry target_id=<id>, and no other request may. "+
+		"Without it, no request may carry target_id, as an application's never do")
+	fs.Func("fin-actions", "comma-separated `actions` for one /m3-fin reply, e.g. \"capture-db orders-primary\"; "+
 		"repeat the flag for later calls, and the last list repeats", func(v string) error {
-		cfg.finActions = append(cfg.finActions, splitList(v))
+		cfg.finReplies = append(cfg.finReplies, fakeserver.FinReply{Actions: splitList(v)})
 
 		return nil
 	})
+	fs.Func("fin-timestamps", "comma-separated `timestamps` for the /m3-fin reply of the -fin-actions in the same "+
+		"position, e.g. 2026-11-16T09-12-00,2026-11-16T09-12-01; an empty item stays in its place, and an empty value "+
+		"leaves the key out",
+		func(v string) error {
+			finTimestamps = append(finTimestamps, splitKeepingEmpty(v))
+
+			return nil
+		})
 	fs.Func("custom-params", "the `urlParams` of a custom command the agent is configured with, e.g. tp=pidstat, "+
 		"whose uploads carry no dt; repeat for each", func(v string) error {
 		cfg.customParams = append(cfg.customParams, v)
@@ -361,6 +383,15 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 		return cfg, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 
+	if len(finTimestamps) > len(cfg.finReplies) {
+		return cfg, fmt.Errorf("%d -fin-timestamps for %d -fin-actions: each goes with the -fin-actions in the same position",
+			len(finTimestamps), len(cfg.finReplies))
+	}
+
+	for i, timestamps := range finTimestamps {
+		cfg.finReplies[i].Timestamps = timestamps
+	}
+
 	// Absolute, because the agent reads caCertPath again after changing into yc-<ts>/.
 	out, err := filepath.Abs(cfg.out)
 	if err != nil {
@@ -404,6 +435,21 @@ func eachPair(v string, f func(fakeserver.Endpoint, string) error) error {
 	}
 
 	return nil
+}
+
+// splitKeepingEmpty is splitList for a list whose empty items keep their places;
+// an empty value gives nil.
+func splitKeepingEmpty(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+
+	items := strings.Split(v, ",")
+	for i, item := range items {
+		items[i] = strings.TrimSpace(item)
+	}
+
+	return items
 }
 
 func splitList(v string) []string {

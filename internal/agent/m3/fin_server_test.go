@@ -91,7 +91,7 @@ func TestAnM3CycleReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 
 func TestAnM3CycleRunsTheDatabaseCaptureTheServerAsksFor(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{
-		FinActions: [][]string{{"capture db"}},
+		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture db"}}},
 		Secrets:    []string{cyclePassword},
 	})
 	monitorUnreachableDatabase(t, srv)

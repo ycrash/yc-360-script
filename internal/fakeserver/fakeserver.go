@@ -70,7 +70,7 @@ func ParseEndpoint(name string) (Endpoint, bool) {
 // DefaultAPIKey is the key the fake expects when Options.APIKey is empty.
 const DefaultAPIKey = "fake-server@00000000-0000-0000-0000-000000000000"
 
-// Reply is how the fake answers one endpoint. The zero value is the default.
+// Reply is how the fake answers one request. The zero value is the default.
 type Reply struct {
 	Status     int           // 0 answers 200
 	Body       *string       // nil answers the endpoint's default body
@@ -79,15 +79,31 @@ type Reply struct {
 	AuthStatus int           // the answer to a missing or wrong key; 0 answers 401
 }
 
+// FinReply is the body of one /m3-fin reply.
+type FinReply struct {
+	Actions []string `json:"actions"`
+	// Timestamps holds each action's incident time, by position; empty leaves the key out.
+	Timestamps []string `json:"timestamps,omitempty"`
+}
+
 // Options sets up a fake server.
 type Options struct {
 	// APIKey is the value every request must carry in its ApiKey header.
 	APIKey string
 	// Secrets must never reach the server: in a URL, a header or a body.
 	Secrets []string
-	Replies map[Endpoint]Reply
-	// FinActions answers successive /m3-fin calls with one list each; the last repeats.
-	FinActions [][]string
+	// Replies answers each endpoint's requests in the order they arrive: the n-th
+	// request with a given dt uses up the n-th reply, even when its upload is cut
+	// off, and the last repeats. Counting by dt keeps the order fixed when a
+	// capture uploads several files at once.
+	Replies map[Endpoint][]Reply
+	// FinReplies are the default bodies of successive /m3-fin replies, used up only
+	// by a reply that sends one; the last repeats.
+	FinReplies []FinReply
+	// TargetID is the id of the database the agent is configured for: its M3 sample,
+	// its m3-fin and every capture's requests must carry target_id=<id>, and no
+	// other request may. Empty means an application, whose requests never carry it.
+	TargetID string
 	// CustomParams are the urlParams of configured custom commands, whose uploads carry no dt.
 	CustomParams []string
 	// TLS serves HTTPS with a certificate from a CA written to CACertPath.
@@ -113,11 +129,18 @@ type Server struct {
 	caPath  string
 	url     string
 
-	mu       sync.Mutex
-	seq      int
-	requests []Request
-	names    map[string]int
-	finCalls int
+	mu            sync.Mutex
+	seq           int
+	requests      []Request
+	names         map[string]int
+	requestCounts map[replyKey]int
+	finCalls      int
+}
+
+// replyKey is what Replies counts requests by: the endpoint and the dt.
+type replyKey struct {
+	endpoint Endpoint
+	dt       string
 }
 
 // New prepares a server that writes what it receives under opts.Dir.
@@ -130,11 +153,13 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("fakeserver: %w", err)
 	}
 
-	for e, reply := range opts.Replies {
-		for _, status := range []int{reply.Status, reply.AuthStatus} {
-			// A 1xx is not a final reply: net/http would send its own 200 after it.
-			if status != 0 && (status < 200 || status > 599) {
-				return nil, fmt.Errorf("fakeserver: %s: %d is not a final HTTP status", e, status)
+	for e, replies := range opts.Replies {
+		for _, reply := range replies {
+			for _, status := range []int{reply.Status, reply.AuthStatus} {
+				// A 1xx is not a final reply: net/http would send its own 200 after it.
+				if status != 0 && (status < 200 || status > 599) {
+					return nil, fmt.Errorf("fakeserver: %s: %d is not a final HTTP status", e, status)
+				}
 			}
 		}
 	}
@@ -144,7 +169,7 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("fakeserver: %w", err)
 	}
 
-	s := &Server{opts: opts, key: opts.APIKey, names: map[string]int{}, seq: seq}
+	s := &Server{opts: opts, key: opts.APIKey, names: map[string]int{}, requestCounts: map[replyKey]int{}, seq: seq}
 	if s.key == "" {
 		s.key = DefaultAPIKey
 	}
@@ -228,7 +253,8 @@ func (s *Server) TLSConfig() *tls.Config { return s.tlsConf }
 const urlForTS = "2006-01-02T15-04-05"
 
 // URLFor is e's URL with the parameters the agent always sends on it, for a test
-// that calls an upload helper directly: the helpers append &dt=<type>.
+// that calls an upload helper directly: the helpers append &dt=<type>. It leaves
+// out target_id, which only a database's requests carry.
 func (s *Server) URLFor(e Endpoint) string {
 	utc := base64.StdEncoding.EncodeToString([]byte("UTC"))
 

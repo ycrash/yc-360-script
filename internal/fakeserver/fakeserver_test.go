@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -148,10 +150,11 @@ func TestRequestsComeBackInArrivalOrder(t *testing.T) {
 }
 
 func TestReplyStatusAndBody(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Receiver: {Status: http.StatusInternalServerError},
-		fakeserver.Fin:      {Body: new("not json")},
-		fakeserver.M3Fin:    {Body: new("")},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver:   {{Status: http.StatusInternalServerError}},
+		fakeserver.Fin:        {{Body: new("not json")}},
+		fakeserver.M3Fin:      {{Body: new("")}},
+		fakeserver.Attendance: {},
 	}})
 
 	status, reply := post(t, srv, srv.URLFor(fakeserver.Receiver)+"&dt=td", "x")
@@ -168,12 +171,108 @@ func TestReplyStatusAndBody(t *testing.T) {
 	_, reply = post(t, srv, srv.URLFor(fakeserver.M3Receiver)+"&dt=pgM3", "x")
 	assert.Equal(t, "OK", reply, "an endpoint with no reply set keeps the default")
 
+	status, reply = send(t, agentRequest(t, srv, http.MethodGet, srv.URLFor(fakeserver.Attendance), ""))
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "OK", reply, "an empty list of replies keeps the default")
+
 	assert.Empty(t, srv.Violations())
 }
 
+func TestRepliesInOrderForEachDTAndTheLastRepeats(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.M3Receiver: {{Status: http.StatusInternalServerError}, {Status: http.StatusServiceUnavailable}, {}},
+		fakeserver.M3Fin:      {{Status: http.StatusBadGateway}, {}},
+	}})
+
+	upload := func(dt string) int {
+		status, _ := post(t, srv, srv.URLFor(fakeserver.M3Receiver)+"&dt="+dt, "x")
+		return status
+	}
+
+	assert.Equal(t, http.StatusInternalServerError, upload("pgM3"))
+	assert.Equal(t, http.StatusInternalServerError, upload("top"), "another dt starts at the first reply")
+	assert.Equal(t, http.StatusServiceUnavailable, upload("pgM3"))
+	assert.Equal(t, http.StatusOK, upload("pgM3"))
+	assert.Equal(t, http.StatusOK, upload("pgM3"), "the last reply repeats")
+	assert.Equal(t, http.StatusServiceUnavailable, upload("top"))
+
+	var fins []int
+	for range 3 {
+		status, _ := post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
+		fins = append(fins, status)
+	}
+
+	assert.Equal(t, []int{http.StatusBadGateway, http.StatusOK, http.StatusOK}, fins, "a request with no dt counts on its own")
+	assert.Empty(t, srv.Violations())
+}
+
+func TestARefusedKeyUsesUpAReply(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver: {{AuthStatus: http.StatusForbidden}, {Status: http.StatusInternalServerError}},
+	}})
+
+	req := agentRequest(t, srv, http.MethodPost, srv.URLFor(fakeserver.Receiver)+"&dt=td", "x")
+	req.Header.Del("ApiKey")
+
+	status, _ := send(t, req)
+	assert.Equal(t, http.StatusForbidden, status)
+
+	status, _ = post(t, srv, srv.URLFor(fakeserver.Receiver)+"&dt=td", "x")
+	assert.Equal(t, http.StatusInternalServerError, status)
+}
+
+func TestACutOffUploadUsesUpAReply(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver: {{Status: http.StatusInternalServerError}, {}},
+	}})
+
+	rawUpload(t, srv, strings.TrimPrefix(srv.URLFor(fakeserver.Receiver), srv.URL())+"&dt=td", 1000, "part")
+	require.Eventually(t, func() bool { return len(srv.Requests()) == 1 }, 5*time.Second, 10*time.Millisecond)
+
+	status, _ := post(t, srv, srv.URLFor(fakeserver.Receiver)+"&dt=td", "x")
+	assert.Equal(t, http.StatusOK, status)
+}
+
+func TestRepliesFollowTheOrderRequestsArrive(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver: {{Status: http.StatusInternalServerError}, {}},
+	}})
+
+	body, writer := io.Pipe()
+	slow := agentRequest(t, srv, http.MethodPost, srv.URLFor(fakeserver.Receiver)+"&dt=td", "")
+	slow.Body = body
+
+	first := make(chan int, 1)
+
+	go func() {
+		resp, err := http.DefaultClient.Do(slow)
+		if err != nil {
+			first <- 0
+
+			return
+		}
+
+		resp.Body.Close()
+		first <- resp.StatusCode
+	}()
+
+	_, err := writer.Write([]byte(strings.Repeat("x", 600)))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(srv.Dir(), run, "td.txt"))
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "the first upload has started to arrive")
+
+	status, _ := post(t, srv, srv.URLFor(fakeserver.Receiver)+"&dt=td", "x")
+	assert.Equal(t, http.StatusOK, status, "the second to arrive gets the second reply, though it ends first")
+
+	require.NoError(t, writer.Close())
+	assert.Equal(t, http.StatusInternalServerError, <-first)
+}
+
 func TestReplyDelay(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Receiver: {Delay: 200 * time.Millisecond},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver: {{Delay: 200 * time.Millisecond}},
 	}})
 
 	start := time.Now()
@@ -187,8 +286,8 @@ func TestReplyDelay(t *testing.T) {
 }
 
 func TestReplyDelayPastTheClientsTimeout(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Fin: {Delay: time.Minute},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Fin: {{Delay: time.Minute}},
 	}})
 
 	client := &http.Client{Timeout: 100 * time.Millisecond}
@@ -208,8 +307,8 @@ func TestReplyDelayPastTheClientsTimeout(t *testing.T) {
 }
 
 func TestReplyDrop(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Fin: {Drop: true},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Fin: {{Drop: true}},
 	}})
 
 	resp, err := http.DefaultClient.Do(agentRequest(t, srv, http.MethodPost, srv.URLFor(fakeserver.Fin), ""))
@@ -225,11 +324,11 @@ func TestReplyDrop(t *testing.T) {
 	assert.Equal(t, "dropped without a reply", requests[0].Err)
 }
 
-func TestFinActionsOneListPerCallAndTheLastRepeats(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{FinActions: [][]string{
+func TestFinRepliesOneBodyPerCallAndTheLastRepeats(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{FinReplies: []fakeserver.FinReply{
 		{},
-		{"capture db"},
-		{"capture 1", "capture 2"},
+		{Actions: []string{"capture-db orders-primary"}},
+		{Actions: []string{"capture 1", "capture 2"}, Timestamps: []string{"2026-11-16T09-12-00", ""}},
 	}})
 
 	var replies []string
@@ -240,20 +339,87 @@ func TestFinActionsOneListPerCallAndTheLastRepeats(t *testing.T) {
 
 	assert.Equal(t, []string{
 		`{"actions":[]}`,
-		`{"actions":["capture db"]}`,
-		`{"actions":["capture 1","capture 2"]}`,
-		`{"actions":["capture 1","capture 2"]}`,
+		`{"actions":["capture-db orders-primary"]}`,
+		`{"actions":["capture 1","capture 2"],"timestamps":["2026-11-16T09-12-00",""]}`,
+		`{"actions":["capture 1","capture 2"],"timestamps":["2026-11-16T09-12-00",""]}`,
 	}, replies)
 }
 
-func TestFinBodyOverridesFinActions(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{
-		FinActions: [][]string{{"capture db"}},
-		Replies:    map[fakeserver.Endpoint]fakeserver.Reply{fakeserver.M3Fin: {Body: new(`{"actions":["capture 7"]}`)}},
-	})
+func TestFinTimestampsNeedNotMatchTheActions(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{FinReplies: []fakeserver.FinReply{
+		{Actions: []string{"capture 4711", "capture-db orders-primary"}, Timestamps: []string{"2026-11-16T09-12-00"}},
+		{Timestamps: []string{"2026-11-16T09-12-00"}},
+	}})
 
 	_, reply := post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
-	assert.Equal(t, `{"actions":["capture 7"]}`, reply)
+	assert.Equal(t, `{"actions":["capture 4711","capture-db orders-primary"],"timestamps":["2026-11-16T09-12-00"]}`, reply,
+		"fewer timestamps than actions")
+
+	_, reply = post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
+	assert.Equal(t, `{"actions":[],"timestamps":["2026-11-16T09-12-00"]}`, reply)
+}
+
+func TestFinBodyOverridesFinReplies(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{
+		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture-db orders-primary"}}, {}},
+		Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+			fakeserver.M3Fin: {{Body: new(`{"actions":["capture 7"]}`)}, {Status: http.StatusInternalServerError}, {}},
+		},
+	})
+
+	var replies []string
+	for range 3 {
+		_, reply := post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
+		replies = append(replies, reply)
+	}
+
+	assert.Equal(t, []string{
+		`{"actions":["capture 7"]}`,
+		`{"actions":["capture-db orders-primary"]}`,
+		`{"actions":[]}`,
+	}, replies, "a reply with a body of its own uses up no entry of FinReplies, and one with only a status does")
+}
+
+func TestAReplyNeverSentUsesUpNoFinReply(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{
+		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture-db orders-primary"}}, {}},
+		Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+			fakeserver.M3Fin: {{Drop: true}, {Delay: time.Minute}, {Status: http.StatusNoContent}, {}},
+		},
+	})
+
+	resp, err := http.DefaultClient.Do(agentRequest(t, srv, http.MethodPost, srv.URLFor(fakeserver.M3Fin), ""))
+	if err == nil {
+		resp.Body.Close()
+	}
+
+	require.Error(t, err, "dropped")
+
+	client := &http.Client{Timeout: 100 * time.Millisecond}
+
+	resp, err = client.Do(agentRequest(t, srv, http.MethodPost, srv.URLFor(fakeserver.M3Fin), ""))
+	if err == nil {
+		resp.Body.Close()
+	}
+
+	require.Error(t, err, "given up on")
+	require.Eventually(t, func() bool { return len(srv.Requests()) == 2 }, 5*time.Second, 10*time.Millisecond)
+
+	status, reply := post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
+	assert.Equal(t, http.StatusNoContent, status)
+	assert.Empty(t, reply)
+
+	refused := agentRequest(t, srv, http.MethodPost, srv.URLFor(fakeserver.M3Fin), "")
+	refused.Header.Del("ApiKey")
+
+	status, _ = send(t, refused)
+	assert.Equal(t, http.StatusUnauthorized, status)
+
+	_, reply = post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
+	assert.Equal(t, `{"actions":["capture-db orders-primary"]}`, reply, "the first reply sent with a body")
+
+	_, reply = post(t, srv, srv.URLFor(fakeserver.M3Fin), "")
+	assert.Equal(t, `{"actions":[]}`, reply)
 }
 
 func TestParseEndpoint(t *testing.T) {
@@ -279,16 +445,20 @@ func TestNewNeedsADirectory(t *testing.T) {
 }
 
 func TestNewRefusesAStatusThatIsNotFinal(t *testing.T) {
-	for _, reply := range []fakeserver.Reply{{Status: http.StatusSwitchingProtocols}, {AuthStatus: 600}} {
+	for _, replies := range [][]fakeserver.Reply{
+		{{Status: http.StatusSwitchingProtocols}},
+		{{AuthStatus: 600}},
+		{{}, {Status: 99}},
+	} {
 		_, err := fakeserver.New(fakeserver.Options{Dir: t.TempDir(),
-			Replies: map[fakeserver.Endpoint]fakeserver.Reply{fakeserver.Fin: reply}})
-		assert.Error(t, err, "%+v", reply)
+			Replies: map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Fin: replies}})
+		assert.Error(t, err, "%+v", replies)
 	}
 }
 
 func TestABodylessReplyRecordsNoBody(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Receiver: {Status: http.StatusNoContent},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Receiver: {{Status: http.StatusNoContent}},
 	}})
 
 	status, reply := post(t, srv, srv.URLFor(fakeserver.Receiver)+"&dt=td", "x")
