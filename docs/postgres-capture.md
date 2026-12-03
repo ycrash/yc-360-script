@@ -23,9 +23,12 @@ options:
 ```
 
 `postgres:` is a list of targets, and it takes exactly one: a run captures one
-database. `id` names that target and is required; it can be any name you choose,
-and every sample the capture writes carries it as `target_id` (see *What a
-capture writes*). A block written without the leading `- `, as the agent took it
+database. `id` names that target and is required. It takes ASCII letters,
+digits, `-`, `_` and `.`, starts with a letter or a digit, and is at most 64
+characters long: `orders-primary` and `orders_db.eu-1` pass, while
+`orders primary` and `-orders` are refused with a message that names the
+character. Every sample the capture writes carries it as `target_id` (see *What
+a capture writes*). A block written without the leading `- `, as the agent took it
 before, is refused with a message saying what to write, and so is an empty list
 or a list of two; to capture two databases, run the agent once for each.
 

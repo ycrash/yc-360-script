@@ -592,6 +592,36 @@ func TestPostgresValidateRequiredFields(t *testing.T) {
 	}
 }
 
+func TestPostgresTargetIDRule(t *testing.T) {
+	for _, id := range []string{"orders-primary", "orders_db.eu-1", "1st-replica", "Orders-Primary", strings.Repeat("a", 64)} {
+		t.Run("accepts "+id, func(t *testing.T) {
+			p := validPostgres()
+			p.ID = id
+
+			_, err := p.Validate()
+			assert.NoError(t, err, "letters, digits, -, _ and ., starting with a letter or a digit, at most 64")
+		})
+	}
+
+	for _, tt := range []struct{ id, want string }{
+		{"orders primary", `postgres.id "orders primary" contains ' ' - an id takes only letters, digits, -, _ and .`},
+		{"orders/eu", `postgres.id "orders/eu" contains '/'`},
+		{"ordérs", `postgres.id "ordérs" contains 'é'`},
+		{"-orders", `postgres.id "-orders" starts with '-' - an id starts with a letter or a digit`},
+		{"_orders", `postgres.id "_orders" starts with '_'`},
+		{".orders", `postgres.id ".orders" starts with '.'`},
+		{strings.Repeat("a", 65), "postgres.id is 65 characters long - at most 64 are allowed"},
+	} {
+		t.Run("refuses "+tt.id, func(t *testing.T) {
+			p := validPostgres()
+			p.ID = tt.id
+
+			_, err := p.Validate()
+			assert.ErrorContains(t, err, tt.want, "the message names the character that is refused")
+		})
+	}
+}
+
 func TestPostgresValidatePortRange(t *testing.T) {
 	tests := []struct {
 		name     string

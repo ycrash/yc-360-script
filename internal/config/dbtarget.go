@@ -441,11 +441,41 @@ func (t *DBTarget) bookendWarning(key, fastFiles string, frequencyDefaulted bool
 		key, t.Frequency, key, t.CaptureDuration, consequence)
 }
 
+// MaxTargetIDLength caps a target's id.
+const MaxTargetIDLength = 64
+
+// targetIDError refuses an id outside ASCII letters, digits, '-', '_' and '.', or one that
+// starts with anything but a letter or a digit, so it goes into upload parameters and block
+// headers as written, with nothing escaped or cut.
+func targetIDError(key, id string) error {
+	for i, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-' || r == '_' || r == '.':
+			if i == 0 {
+				return fmt.Errorf("%s.id %q starts with %q - an id starts with a letter or a digit, "+
+					"for example orders-primary", key, id, r)
+			}
+		default:
+			return fmt.Errorf("%s.id %q contains %q - an id takes only letters, digits, -, _ and ., "+
+				"for example orders-primary", key, id, r)
+		}
+	}
+
+	if len(id) > MaxTargetIDLength {
+		return fmt.Errorf("%s.id is %d characters long - at most %d are allowed", key, len(id), MaxTargetIDLength)
+	}
+
+	return nil
+}
+
 // validateIdentity requires the target's name, address and user, and a port in range.
 func (t *DBTarget) validateIdentity(key string) (errs []error) {
 	if t.ID == "" {
 		errs = append(errs, fmt.Errorf("%s.id is required - a name for this target, "+
 			"for example orders-primary; every sample block carries it as target_id", key))
+	} else if err := targetIDError(key, t.ID); err != nil {
+		errs = append(errs, err)
 	}
 	if t.Host == "" {
 		errs = append(errs, fmt.Errorf("%s.host is required", key))

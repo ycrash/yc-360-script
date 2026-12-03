@@ -82,6 +82,14 @@ func TestMySQLExplainTakesOnlyAll(t *testing.T) {
 	assert.Contains(t, warnings[0], "mysql.explain=all - each statement's query_sample_text")
 }
 
+func TestMySQLTargetIDRule(t *testing.T) {
+	m := validMySQL()
+	m.ID = "orders primary"
+
+	_, err := m.Validate()
+	assert.ErrorContains(t, err, `mysql.id "orders primary" contains ' '`, "both engines share the id rule")
+}
+
 func TestMySQLMessagesNameTheirOwnBlock(t *testing.T) {
 	m := &MySQL{DBTarget: DBTarget{Port: 70000, TLS: &TargetTLS{Enabled: new(bool), CAFile: "/ca.pem"}}}
 

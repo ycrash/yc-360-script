@@ -27,8 +27,8 @@ connects, with MariaDB's names for the same session bounds, and writes
 server refused or lacks. Read nothing else in such a bundle as a MySQL
 server's: version checks take MariaDB's numbers for MySQL's.
 
-`mysql:` is a list of targets and takes exactly one, with a required `id`, as
-`postgres:` does. A file may hold a `postgres:` block or a `mysql:` block, never
+`mysql:` is a list of targets and takes exactly one, with a required `id` under
+the same rule, as `postgres:` does. A file may hold a `postgres:` block or a `mysql:` block, never
 both: a run captures one database.
 
 `port` defaults to `3306` and `tls` to an encrypted connection whose
