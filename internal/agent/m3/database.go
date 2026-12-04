@@ -67,7 +67,7 @@ func (d *database) sample(dir, endpoint string, at time.Time, skipped int) bool 
 
 	result, err := d.sampler.Sample(context.Background(), at, skipped, &file)
 
-	d.describeConnection(result)
+	d.describeIncompleteCycle(result)
 	d.describeSameHost(result)
 
 	var (
@@ -117,20 +117,28 @@ func (d *database) upload(dir, endpoint string, sample []byte) (msg string, ok b
 	return msg, ok, nil
 }
 
-// describeConnection reports a refused connection, which the sampler passes on only
-// when it is new, and every lost one, with the error it was lost on.
-func (d *database) describeConnection(result dbcore.SampleResult) {
+// describeIncompleteCycle reports what kept a cycle from reading the database: a
+// refused connection, which the sampler passes on only when it is new, every lost one,
+// with the error it was lost on, and every cycle whose deadline kept a read from
+// starting.
+func (d *database) describeIncompleteCycle(result dbcore.SampleResult) {
 	if result.Report != nil {
 		logger.Error().Msg(result.Report.Message(d.engine))
 	}
 
-	if result.Status == dbcore.StatusConnectionLost {
+	switch result.Status {
+	case dbcore.StatusConnectionLost:
 		message := d.engine + " connection lost"
 		if result.ConnectionError != "" {
 			message += ": " + result.ConnectionError
 		}
 
 		logger.Warn().Msg(message + ". The next cycle opens a new connection.")
+
+	case dbcore.StatusDeadlineExceeded:
+		logger.Warn().Msgf("The %s cycle reached its deadline before these reads could start: %s. If this "+
+			"repeats, the database is answering slowly, and a longer m3Frequency gives the reads more time.",
+			d.engine, strings.Join(result.BlocksNotRead, ", "))
 	}
 }
 

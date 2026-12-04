@@ -225,11 +225,12 @@ func testSamplerOptions() SamplerOptions {
 }
 
 // testSamplerWith returns a sampler of one-minute cycles that connect through dial
-// and check the process table sys.
+// and check the process table sys, and whose deadline clock stays at testCycleStart.
 func testSamplerWith(opts SamplerOptions, dial connectFunc, sys processInspector) *Sampler {
 	sampler := newSampler(testTarget(), opts, dial, func(string) processInspector { return sys })
 	sampler.Monitor.NewCaptureID = func() string { return testCaptureID }
 	sampler.Monitor.StatementClock = steppedStatements
+	sampler.Now = func() time.Time { return testCycleStart }
 
 	for _, block := range sampler.Blocks {
 		if sameHost, ok := block.(*dbcore.SameHostBlock[RowQuerier, Facts]); ok {
@@ -290,6 +291,7 @@ func TestSamplerOnTheDatabasesHost(t *testing.T) {
 
 			return sys
 		})
+	sampler.Now = func() time.Time { return testCycleStart }
 
 	result, file := sampleOnce(t, context.Background(), sampler)
 
@@ -482,6 +484,111 @@ func TestSamplerConnectionLostDuringARead(t *testing.T) {
 		"pg_ls_waldir", "pg_stat_statements_info", "pg_stat_statements",
 	}, result.BlocksNotRead, "the standby reads do not apply to a primary")
 	assert.Equal(t, m3LockWaitsSQL, conn.ran[len(conn.ran)-1], "nothing runs after the loss")
+}
+
+// reachDeadlineAfter returns a deadline clock for the minute-long cycle that starts
+// at: it returns at until conn has run sql, and the cycle's deadline after that.
+func reachDeadlineAfter(conn *fakeM3Conn, sql string, at time.Time) func() time.Time {
+	return func() time.Time {
+		if slices.Contains(conn.ran, sql) {
+			return at.Add(45 * time.Second)
+		}
+
+		return at
+	}
+}
+
+func TestSamplerStoppedAtItsDeadline(t *testing.T) {
+	conn := newFakeM3Conn()
+
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+	sampler.Now = reachDeadlineAfter(conn, m3LockWaitsSQL, testCycleStart)
+
+	result, file := sampleOnce(t, context.Background(), sampler)
+
+	assert.Equal(t, golden(t, "pg_m3_deadline_exceeded.txt"), file)
+	assert.Equal(t, StatusDeadlineExceeded, result.Status)
+	assert.Equal(t, []string{
+		"pg_prepared_xacts", "pg_stat_activity_by_application", "pg_stat_replication", "pg_replication_slots",
+		"pg_ls_waldir", "pg_stat_statements_info", "pg_stat_statements",
+	}, result.BlocksNotRead, "the standby reads do not apply to a primary")
+	assert.Equal(t, m3LockWaitsSQL, conn.ran[len(conn.ran)-1], "no read starts after the deadline")
+	assert.NotContains(t, conn.ran, m3MonitoringUserSQL, "nor does the monitoring user's read")
+	assert.False(t, conn.closed, "the deadline does not close the connection")
+}
+
+func TestSamplerDeadlineDuringTheStatementReadLeavesTheTextsUnread(t *testing.T) {
+	conn := newFakeM3Conn()
+	statementsSQL, _ := m3StatementsSQL([]string{"stats_since", "toplevel"})
+
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+	sampler.Now = reachDeadlineAfter(conn, statementsSQL, testCycleStart)
+
+	result, file := sampleOnce(t, context.Background(), sampler)
+
+	assert.Equal(t, StatusDeadlineExceeded, result.Status)
+	assert.Equal(t, []string{"pg_stat_statements_text"}, result.BlocksNotRead, "the texts were pending")
+	assert.Contains(t, file, " source=pg_stat_statements ", "the read running at the deadline is not stopped")
+	assert.NotContains(t, conn.ran, m3TextsSQL)
+
+	sampler.Uploaded(result, true)
+
+	sampler.Now = func() time.Time { return testCycleStart }
+	_, file = sampleCycle(t, sampler, 1, 0)
+
+	_, body, ok := sampleBlockOf(t, file, "pg_stat_statements_text")
+	require.True(t, ok, "texts not read are still pending")
+	assert.Len(t, body, 3, "a header and both texts")
+}
+
+func TestSamplerWritesBackingOffAfterTheDeadline(t *testing.T) {
+	conn := newFakeM3Conn()
+	conn.answers[m3TextsSQL] = fakeAnswer{err: statementTimedOut()}
+	statementsSQL, _ := m3StatementsSQL([]string{"stats_since", "toplevel"})
+
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+	sampleCycle(t, sampler, 0, 0)
+
+	conn.ran = nil
+	sampler.Now = reachDeadlineAfter(conn, statementsSQL, testCycleStart.Add(time.Minute))
+
+	result, file := sampleCycle(t, sampler, 1, 0)
+
+	assert.Equal(t, StatusComplete, result.Status, "every read started before the deadline")
+	assert.Empty(t, result.BlocksNotRead)
+
+	header, _, ok := sampleBlockOf(t, file, "pg_stat_statements_text")
+	require.True(t, ok, "a block with nothing to read is written after the deadline")
+	assert.Equal(t, "backing_off", header["reason"])
+	assert.NotContains(t, conn.ran, m3TextsSQL)
+}
+
+func TestSamplerChecksSameHostAfterTheDeadline(t *testing.T) {
+	conn := newFakeM3Conn()
+
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+	sampler.Now = func() time.Time { return testCycleStart.Add(45 * time.Second) }
+
+	result, file := sampleOnce(t, context.Background(), sampler)
+
+	assert.Equal(t, 1, conn.sameHostReads, "the answer decides whether host data is sent")
+	assert.Contains(t, file, "\nagent_on_db_host,no\n")
+	assert.Equal(t, StatusDeadlineExceeded, result.Status)
+	assert.Empty(t, conn.ran, "no read of the database starts")
+	assert.Equal(t, "pg_metadata_server", result.BlocksNotRead[0])
+}
+
+func TestSamplerAfterACycleThatRanPastItsPeriod(t *testing.T) {
+	conn := newFakeM3Conn()
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+
+	first, _ := sampleCycle(t, sampler, 0, 0)
+	sampler.Uploaded(first, true)
+
+	result, file := sampleCycle(t, sampler, 2, 1)
+
+	assert.Equal(t, golden(t, "pg_m3_after_skipped_cycle.txt"), file)
+	assert.Equal(t, StatusComplete, result.Status)
 }
 
 // sampleBlockOf returns the sample line's keys and the body lines of the block whose

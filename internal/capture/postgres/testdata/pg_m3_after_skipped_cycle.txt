@@ -1,0 +1,98 @@
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid=16401 status=started schedule=periodic interval=60s samples_expected=1 ts=2026-11-16T09:14:00.000Z
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_metadata_target start_ts= end_ts= duration_ms= status=OK rows=12 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+key,value
+agent_ts,2026-11-16T09:14:00.002Z
+yc360_version,3.6.1
+target_id,orders-primary
+target_host,db-prod-01.internal
+target_port,5432
+target_database,orders_db
+target_username,ycrash_monitor
+target_sslmode,require
+target_tls_enabled,true
+target_tls_verify,false
+target_tls_ca_file,
+target_tls_server_name,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=agent start_ts=2026-11-16T09:14:00.004Z end_ts=2026-11-16T09:14:00.006Z duration_ms=2 status=OK rows=11 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+key,value
+runner,runner-01
+agent_on_db_host,no
+agent_on_db_host_by,
+agent_on_db_host_evidence,
+agent_on_db_host_reason,pid_absent
+host_artifacts,skipped
+host_metrics_available,false
+runner_load1,0.42
+agent_cpu_pct,1.5
+deep_capture_running,false
+deep_capture_started,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_metadata_server start_ts=2026-11-16T09:14:00.008Z end_ts=2026-11-16T09:14:00.014Z duration_ms=6 status=OK rows=19 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+key,value
+server_version_num,170004
+max_connections,100
+superuser_reserved_connections,3
+reserved_connections,0
+is_in_recovery,false
+postmaster_start_time,2026-07-30T02:11:09.482Z
+bgwriter_stats_reset,2026-10-30T02:11:10.000Z
+has_pg_read_all_stats,true
+data_directory,/var/lib/postgresql/17/main
+logging_collector,on
+log_destination,stderr
+log_directory,log
+log_filename,postgresql-%Y-%m-%d_%H%M%S.log
+log_timezone,UTC
+lc_messages,en_US.UTF-8
+track_activities,on
+compute_query_id,auto
+pg_stat_statements.track,top
+settings_unavailable,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_stat_database start_ts=2026-11-16T09:14:00.016Z end_ts=2026-11-16T09:14:00.018Z duration_ms=2 status=OK rows=3 truncated=false scope=cluster databases_written=3 databases_total=3 ts=2026-11-16T09:14:00.000Z
+datid,datname,blks_hit,blks_read,xact_commit,xact_rollback,temp_files,temp_bytes,deadlocks,sessions_fatal,stats_reset
+0,,182044,9120,0,0,0,0,0,0,
+5,postgres,5521003,4410,120331,12,0,0,0,0,
+16401,orders_db,8823401,158220,91822311,12001,4,268435456,3,3,2026-10-30T02:11:10.000Z
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_stat_activity_counts start_ts=2026-11-16T09:14:00.020Z end_ts=2026-11-16T09:14:00.022Z duration_ms=2 status=OK rows=1 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+total,active,idle,idle_in_txn,starting,w_cpu,w_lock,w_io,w_latch,w_client,w_other,oldest_txn_age_seconds,oldest_txn_state,longest_query_seconds,hidden
+45,9,30,6,0,2,5,1,0,1,0,858.412345,idle in transaction,48.901122,0
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_locks_waits start_ts=2026-11-16T09:14:00.024Z end_ts=2026-11-16T09:14:00.026Z duration_ms=2 status=OK rows=1 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+blocked,max_block_wait_seconds
+5,48.200417
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_prepared_xacts start_ts=2026-11-16T09:14:00.028Z end_ts=2026-11-16T09:14:00.030Z duration_ms=2 status=OK rows=1 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+prepared,oldest_prepared_age_seconds
+0,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=health_check start_ts=2026-11-16T09:14:00.032Z end_ts=2026-11-16T09:14:00.034Z duration_ms=2 status=OK rows=0 truncated=false scope=cluster monitoring_user_sessions=2 monitoring_user_limit=6 ts=2026-11-16T09:14:00.000Z
+attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_stat_activity_by_application start_ts=2026-11-16T09:14:00.036Z end_ts=2026-11-16T09:14:00.038Z duration_ms=2 status=OK rows=2 truncated=false scope=cluster groups_written=2 groups_total=2 ts=2026-11-16T09:14:00.000Z
+application_name,usename,client_addr,active,idle,idle_in_txn,total
+order-service,app_rw,10.0.4.21,7,22,6,35
+reporting-job,report_ro,10.0.4.40,2,8,0,10
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_stat_replication start_ts=2026-11-16T09:14:00.040Z end_ts=2026-11-16T09:14:00.042Z duration_ms=2 status=OK rows=0 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+pid,application_name,client_addr,state,replay_lag_seconds,lag_bytes
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_replication_slots start_ts=2026-11-16T09:14:00.044Z end_ts=2026-11-16T09:14:00.046Z duration_ms=2 status=OK rows=0 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+slot_name,slot_type,active,wal_status,retained_bytes
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_ls_waldir start_ts=2026-11-16T09:14:00.048Z end_ts=2026-11-16T09:14:00.054Z duration_ms=6 status=OK rows=1 truncated=false scope=cluster ts=2026-11-16T09:14:00.000Z
+wal_files,wal_bytes
+41,687865856
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_stat_statements_info start_ts=2026-11-16T09:14:00.056Z end_ts=2026-11-16T09:14:00.062Z duration_ms=6 status=OK rows=1 truncated=false scope=cluster extension_version=1.11 ts=2026-11-16T09:14:00.000Z
+dealloc,stats_reset
+0,2026-10-30T02:11:10.000Z
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=3 source=pg_stat_statements start_ts=2026-11-16T09:14:00.064Z end_ts=2026-11-16T09:14:00.070Z duration_ms=6 status=OK rows=2 truncated=false scope=cluster extension_version=1.11 extension_schema=public library_loaded=true optional_columns=stats_since,toplevel statements_written=2 statements_total=2 statements_hidden=0 ts=2026-11-16T09:14:00.000Z
+queryid,userid,dbid,toplevel,calls,total_exec_time,stats_since
+-5842585100180774615,16390,16401,true,410233,7412211.4,2026-10-30T02:14:55.120Z
+2129409088583881841,16390,16401,true,1920551,4033157,2026-10-30T02:12:03.007Z
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid=16401 status=complete samples_expected=1 samples_written=1 cycles_skipped=1 ts=2026-11-16T09:14:00.072Z

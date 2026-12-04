@@ -178,14 +178,15 @@ var healthCheckColumns = []string{
 }
 
 // m3HealthCheckBlock is the sample's health_check block, in every sample. Its sample
-// line carries the monitoring user's sessions and limit, empty without a connection.
+// line carries the monitoring user's sessions and limit, empty when they were not read.
 type m3HealthCheckBlock struct{}
 
 // Info implements dbcore.SampleBlock.
 func (m3HealthCheckBlock) Info() dbcore.BlockInfo { return dbcore.BlockInfo{Source: "health_check"} }
 
 // Read reads the monitoring user's sessions and limit where the cycle holds the
-// connection. A failed read leaves both empty and says why, as the agent block does.
+// connection and has not reached its deadline. A failed read leaves both empty and
+// says why, as the agent block does.
 func (m3HealthCheckBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) (dbcore.SampleHeader, error) {
 	header := dbcore.SampleHeader{Status: statusOK}
 
@@ -194,7 +195,7 @@ func (m3HealthCheckBlock) Read(ctx context.Context, c MonitorCycle, body io.Writ
 		err             error
 	)
 
-	if c.Connected() && !c.Lost() {
+	if c.Connected() && !c.Lost() && !c.DeadlineExceeded() {
 		var (
 			reads span
 			rows  [][]string

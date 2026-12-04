@@ -125,6 +125,11 @@ type Cycle[Q, E any] struct {
 	Report *ConnectReport
 
 	conn Closer
+
+	// deadline is when the cycle stops starting reads of the database, and now the
+	// clock it is checked against; a cycle without a clock has no deadline.
+	deadline time.Time
+	now      func() time.Time
 }
 
 // Connected reports whether the cycle holds a connection.
@@ -133,6 +138,11 @@ func (c Cycle[Q, E]) Connected() bool { return c.ConnectErr == nil }
 // Lost reports whether the cycle held a connection that the driver has since
 // closed. A block that reads the connection without needing it checks this first.
 func (c Cycle[Q, E]) Lost() bool { return c.Connected() && connectionLost(c.conn) }
+
+// DeadlineExceeded reports whether the cycle has reached its deadline. No read of the
+// database starts after it; one already running is not stopped. A block that does not
+// need the connection but still runs a statement checks this before running it.
+func (c Cycle[Q, E]) DeadlineExceeded() bool { return c.now != nil && !c.now().Before(c.deadline) }
 
 // ConnectReport is what the console says about a refused connection.
 type ConnectReport struct {
@@ -165,8 +175,8 @@ type CycleResult struct {
 	// The statements after it fail with a driver error that names nothing.
 	ConnectionError string
 
-	// BlocksNotRead is blocks_not_read=: the reads the cycle did not make because it
-	// stopped before them.
+	// BlocksNotRead is blocks_not_read=: the reads the cycle did not make because the
+	// connection was lost or the deadline reached before them.
 	BlocksNotRead []string
 }
 

@@ -324,3 +324,23 @@ func TestDatabaseSampleReportsEveryLostConnection(t *testing.T) {
 	assert.Equal(t, []string{lostLine, lostLine, "warn: PostgreSQL connection lost. The next cycle opens a new connection."},
 		messagesContaining(logs(), "connection lost"), "each loss is its own event")
 }
+
+func TestDatabaseSampleReportsACycleThatReachedItsDeadline(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	stopped := sampleResult(dbcore.StatusDeadlineExceeded, offHostAnswer)
+	stopped.BlocksNotRead = []string{"pg_stat_statements", "pg_stat_statements_text"}
+
+	db := testDatabase(&fakeSampler{results: []dbcore.SampleResult{stopped}, file: "x\n"})
+	logs := captureLogEntries(t)
+
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+
+	assert.Equal(t, []string{"warn: The PostgreSQL cycle reached its deadline before these reads could start: " +
+		"pg_stat_statements, pg_stat_statements_text. If this repeats, the database is answering slowly, and a " +
+		"longer m3Frequency gives the reads more time."},
+		messagesContaining(logs(), "reached its deadline"))
+	assert.Len(t, srv.Requests(), 1, "the sample is still sent")
+	assert.Empty(t, srv.Violations())
+}

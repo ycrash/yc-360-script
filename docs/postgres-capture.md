@@ -374,6 +374,19 @@ dated before one already sent, and warns when that is more than a period away.
 It reads the clock at least once a period while it waits, so it notices within
 a period when the clock is put right, and goes on from the next scheduled start.
 
+**No read starts after the cycle's deadline.** The deadline is the period less
+a margin of 15 seconds, or a quarter of the period where that is less: at `1m`
+no read of the database starts after 45 seconds, at `40s` none after 30. A read
+already running when the deadline passes is not stopped: each of its statements
+ends within its own time limit, and the deadline never closes the connection.
+The margin leaves room for that read, the upload and the cycle's closing call.
+A cycle whose reads ran into the deadline still sends its sample, with the
+blocks that need no read of the database (the target, the same-host answer and
+the health check, whose monitoring role figures are then empty). Its last line
+says `status=deadline_exceeded` and names the reads that did not start in
+`blocks_not_read=`, and the console warns. If it happens often, the database is
+answering slowly, and a longer `m3Frequency` gives the reads more time.
+
 **What each cycle sends:**
 
 - `pg_m3.txt`, under a type of its own and the target's `id`. It has one block

@@ -680,6 +680,11 @@ The goldens:
   statement's text is pending, and with the statement block's `reason=` where
   that block has one. After a text read fails, it says `reason=backing_off`
   with `texts_pending=`, the number of texts pending, for the next 15 cycles.
+- `pg_m3_after_skipped_cycle.txt` — the same run's sample after a cycle that
+  ran past its period: the next scheduled start was skipped, so this sample is
+  `sample_id=3` (the skipped cycle used up 2), its `ts=` two periods after the
+  first, and its closing line says `cycles_skipped=1`. Otherwise it is
+  `pg_m3_later.txt`.
 - `pg_m3_login_only.txt` — the reads by a role with LOGIN alone. The settings
   it may not read are written empty and listed in `settings_unavailable`, and
   `has_pg_read_all_stats=false`. Other roles' sessions are in no count but
@@ -699,9 +704,21 @@ The goldens:
   closing line names them in `blocks_not_read=`, in read order, beside
   `connection_error=`. `pg_stat_statements_text` is named only where the
   statement read ran and listed a statement whose text is pending, as the
-  standby reads are named only where `is_in_recovery` was read. The blocks
+  standby reads are named only where `is_in_recovery` was read, and where it
+  would read the texts: a text block that writes a `reason=` instead, such as
+  `backing_off`, is written. The blocks
   that need no connection are still written, `health_check` with its two keys
   empty. A read made before the loss succeeded, so `samples_written=1`.
+- `pg_m3_deadline_exceeded.txt` — a cycle that reached its deadline while
+  `pg_locks_waits` ran: its period less 15 seconds, or a quarter of the period
+  where that is less, so 45 seconds at `interval=60s`. The test moves the
+  deadline's clock, not the statements' times. The read running at the
+  deadline is written whole. No read of the database starts after it, the
+  monitoring user's included, so `health_check`'s two keys are empty. The
+  closing line says `status=deadline_exceeded` and names the reads that did
+  not start in `blocks_not_read=`, in read order and only those that apply, as
+  for a lost connection, but with no `connection_error=`: the connection is
+  still held, and the next cycle goes on in the same run.
 
 ## Reader requirements
 

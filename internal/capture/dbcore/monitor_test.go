@@ -117,6 +117,12 @@ func TestMonitorHoldsOneConnectionForTheRun(t *testing.T) {
 	assert.Equal(t, []bool{true}, m.deadlines, "the dial is bounded by the engine's connect timeout")
 }
 
+func TestMonitorCycleHasNoDeadlineUntilASamplerSetsOne(t *testing.T) {
+	cycle := newTestMonitor().Begin(context.Background(), cycleStart(1).Add(-time.Hour), 0)
+
+	assert.False(t, cycle.DeadlineExceeded())
+}
+
 func TestMonitorReadsTheConnectionsFactsIntoEveryCycle(t *testing.T) {
 	m := newTestMonitor()
 

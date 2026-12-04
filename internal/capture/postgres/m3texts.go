@@ -76,6 +76,30 @@ func (b *m3TextsBlock) Applies(c MonitorCycle) bool {
 	return b.facts.forCycle(c).statementsReason != "" || len(b.pending(c)) > 0
 }
 
+// NeedsConnection implements dbcore.ConditionalReadBlock: the block reads the connection
+// only where it writes no reason= in place of the texts.
+func (b *m3TextsBlock) NeedsConnection(c MonitorCycle) bool {
+	return b.reasonFields(c) == nil
+}
+
+// reasonFields returns the keys the block writes in place of reading the texts: the
+// statement block's reason=, or backing_off during the delay after a failed read.
+// None where it reads them.
+func (b *m3TextsBlock) reasonFields(c MonitorCycle) []dbcore.HeaderField {
+	if reason := b.facts.forCycle(c).statementsReason; reason != "" {
+		return []dbcore.HeaderField{{Key: "reason", Value: reason}}
+	}
+
+	if c.Run.TextReadDelayed(c.Sample.Index) {
+		return []dbcore.HeaderField{
+			{Key: "reason", Value: reasonBackingOff},
+			{Key: "texts_pending", Value: strconv.Itoa(len(b.pending(c)))},
+		}
+	}
+
+	return nil
+}
+
 // pending returns the listed keys whose text the run has not had acknowledged; none
 // where the statement read did not succeed.
 func (b *m3TextsBlock) pending(c MonitorCycle) []m3StatementKey {
@@ -95,37 +119,25 @@ func (b *m3TextsBlock) pending(c MonitorCycle) []m3StatementKey {
 	return pending
 }
 
-// Read writes the statement block's reason=, or backing_off during the delay after a
-// failed read; otherwise it reads the pending texts, each cut and redacted.
+// Read writes the keys reasonFields returns, or reads the pending texts, each cut
+// and redacted.
 func (b *m3TextsBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) (dbcore.SampleHeader, error) {
 	b.sent = nil
 
-	facts := b.facts.forCycle(c)
 	header := dbcore.SampleHeader{Status: statusOK}
 
-	pending := b.pending(c)
-
-	switch {
-	case facts.statementsReason != "":
-		header.Fields = []dbcore.HeaderField{{Key: "reason", Value: facts.statementsReason}}
-
-		return header, writeRows(body, m3TextColumns, nil)
-
-	case c.Run.TextReadDelayed(c.Sample.Index):
-		header.Fields = []dbcore.HeaderField{
-			{Key: "reason", Value: reasonBackingOff},
-			{Key: "texts_pending", Value: strconv.Itoa(len(pending))},
-		}
+	if fields := b.reasonFields(c); fields != nil {
+		header.Fields = fields
 
 		return header, writeRows(body, m3TextColumns, nil)
 	}
 
-	toplevel := slices.Contains(facts.extension.optional(), "toplevel")
+	toplevel := slices.Contains(b.facts.forCycle(c).extension.optional(), "toplevel")
 
 	var reads span
 
 	rows, err := timed(c, &reads, func() ([][]string, error) {
-		return readTexts(ctx, c.Querier, pending, toplevel)
+		return readTexts(ctx, c.Querier, b.pending(c), toplevel)
 	})
 
 	header.Reads = dbcore.Span{Start: reads.start, End: reads.end}

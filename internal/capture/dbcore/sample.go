@@ -12,6 +12,17 @@ import (
 // sampleScope is scope= on an M3 sample's lines: what it reads is the whole server's.
 const sampleScope = "cluster"
 
+// maxDeadlineMargin is the most time a cycle's deadline leaves before its period
+// ends: 10 seconds for a read already running to end at its time limit, and 5 for
+// closing the file, the upload and the m3-fin request.
+const maxDeadlineMargin = 15 * time.Second
+
+// deadlineMargin returns how long before its period ends a cycle stops starting
+// reads: maxDeadlineMargin, or a quarter of the period where that is less.
+func deadlineMargin(period time.Duration) time.Duration {
+	return min(maxDeadlineMargin, period/4)
+}
+
 // SampleBlock is one block of an M3 sample: a read of the database, or something the
 // agent knows without one.
 type SampleBlock[Q, E any] interface {
@@ -30,8 +41,18 @@ type ConditionalBlock[Q, E any] interface {
 	SampleBlock[Q, E]
 
 	// Applies reports whether the block belongs in the cycle's sample, asked at its
-	// turn. A block that does not is neither read nor named in blocks_not_read=.
+	// turn. A block that does not is neither read nor listed in blocks_not_read=.
 	Applies(c Cycle[Q, E]) bool
+}
+
+// ConditionalReadBlock is a block that reads the held connection in some cycles only,
+// and in the others writes what it already has, such as a reason= in place of a read.
+type ConditionalReadBlock[Q, E any] interface {
+	SampleBlock[Q, E]
+
+	// NeedsConnection reports whether the block reads the held connection in the
+	// cycle, asked at its turn in place of BlockInfo.NeedsConnection.
+	NeedsConnection(c Cycle[Q, E]) bool
 }
 
 // UploadListener is a block that must know whether the server received the sample it
@@ -52,8 +73,8 @@ type BlockInfo struct {
 	Format string
 
 	// NeedsConnection marks a read of the held connection. It is not made in a cycle
-	// that could not connect, and once the connection is lost it is named in
-	// blocks_not_read= instead.
+	// that could not connect, and once the connection is lost or the deadline
+	// reached it is listed in blocks_not_read= instead.
 	NeedsConnection bool
 }
 
@@ -73,6 +94,10 @@ type Sampler[Q, E any] struct {
 
 	// Blocks are read in this order and written in the file in the same order.
 	Blocks []SampleBlock[Q, E]
+
+	// Now is the clock a cycle's deadline is checked against; nil reads time.Now.
+	// Replaced in tests.
+	Now func() time.Time
 
 	// latest is the last sample taken, the only one whose upload's answer reaches
 	// the blocks.
@@ -116,7 +141,8 @@ func (r SampleResult) OnDBHost() bool { return r.SameHost.OnDBHost == OnDBHostYe
 
 // blocksRead is what reading a cycle's blocks found.
 type blocksRead struct {
-	// notRead are the blocks not read because the connection was lost before them.
+	// notRead are the blocks not read because the connection was lost or the
+	// deadline reached before them.
 	notRead []string
 
 	// readSucceeded reports whether a read of the database came back OK.
@@ -130,19 +156,29 @@ type blocksRead struct {
 
 // Sample runs the cycle scheduled for at, with skipped cycles since the one before,
 // and writes its file to w: an opening line, each block's capture line, sample line
-// and body, and a closing line that says how the cycle ended. The file is rendered in
-// memory and written to w in one call. An error means it could not be written, and w
-// may hold part of it.
+// and body, and a closing line that says how the cycle ended. No read of the database
+// starts after the cycle's deadline. The file is rendered in memory and written to w
+// in one call. An error means it could not be written, and w may hold part of it.
 func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (SampleResult, error) {
 	skipped = max(skipped, 0)
+	deadline := s.deadline(at)
+
 	cycle := s.Monitor.Begin(ctx, at, skipped)
+	cycle.deadline, cycle.now = deadline, s.now
 
 	var blocks bytes.Buffer
 
 	read, readErr := s.readBlocks(ctx, cycle, &blocks)
 
 	cycleResult := s.Monitor.End(cycle, read.readSucceeded)
-	if cycleResult.Status == StatusConnectionLost {
+
+	// End finds a lost connection whenever it was lost, so reads stopped on one it
+	// did not find lost were stopped by the deadline.
+	if len(read.notRead) > 0 && cycleResult.Status != StatusConnectionLost {
+		cycleResult.Status = StatusDeadlineExceeded
+	}
+
+	if readsStopped(cycleResult.Status) {
 		cycleResult.BlocksNotRead = read.notRead
 	}
 
@@ -210,9 +246,27 @@ func (s *Sampler[Q, E]) writeOpening(w io.Writer, cycle Cycle[Q, E]) error {
 		artifact.BodyFormat(), fields, cycle.Sample.At)
 }
 
+// deadline returns when the cycle scheduled for at stops starting reads: its period,
+// less deadlineMargin, after at. It is counted on the monotonic clock from now, so a
+// change of the system clock during the cycle does not move it.
+func (s *Sampler[Q, E]) deadline(at time.Time) time.Time {
+	now := s.now()
+
+	return now.Add(at.Add(s.Interval - deadlineMargin(s.Interval)).Sub(now))
+}
+
+func (s *Sampler[Q, E]) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+
+	return time.Now()
+}
+
 // readBlocks reads the blocks in order and writes each one to w. A block that needs
-// the connection is left out when the cycle could not connect, and named in notRead
-// once the connection is lost. An error means w could not be written.
+// the connection is left out when the cycle could not connect, and listed in notRead
+// once the connection is lost or the deadline reached. An error means w could not be
+// written.
 func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.Writer) (blocksRead, error) {
 	var read blocksRead
 
@@ -223,12 +277,17 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 			continue
 		}
 
-		if info.NeedsConnection {
+		needsConnection := info.NeedsConnection
+		if conditional, ok := block.(ConditionalReadBlock[Q, E]); ok {
+			needsConnection = conditional.NeedsConnection(cycle)
+		}
+
+		if needsConnection {
 			if !cycle.Connected() {
 				continue
 			}
 
-			if cycle.Lost() {
+			if cycle.Lost() || cycle.DeadlineExceeded() {
 				read.notRead = append(read.notRead, info.Source)
 
 				continue
@@ -249,7 +308,7 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 
 		header.Source = info.Source
 
-		if info.NeedsConnection && header.Status == StatusOK {
+		if needsConnection && header.Status == StatusOK {
 			read.readSucceeded = true
 		}
 
@@ -294,16 +353,23 @@ func (s *Sampler[Q, E]) writeClosing(w io.Writer, cycle Cycle[Q, E], result Cycl
 	}
 
 	if result.Status == StatusConnectionLost {
-		fields = append(fields,
-			HeaderField{"connection_error", result.ConnectionError},
-			HeaderField{"blocks_not_read", strings.Join(result.BlocksNotRead, ",")},
-		)
+		fields = append(fields, HeaderField{"connection_error", result.ConnectionError})
+	}
+
+	if readsStopped(result.Status) {
+		fields = append(fields, HeaderField{"blocks_not_read", strings.Join(result.BlocksNotRead, ",")})
 	}
 
 	artifact := s.artifact(FormatCSV)
 
 	return WriteBlockHeader(w, s.Monitor.Engine.Name, artifact.Name, artifact.FormatVersion(), artifact.Scope,
 		artifact.BodyFormat(), fields, cycle.Sample.Now())
+}
+
+// readsStopped reports whether status says the cycle stopped before all its reads
+// had run, so that its closing line lists the ones it did not make.
+func readsStopped(status string) bool {
+	return status == StatusConnectionLost || status == StatusDeadlineExceeded
 }
 
 // artifact describes the sample to the header writers, for a block of the given

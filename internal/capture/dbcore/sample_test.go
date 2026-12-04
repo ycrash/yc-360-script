@@ -73,7 +73,8 @@ func logBlock() *fakeBlock {
 }
 
 // newTestSampler returns a sampler over tm whose statements are timed 1ms apart from
-// each cycle's scheduled start.
+// each cycle's scheduled start, and whose deadline clock stays at testStart, before
+// every cycle.
 func newTestSampler(tm *testMonitor, blocks ...*fakeBlock) *Sampler[*fakeQuerier, fakeFacts] {
 	tm.StatementClock = func(at time.Time) func() time.Time {
 		reads := 0
@@ -85,7 +86,12 @@ func newTestSampler(tm *testMonitor, blocks ...*fakeBlock) *Sampler[*fakeQuerier
 		}
 	}
 
-	sampler := &Sampler[*fakeQuerier, fakeFacts]{Monitor: tm.Monitor, Source: "test_m3", Interval: time.Minute}
+	sampler := &Sampler[*fakeQuerier, fakeFacts]{
+		Monitor:  tm.Monitor,
+		Source:   "test_m3",
+		Interval: time.Minute,
+		Now:      func() time.Time { return testStart },
+	}
 	for _, block := range blocks {
 		sampler.Blocks = append(sampler.Blocks, block)
 	}
@@ -365,6 +371,226 @@ func TestSamplerConnectionLostNamesOnlyTheBlocksThatApply(t *testing.T) {
 
 	assert.Equal(t, []string{"receiver", "slots"}, result.BlocksNotRead)
 	assert.Contains(t, file, " blocks_not_read=receiver,slots ts=")
+}
+
+// minuteDeadline is a minute-long cycle's deadline, 45 seconds after its start.
+const minuteDeadline = 45 * time.Second
+
+func TestSamplerDeadlineListsTheReadsThatDidNotStart(t *testing.T) {
+	tm := newTestMonitor()
+	now := cycleStart(1)
+
+	locks := readBlock("locks")
+	locks.onRead = func() { now = cycleStart(1).Add(minuteDeadline) }
+
+	statements, replication, log := readBlock("statements"), readBlock("replication"), logBlock()
+
+	sampler := newTestSampler(tm, readBlock("counters"), locks, statements, replication, log)
+	sampler.Blocks = append(sampler.Blocks, conditionalBlock{fakeBlock: readBlock("replay")})
+	sampler.Now = func() time.Time { return now }
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Contains(t, file, "\n# sample_id=1 source=locks ", "a read already running is not stopped")
+	assert.NotContains(t, file, "source=statements", "a read that did not start is not written")
+	assert.NotContains(t, file, "source=replication")
+	assert.Contains(t, file, "\n# sample_id=1 source=log ", "a block that needs no connection is still written")
+	assert.True(t, strings.HasSuffix(file, " db=orders schema=orders_schema status=deadline_exceeded samples_expected=1 samples_written=1 cycles_skipped=0 blocks_not_read=statements,replication ts=2026-10-27T09:01:00.005Z\n"), file)
+
+	assert.Equal(t, StatusDeadlineExceeded, result.Status)
+	assert.Equal(t, []string{"statements", "replication"}, result.BlocksNotRead, "only the reads that apply")
+	assert.Empty(t, statements.cycles)
+	require.Len(t, log.cycles, 1)
+	assert.True(t, log.cycles[0].DeadlineExceeded(), "a block that needs no connection is told the deadline was reached")
+	assert.False(t, tm.conns[0].closed, "the deadline does not close the connection")
+
+	next, file := sample(t, sampler, cycleStart(2), 0)
+
+	assert.Equal(t, StatusComplete, next.Status, "the next cycle has a deadline of its own")
+	assert.Equal(t, "run-1", next.CaptureID, "the run goes on")
+	assert.Contains(t, file, "\n# sample_id=2 source=statements ")
+}
+
+func TestSamplerDeadlineIsThePeriodLessItsMargin(t *testing.T) {
+	for _, tc := range []struct {
+		period, deadline time.Duration
+	}{
+		{40 * time.Second, 30 * time.Second},
+		{59 * time.Second, 44250 * time.Millisecond},
+		{time.Minute, 45 * time.Second},
+		{3 * time.Minute, 165 * time.Second},
+	} {
+		t.Run(tc.period.String(), func(t *testing.T) {
+			readAt := func(elapsed time.Duration) string {
+				sampler := newTestSampler(newTestMonitor(), readBlock("counters"))
+				sampler.Interval = tc.period
+				sampler.Now = func() time.Time { return cycleStart(1).Add(elapsed) }
+
+				result, _ := sample(t, sampler, cycleStart(1), 0)
+
+				return result.Status
+			}
+
+			assert.Equal(t, StatusComplete, readAt(tc.deadline-time.Millisecond), "a read starts before the deadline")
+			assert.Equal(t, StatusDeadlineExceeded, readAt(tc.deadline), "no read starts at the deadline")
+		})
+	}
+}
+
+func TestSamplerDeadlineReachedAfterTheLastReadLeavesTheCycleComplete(t *testing.T) {
+	tm := newTestMonitor()
+	now := cycleStart(1)
+
+	counters := readBlock("counters")
+	counters.onRead = func() { now = cycleStart(1).Add(minuteDeadline) }
+
+	sampler := newTestSampler(tm, counters, logBlock())
+	sampler.Now = func() time.Time { return now }
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusComplete, result.Status, "every read ran")
+	assert.Contains(t, file, " status=complete samples_expected=1 samples_written=1 cycles_skipped=0 ts=")
+}
+
+func TestSamplerConnectionLostAtTheDeadlineSetsStatusConnectionLost(t *testing.T) {
+	tm := newTestMonitor()
+	now := cycleStart(1)
+
+	locks := readBlock("locks")
+	locks.onRead = func() {
+		now = cycleStart(1).Add(minuteDeadline)
+		tm.conns[0].lost = true
+		tm.conns[0].lossErr = errors.New("unexpected EOF")
+	}
+
+	sampler := newTestSampler(tm, readBlock("counters"), locks, readBlock("statements"))
+	sampler.Now = func() time.Time { return now }
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusConnectionLost, result.Status)
+	assert.Contains(t, file, " status=connection_lost samples_expected=1 samples_written=1 cycles_skipped=0 connection_error=\"unexpected EOF\" blocks_not_read=statements ts=")
+	assert.True(t, tm.conns[0].closed, "the run ended with its connection")
+}
+
+func TestSamplerConnectionLostAfterTheDeadlineStillEndsTheRun(t *testing.T) {
+	tm := newTestMonitor()
+	now := cycleStart(1)
+
+	counters := readBlock("counters")
+	counters.onRead = func() { now = cycleStart(1).Add(minuteDeadline) }
+
+	log := logBlock()
+	log.onRead = func() { tm.conns[0].lost = true }
+
+	sampler := newTestSampler(tm, counters, readBlock("locks"), log)
+	sampler.Now = func() time.Time { return now }
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusConnectionLost, result.Status, "a lost connection ends the run, and the sample says so")
+	assert.Contains(t, file, " status=connection_lost samples_expected=1 samples_written=1 cycles_skipped=0 connection_error= blocks_not_read=locks ts=")
+	assert.True(t, tm.conns[0].closed)
+}
+
+func TestSamplerChecksTheDeadlineAgainstTimeNowByDefault(t *testing.T) {
+	sampler := newTestSampler(newTestMonitor(), readBlock("counters"))
+	sampler.Now = nil
+
+	late, _ := sample(t, sampler, time.Now().Add(-time.Hour), 0)
+	onTime, _ := sample(t, sampler, time.Now().Truncate(time.Second), 0)
+
+	assert.Equal(t, StatusDeadlineExceeded, late.Status, "a cycle an hour old is past its deadline")
+	assert.Equal(t, StatusComplete, onTime.Status)
+}
+
+// conditionalReadBlock is a block that reads the connection only where
+// readsConnection is set, and otherwise writes what it already has.
+type conditionalReadBlock struct {
+	*fakeBlock
+
+	readsConnection bool
+}
+
+func (b conditionalReadBlock) NeedsConnection(Cycle[*fakeQuerier, fakeFacts]) bool {
+	return b.readsConnection
+}
+
+func TestSamplerWritesABlockWithNothingToReadAfterTheReadsStop(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stop   func(tm *testMonitor, now *time.Time)
+		status string
+	}{
+		{"deadline", func(_ *testMonitor, now *time.Time) { *now = cycleStart(1).Add(minuteDeadline) }, StatusComplete},
+		{"lost connection", func(tm *testMonitor, _ *time.Time) { tm.conns[0].lost = true }, StatusConnectionLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tm := newTestMonitor()
+			now := cycleStart(1)
+
+			counters := readBlock("counters")
+			counters.onRead = func() { tc.stop(tm, &now) }
+
+			texts := conditionalReadBlock{fakeBlock: readBlock("texts")}
+
+			sampler := newTestSampler(tm, counters)
+			sampler.Blocks = append(sampler.Blocks, texts)
+			sampler.Now = func() time.Time { return now }
+
+			result, file := sample(t, sampler, cycleStart(1), 0)
+
+			assert.Equal(t, tc.status, result.Status)
+			assert.Contains(t, file, "\n# sample_id=1 source=texts ")
+			assert.Empty(t, result.BlocksNotRead)
+		})
+	}
+}
+
+func TestSamplerListsAConditionalReadBlockThatWouldHaveRead(t *testing.T) {
+	tm := newTestMonitor()
+	now := cycleStart(1)
+
+	counters := readBlock("counters")
+	counters.onRead = func() { now = cycleStart(1).Add(minuteDeadline) }
+
+	texts := conditionalReadBlock{fakeBlock: readBlock("texts"), readsConnection: true}
+
+	sampler := newTestSampler(tm, counters)
+	sampler.Blocks = append(sampler.Blocks, texts)
+	sampler.Now = func() time.Time { return now }
+
+	result, _ := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusDeadlineExceeded, result.Status)
+	assert.Equal(t, []string{"texts"}, result.BlocksNotRead)
+	assert.Empty(t, texts.cycles)
+}
+
+func TestSamplerDoesNotCountABlockWithNothingToReadAsASuccessfulRead(t *testing.T) {
+	counters := readBlock("counters")
+	counters.header.Status = StatusError
+
+	sampler := newTestSampler(newTestMonitor(), counters)
+	sampler.Blocks = append(sampler.Blocks, conditionalReadBlock{fakeBlock: readBlock("texts")})
+
+	result, _ := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusPartial, result.Status, "its OK status says nothing of the database")
+}
+
+func TestSamplerRefusedCycleAtItsDeadlineStaysConnectFailed(t *testing.T) {
+	tm := newTestMonitor(errors.New("refused"))
+
+	sampler := newTestSampler(tm, readBlock("counters"), logBlock())
+	sampler.Now = func() time.Time { return cycleStart(1).Add(minuteDeadline) }
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusConnectFailed, result.Status)
+	assert.Empty(t, result.BlocksNotRead, "a refused cycle leaves its reads out")
+	assert.NotContains(t, file, "blocks_not_read=")
 }
 
 // listeningBlock marks key as sent in its run once an upload of its sample is answered
