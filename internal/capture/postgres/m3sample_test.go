@@ -224,13 +224,109 @@ func testSamplerOptions() SamplerOptions {
 	return SamplerOptions{Interval: time.Minute, YC360Version: "3.6.1", Runner: "runner-01"}
 }
 
+// testAttempts answers a sampler's health check in tests. Each attempt is refused
+// with the next of refusals, or connects and answers, on a clock of its own: it
+// starts at the cycle's scheduled start, a connect takes 4.1ms and the statement
+// 0.6ms, and a wait between attempts moves it on by the time waited. The wait before
+// a cycle's first attempt, for the cycle's own dial, never runs out: that dial ends
+// at once here.
+type testAttempts struct {
+	refusals []error
+
+	now       time.Time
+	conns     []*fakeAttemptConn
+	attempted bool
+}
+
+// fakeAttemptConn is an attempt's connection: it answers healthCheckSQL, or fails it
+// with err. deadline is the last statement's time limit.
+type fakeAttemptConn struct {
+	attempts *testAttempts
+	err      error
+	closed   bool
+	deadline time.Time
+}
+
+func (c *fakeAttemptConn) QueryRow(ctx context.Context, sql string, _ ...any) pgx.Row {
+	c.deadline, _ = ctx.Deadline()
+	c.attempts.now = c.attempts.now.Add(600 * time.Microsecond)
+
+	if sql != healthCheckSQL {
+		return fakeRow{err: fmt.Errorf("unexpected query: %s", sql)}
+	}
+
+	if c.err != nil {
+		return fakeRow{err: c.err}
+	}
+
+	return fakeRow{values: []any{int32(1)}}
+}
+
+func (c *fakeAttemptConn) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errors.New("an attempt reads no row set")
+}
+
+func (c *fakeAttemptConn) Close(context.Context) error {
+	c.closed = true
+
+	return nil
+}
+
+func (a *testAttempts) dial(context.Context) (RowQuerier, dbcore.Closer, error) {
+	a.attempted = true
+	a.now = a.now.Add(4100 * time.Microsecond)
+
+	if len(a.refusals) > 0 {
+		err := a.refusals[0]
+		a.refusals = a.refusals[1:]
+
+		return nil, nil, err
+	}
+
+	conn := &fakeAttemptConn{attempts: a}
+	a.conns = append(a.conns, conn)
+
+	return conn, conn, nil
+}
+
+func (a *testAttempts) clock(at time.Time) func() time.Time {
+	a.now = at
+	a.attempted = false
+
+	return func() time.Time { return a.now }
+}
+
+func (a *testAttempts) after(d time.Duration) <-chan time.Time {
+	if !a.attempted {
+		return nil
+	}
+
+	a.now = a.now.Add(d)
+
+	waited := make(chan time.Time, 1)
+	waited <- a.now
+
+	return waited
+}
+
+// attemptTo makes sampler's health check attempts go to attempts.
+func attemptTo(sampler *Sampler, attempts *testAttempts) {
+	for _, block := range sampler.Blocks {
+		if check, ok := block.(*dbcore.HealthCheckBlock[RowQuerier, Facts]); ok {
+			check.Dial, check.Clock, check.After = attempts.dial, attempts.clock, attempts.after
+		}
+	}
+}
+
 // testSamplerWith returns a sampler of one-minute cycles that connect through dial
 // and check the process table sys, and whose deadline clock stays at testCycleStart.
+// Its health check's attempts connect and answer.
 func testSamplerWith(opts SamplerOptions, dial connectFunc, sys processInspector) *Sampler {
 	sampler := newSampler(testTarget(), opts, dial, func(string) processInspector { return sys })
 	sampler.Monitor.NewCaptureID = func() string { return testCaptureID }
 	sampler.Monitor.StatementClock = steppedStatements
 	sampler.Now = func() time.Time { return testCycleStart }
+	attemptTo(sampler, &testAttempts{})
 
 	for _, block := range sampler.Blocks {
 		if sameHost, ok := block.(*dbcore.SameHostBlock[RowQuerier, Facts]); ok {
@@ -258,8 +354,12 @@ func sampleOnce(t *testing.T, ctx context.Context, sampler *Sampler) (dbcore.Sam
 }
 
 func TestSamplerRefusedForWantOfASlot(t *testing.T) {
-	result, file := sampleOnce(t, context.Background(),
-		testSamplerWith(testSamplerOptions(), refusedForWantOfASlot, baseInspector()))
+	_, refused := refusedForWantOfASlot(context.Background(), testTarget())
+
+	sampler := testSamplerWith(testSamplerOptions(), refusedForWantOfASlot, baseInspector())
+	attemptTo(sampler, &testAttempts{refusals: []error{refused, refused, refused}})
+
+	result, file := sampleOnce(t, context.Background(), sampler)
 
 	assert.Equal(t, golden(t, "pg_m3_connect_failed.txt"), file)
 	assert.Equal(t, StatusConnectFailed, result.Status)
@@ -292,6 +392,7 @@ func TestSamplerOnTheDatabasesHost(t *testing.T) {
 			return sys
 		})
 	sampler.Now = func() time.Time { return testCycleStart }
+	attemptTo(sampler, &testAttempts{})
 
 	result, file := sampleOnce(t, context.Background(), sampler)
 

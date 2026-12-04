@@ -33,7 +33,7 @@ func TestMonitorRefusedForWantOfASlotForwardsTheServersMessage(t *testing.T) {
 
 	monitor := testMonitorWith(func(context.Context, Target) (windowConn, error) { return nil, tooMany })
 
-	cycle := monitor.Begin(context.Background(), testCycleStart, 0)
+	cycle := monitor.Begin(context.Background(), testCycleStart, 0, nil)
 	require.False(t, cycle.Connected())
 
 	assert.Equal(t, dbcore.CycleResult{
@@ -54,7 +54,7 @@ func TestMonitorRefusedLoginWritesTheErrorWithNoMessage(t *testing.T) {
 
 	monitor := testMonitorWith(func(context.Context, Target) (windowConn, error) { return nil, refused })
 
-	result := monitor.End(monitor.Begin(context.Background(), testCycleStart, 0), false)
+	result := monitor.End(monitor.Begin(context.Background(), testCycleStart, 0, nil), false)
 
 	assert.Equal(t, StatusConnectFailed, result.Status)
 	assert.Contains(t, result.ConnectError, "(SQLSTATE 28P01)", "any other refusal is the error itself")
@@ -72,7 +72,7 @@ func TestMonitorNamesTheTargetAndTheConnectionsFactsEveryCycle(t *testing.T) {
 		return conn, nil
 	})
 
-	first := monitor.Begin(context.Background(), testCycleStart, 0)
+	first := monitor.Begin(context.Background(), testCycleStart, 0, nil)
 	monitor.End(first, true)
 
 	assert.Equal(t, "orders-primary", first.Sample.TargetID)
@@ -83,7 +83,7 @@ func TestMonitorNamesTheTargetAndTheConnectionsFactsEveryCycle(t *testing.T) {
 
 	conn.engineVersion = "170005"
 
-	second := monitor.Begin(context.Background(), testCycleStart.Add(time.Minute), 0)
+	second := monitor.Begin(context.Background(), testCycleStart.Add(time.Minute), 0, nil)
 
 	assert.Equal(t, 1, dials, "the connection is held")
 	assert.Equal(t, 2, second.Sample.Index)
@@ -96,7 +96,7 @@ func TestMonitorLostConnectionWritesTheFirstErrorItMet(t *testing.T) {
 
 	monitor := testMonitorWith(func(context.Context, Target) (windowConn, error) { return conn, nil })
 
-	cycle := monitor.Begin(context.Background(), testCycleStart, 0)
+	cycle := monitor.Begin(context.Background(), testCycleStart, 0, nil)
 
 	conn.lost = true
 	conn.lossErr = &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: "terminating connection due to administrator command"}

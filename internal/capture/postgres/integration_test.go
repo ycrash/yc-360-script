@@ -383,12 +383,12 @@ func TestMatrixMonitorHoldsOneConnectionForARun(t *testing.T) {
 				return pid
 			}
 
-			first := monitor.Begin(ctx, time.Now(), 0)
+			first := monitor.Begin(ctx, time.Now(), 0, nil)
 			require.True(t, first.Connected(), "%v", first.ConnectErr)
 			firstPID := backendPID(first)
 			assert.Equal(t, StatusComplete, monitor.End(first, true).Status)
 
-			second := monitor.Begin(ctx, time.Now(), 0)
+			second := monitor.Begin(ctx, time.Now(), 0, nil)
 			require.True(t, second.Connected())
 			assert.Equal(t, first.Sample.CaptureID, second.Sample.CaptureID)
 			assert.Equal(t, 2, second.Sample.Index)
@@ -402,7 +402,7 @@ func TestMatrixMonitorHoldsOneConnectionForARun(t *testing.T) {
 			require.NoError(t, err)
 			require.EqualValues(t, 1, killed, "the held connection is the agent's one session")
 
-			lost := monitor.Begin(ctx, time.Now(), 0)
+			lost := monitor.Begin(ctx, time.Now(), 0, nil)
 			require.True(t, lost.Connected(), "the cycle does not know yet")
 
 			result := monitor.End(lost, false)
@@ -412,7 +412,7 @@ func TestMatrixMonitorHoldsOneConnectionForARun(t *testing.T) {
 
 			t.Logf("pg%d: connection_error=%q", server.major, result.ConnectionError)
 
-			next := monitor.Begin(ctx, time.Now(), 0)
+			next := monitor.Begin(ctx, time.Now(), 0, nil)
 			require.True(t, next.Connected(), "%v", next.ConnectErr)
 			assert.NotEqual(t, first.Sample.CaptureID, next.Sample.CaptureID, "a new connection, a new run")
 			assert.Equal(t, 1, next.Sample.Index)
@@ -436,7 +436,7 @@ func TestMatrixMonitorRefusedAtARolesLimit(t *testing.T) {
 			monitor := NewMonitor(matrixTarget(server, matrixRole{user: limited, password: "yc-no-slots-pw"}))
 			t.Cleanup(monitor.Close)
 
-			cycle := monitor.Begin(context.Background(), time.Now(), 0)
+			cycle := monitor.Begin(context.Background(), time.Now(), 0, nil)
 			require.False(t, cycle.Connected())
 
 			result := monitor.End(cycle, false)
@@ -445,10 +445,86 @@ func TestMatrixMonitorRefusedAtARolesLimit(t *testing.T) {
 			assert.Equal(t, `FATAL: too many connections for role "`+limited+`" (SQLSTATE 53300)`, result.ConnectMessage)
 			require.NotNil(t, cycle.Report)
 
-			again := monitor.Begin(context.Background(), time.Now(), 0)
+			again := monitor.Begin(context.Background(), time.Now(), 0, nil)
 			assert.Nil(t, again.Report, "the console says it once")
 			assert.NotEqual(t, cycle.Sample.CaptureID, again.Sample.CaptureID, "each refused cycle is a run of its own")
 		})
+	}
+}
+
+func TestMatrixSamplerHealthCheckRefusedAtTheRolesLimit(t *testing.T) {
+	const limited = "yc_360_matrix_one_slot"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			matrixDDL(t, server, "postgres",
+				"DROP ROLE IF EXISTS "+limited,
+				"CREATE ROLE "+limited+" LOGIN CONNECTION LIMIT 1 PASSWORD 'yc-one-slot-pw'")
+
+			t.Cleanup(func() { matrixDDL(t, server, "postgres", "DROP ROLE IF EXISTS "+limited) })
+
+			sampler := NewSampler(matrixTarget(server, matrixRole{user: limited, password: "yc-one-slot-pw"}),
+				SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner"})
+			t.Cleanup(sampler.Monitor.Close)
+
+			for _, block := range sampler.Blocks {
+				if check, ok := block.(*dbcore.HealthCheckBlock[RowQuerier, Facts]); ok {
+					retryAtOnce(sampler, check)
+				}
+			}
+
+			var file bytes.Buffer
+
+			result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+			require.NoError(t, err)
+
+			t.Logf("pg%d:\n%s", server.major, file.String())
+
+			assert.Equal(t, StatusComplete, result.Status,
+				"the held connection connects first and takes the free slot, so the reads go on")
+
+			_, blocks := matrixM3Blocks(t, file.String())
+			health := blocks["health_check"]
+
+			assert.Equal(t, statusOK, health.header["status"])
+			assert.Equal(t, "3", health.header["attempts_made"])
+			assert.Equal(t, "0", health.header["attempts_not_made"])
+			assert.Equal(t, "1", health.header["monitoring_user_sessions"], "the held connection")
+			assert.Equal(t, "1", health.header["monitoring_user_limit"])
+			require.Len(t, health.rows, 3)
+
+			for _, row := range health.rows {
+				assert.Equal(t, "too_many_connections", health.cell(t, row, "connect_error"))
+				assert.Equal(t, `FATAL: too many connections for role "`+limited+`" (SQLSTATE 53300)`,
+					health.cell(t, row, "connect_message"))
+				assert.NotEmpty(t, health.cell(t, row, "connect_ms"), "a refusal is timed too")
+				assert.Empty(t, health.cell(t, row, "query_ms"))
+			}
+		})
+	}
+}
+
+// retryAtOnce makes check's retries start at once. The wait for the cycle's own dial
+// runs as it does in production.
+func retryAtOnce(sampler *Sampler, check *dbcore.HealthCheckBlock[RowQuerier, Facts]) {
+	dial := sampler.Monitor.Engine.Dial
+	attempted := false
+
+	check.Dial = func(ctx context.Context) (RowQuerier, dbcore.Closer, error) {
+		attempted = true
+
+		return dial(ctx)
+	}
+
+	check.After = func(d time.Duration) <-chan time.Time {
+		if !attempted {
+			return time.After(d)
+		}
+
+		waited := make(chan time.Time, 1)
+		waited <- time.Now()
+
+		return waited
 	}
 }
 
@@ -6330,7 +6406,17 @@ func TestMatrixSamplerReadsEveryBlock(t *testing.T) {
 				assert.GreaterOrEqual(t, matrixInt(t, health.header["monitoring_user_sessions"]), 1,
 					"the held connection is one of the monitoring user's sessions")
 				assert.Equal(t, "-1", health.header["monitoring_user_limit"])
-				assert.Empty(t, health.rows, "the health check's attempts are not made yet")
+				assert.Equal(t, "1", health.header["attempts_made"])
+				assert.Equal(t, "0", health.header["attempts_not_made"])
+				require.Len(t, health.rows, 1, "the first attempt connected and answered")
+
+				attempt := health.rows[0]
+				assert.NotEmpty(t, health.cell(t, attempt, "connect_ms"))
+				assert.NotEmpty(t, health.cell(t, attempt, "query_ms"))
+
+				for _, column := range []string{"connect_error", "connect_message", "query_error"} {
+					assert.Empty(t, health.cell(t, attempt, column), column)
+				}
 
 				waldir := blocks["pg_ls_waldir"]
 				if role.monitor {

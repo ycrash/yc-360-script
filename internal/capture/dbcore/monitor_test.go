@@ -99,7 +99,7 @@ func TestMonitorHoldsOneConnectionForTheRun(t *testing.T) {
 	m := newTestMonitor()
 
 	for i := 1; i <= 3; i++ {
-		cycle := m.Begin(context.Background(), cycleStart(i), 0)
+		cycle := m.Begin(context.Background(), cycleStart(i), 0, nil)
 		require.True(t, cycle.Connected())
 
 		assert.Equal(t, "run-1", cycle.Sample.CaptureID, "one capture_id for the run")
@@ -118,7 +118,7 @@ func TestMonitorHoldsOneConnectionForTheRun(t *testing.T) {
 }
 
 func TestMonitorCycleHasNoDeadlineUntilASamplerSetsOne(t *testing.T) {
-	cycle := newTestMonitor().Begin(context.Background(), cycleStart(1).Add(-time.Hour), 0)
+	cycle := newTestMonitor().Begin(context.Background(), cycleStart(1).Add(-time.Hour), 0, nil)
 
 	assert.False(t, cycle.DeadlineExceeded())
 }
@@ -126,7 +126,7 @@ func TestMonitorCycleHasNoDeadlineUntilASamplerSetsOne(t *testing.T) {
 func TestMonitorReadsTheConnectionsFactsIntoEveryCycle(t *testing.T) {
 	m := newTestMonitor()
 
-	cycle := m.Begin(context.Background(), cycleStart(1), 0)
+	cycle := m.Begin(context.Background(), cycleStart(1), 0, nil)
 
 	assert.Equal(t, "orders", cycle.Sample.Database, "the connection's database, not the configured one")
 	assert.Equal(t, "8.4.3", cycle.Sample.EngineVersion)
@@ -136,9 +136,9 @@ func TestMonitorReadsTheConnectionsFactsIntoEveryCycle(t *testing.T) {
 func TestMonitorSkippedCyclesUseUpSampleIDsInsideARun(t *testing.T) {
 	m := newTestMonitor()
 
-	m.End(m.Begin(context.Background(), cycleStart(1), 0), true)
+	m.End(m.Begin(context.Background(), cycleStart(1), 0, nil), true)
 
-	cycle := m.Begin(context.Background(), cycleStart(4), 2)
+	cycle := m.Begin(context.Background(), cycleStart(4), 2, nil)
 	assert.Equal(t, "run-1", cycle.Sample.CaptureID)
 	assert.Equal(t, 4, cycle.Sample.Index, "the two skipped cycles had sample_ids 2 and 3")
 }
@@ -146,9 +146,9 @@ func TestMonitorSkippedCyclesUseUpSampleIDsInsideARun(t *testing.T) {
 func TestMonitorLostConnectionEndsTheRun(t *testing.T) {
 	m := newTestMonitor()
 
-	m.End(m.Begin(context.Background(), cycleStart(1), 0), true)
+	m.End(m.Begin(context.Background(), cycleStart(1), 0, nil), true)
 
-	cycle := m.Begin(context.Background(), cycleStart(2), 0)
+	cycle := m.Begin(context.Background(), cycleStart(2), 0, nil)
 	m.conns[0].lost = true
 	m.conns[0].lossErr = errors.New("FATAL: terminating connection, password s3cret (SQLSTATE 57P01)")
 
@@ -161,7 +161,7 @@ func TestMonitorLostConnectionEndsTheRun(t *testing.T) {
 	assert.True(t, m.conns[0].closed, "the lost connection is closed, not left for the next cycle")
 	assert.Nil(t, m.RunState("run-1"), "the run is over")
 
-	next := m.Begin(context.Background(), cycleStart(5), 2)
+	next := m.Begin(context.Background(), cycleStart(5), 2, nil)
 	require.True(t, next.Connected())
 	assert.Equal(t, "run-2", next.Sample.CaptureID, "a new connection is a new run")
 	assert.Equal(t, 1, next.Sample.Index, "cycles skipped between two runs use up no sample_id")
@@ -171,7 +171,7 @@ func TestMonitorLostConnectionEndsTheRun(t *testing.T) {
 func TestMonitorLostConnectionWithNoReadIsLostNotPartial(t *testing.T) {
 	m := newTestMonitor()
 
-	cycle := m.Begin(context.Background(), cycleStart(1), 0)
+	cycle := m.Begin(context.Background(), cycleStart(1), 0, nil)
 	m.conns[0].lost = true
 
 	assert.Equal(t, CycleResult{Status: StatusConnectionLost}, m.End(cycle, false),
@@ -181,10 +181,10 @@ func TestMonitorLostConnectionWithNoReadIsLostNotPartial(t *testing.T) {
 func TestMonitorConnectionFoundLostAtTheStartOfACycleIsReplaced(t *testing.T) {
 	m := newTestMonitor()
 
-	m.End(m.Begin(context.Background(), cycleStart(1), 0), true)
+	m.End(m.Begin(context.Background(), cycleStart(1), 0, nil), true)
 	m.conns[0].lost = true
 
-	cycle := m.Begin(context.Background(), cycleStart(2), 0)
+	cycle := m.Begin(context.Background(), cycleStart(2), 0, nil)
 
 	assert.True(t, m.conns[0].closed)
 	assert.Equal(t, "run-2", cycle.Sample.CaptureID)
@@ -196,7 +196,7 @@ func TestMonitorRefusedCycleIsARunOfOneSample(t *testing.T) {
 	m := newTestMonitor(refused, refused)
 
 	for i := 1; i <= 2; i++ {
-		cycle := m.Begin(context.Background(), cycleStart(i), 0)
+		cycle := m.Begin(context.Background(), cycleStart(i), 0, nil)
 
 		assert.False(t, cycle.Connected())
 		assert.Equal(t, refused, cycle.ConnectErr)
@@ -220,7 +220,7 @@ func TestMonitorRefusedCycleIsARunOfOneSample(t *testing.T) {
 func TestMonitorPartialWhenTheConnectionStayedAndNoReadSucceeded(t *testing.T) {
 	m := newTestMonitor()
 
-	assert.Equal(t, CycleResult{Status: StatusPartial}, m.End(m.Begin(context.Background(), cycleStart(1), 0), false))
+	assert.Equal(t, CycleResult{Status: StatusPartial}, m.End(m.Begin(context.Background(), cycleStart(1), 0, nil), false))
 }
 
 func TestMonitorReportsARefusalOnlyWhenItIsNewOrChanges(t *testing.T) {
@@ -232,7 +232,7 @@ func TestMonitorReportsARefusalOnlyWhenItIsNewOrChanges(t *testing.T) {
 	var reports []*ConnectReport
 
 	for i := 1; i <= 6; i++ {
-		cycle := m.Begin(context.Background(), cycleStart(i), 0)
+		cycle := m.Begin(context.Background(), cycleStart(i), 0, nil)
 		reports = append(reports, cycle.Report)
 
 		if cycle.Connected() {
@@ -270,7 +270,7 @@ func TestConnectReportMessageStartsWithTheFullCapturesSummary(t *testing.T) {
 func TestMonitorRunStateLastsAsLongAsTheRun(t *testing.T) {
 	m := newTestMonitor()
 
-	first := m.Begin(context.Background(), cycleStart(1), 0)
+	first := m.Begin(context.Background(), cycleStart(1), 0, nil)
 
 	state := m.RunState(first.Sample.CaptureID)
 	require.NotNil(t, state)
@@ -281,7 +281,7 @@ func TestMonitorRunStateLastsAsLongAsTheRun(t *testing.T) {
 	state.TextRetrySampleID = 17
 	m.End(first, true)
 
-	second := m.Begin(context.Background(), cycleStart(2), 0)
+	second := m.Begin(context.Background(), cycleStart(2), 0, nil)
 	assert.Equal(t, &RunState{TextsAcknowledged: map[string]bool{"10/16384/-123": true}, TextRetrySampleID: 17},
 		m.RunState(second.Sample.CaptureID), "kept from cycle to cycle")
 
@@ -290,7 +290,7 @@ func TestMonitorRunStateLastsAsLongAsTheRun(t *testing.T) {
 
 	assert.Nil(t, m.RunState(first.Sample.CaptureID), "an upload answered after the run ended changes nothing")
 
-	third := m.Begin(context.Background(), cycleStart(3), 0)
+	third := m.Begin(context.Background(), cycleStart(3), 0, nil)
 	assert.Equal(t, &RunState{TextsAcknowledged: map[string]bool{}}, m.RunState(third.Sample.CaptureID),
 		"a new run sends every text again")
 }
@@ -298,10 +298,10 @@ func TestMonitorRunStateLastsAsLongAsTheRun(t *testing.T) {
 func TestMonitorCycleCarriesItsRunState(t *testing.T) {
 	m := newTestMonitor()
 
-	cycle := m.Begin(context.Background(), cycleStart(1), 0)
+	cycle := m.Begin(context.Background(), cycleStart(1), 0, nil)
 	assert.Same(t, m.RunState(cycle.Sample.CaptureID), cycle.Run)
 
-	refused := newTestMonitor(errors.New("refused")).Begin(context.Background(), cycleStart(1), 0)
+	refused := newTestMonitor(errors.New("refused")).Begin(context.Background(), cycleStart(1), 0, nil)
 	assert.Nil(t, refused.Run, "a cycle that could not connect has no run")
 }
 
@@ -332,7 +332,7 @@ func TestRunStateDelaysTheTextReadAfterAFailure(t *testing.T) {
 func TestMonitorCloseEndsTheRun(t *testing.T) {
 	m := newTestMonitor()
 
-	first := m.Begin(context.Background(), cycleStart(1), 0)
+	first := m.Begin(context.Background(), cycleStart(1), 0, nil)
 	m.End(first, true)
 
 	m.Close()
@@ -341,7 +341,7 @@ func TestMonitorCloseEndsTheRun(t *testing.T) {
 
 	m.Close()
 
-	next := m.Begin(context.Background(), cycleStart(2), 0)
+	next := m.Begin(context.Background(), cycleStart(2), 0, nil)
 	assert.Equal(t, "run-2", next.Sample.CaptureID)
 	assert.Equal(t, 1, next.Sample.Index)
 }
@@ -352,7 +352,7 @@ func TestMonitorTimesStatementsFromItsClock(t *testing.T) {
 		return func() time.Time { return at.Add(3 * time.Millisecond) }
 	}
 
-	cycle := m.Begin(context.Background(), cycleStart(1), 0)
+	cycle := m.Begin(context.Background(), cycleStart(1), 0, nil)
 	assert.Equal(t, cycleStart(1).Add(3*time.Millisecond), cycle.Sample.Now())
 	assert.Equal(t, "<redacted>", cycle.Sample.ErrorText(errors.New("s3cret")), "errors in blocks lose the password")
 }

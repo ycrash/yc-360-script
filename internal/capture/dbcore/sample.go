@@ -55,6 +55,26 @@ type ConditionalReadBlock[Q, E any] interface {
 	NeedsConnection(c Cycle[Q, E]) bool
 }
 
+// BackgroundBlock is a block with work that runs concurrently with the reads, such as
+// the health check's connections of its own. The sampler starts the work as the cycle
+// starts, before the held connection is opened. Read, called in block order, does not
+// wait for it; the sampler calls Finish once every block has been read, also for a block left
+// out of the file, so that no cycle's work outlives it.
+type BackgroundBlock[Q, E any] interface {
+	SampleBlock[Q, E]
+
+	// Start starts the work of the cycle scheduled for at, whose deadline is deadline;
+	// m is the cycle's monitor. dialed is closed once the cycle holds its connection or
+	// has failed to open one: at once where it already held one.
+	Start(ctx context.Context, m *Monitor[Q, E], at, deadline time.Time, dialed <-chan struct{})
+
+	// Finish waits for the work Start began to end. It returns the block's sample line,
+	// completed from the one Read returned, and writes the rest of the block's body to
+	// body, after what Read wrote. An error means the body could not be written, as
+	// for Read.
+	Finish(header SampleHeader, body io.Writer) (SampleHeader, error)
+}
+
 // UploadListener is a block that must know whether the server received the sample it
 // was read into, such as one that sends a text until the server has it.
 type UploadListener interface {
@@ -141,6 +161,10 @@ func (r SampleResult) OnDBHost() bool { return r.SameHost.OnDBHost == OnDBHostYe
 
 // blocksRead is what reading a cycle's blocks found.
 type blocksRead struct {
+	// outputs holds each block's output at the block's place in Blocks; nil for a block
+	// left out of the file.
+	outputs []*blockOutput
+
 	// notRead are the blocks not read because the connection was lost or the
 	// deadline reached before them.
 	notRead []string
@@ -154,21 +178,40 @@ type blocksRead struct {
 	listeners []UploadListener
 }
 
+// blockOutput is one block as read in the cycle, written in the file once every block
+// has been read and the work running concurrently with the reads has ended.
+type blockOutput struct {
+	info   BlockInfo
+	header SampleHeader
+	body   bytes.Buffer
+
+	// readFailed reports whether Read returned an error, which the block's line says
+	// in place of anything Finish would add.
+	readFailed bool
+}
+
 // Sample runs the cycle scheduled for at, with skipped cycles since the one before,
 // and writes its file to w: an opening line, each block's capture line, sample line
 // and body, and a closing line that says how the cycle ended. No read of the database
-// starts after the cycle's deadline. The file is rendered in memory and written to w
-// in one call. An error means it could not be written, and w may hold part of it.
+// starts after the cycle's deadline. The file is written once the reads and the work
+// running concurrently with them have ended. It is rendered in memory and written to w in one call. An
+// error means it could not be written, and w may hold part of it.
 func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (SampleResult, error) {
 	skipped = max(skipped, 0)
 	deadline := s.deadline(at)
 
-	cycle := s.Monitor.Begin(ctx, at, skipped)
+	dialed := make(chan struct{})
+
+	for _, block := range s.Blocks {
+		if background, ok := block.(BackgroundBlock[Q, E]); ok {
+			background.Start(ctx, s.Monitor, at, deadline, dialed)
+		}
+	}
+
+	cycle := s.Monitor.Begin(ctx, at, skipped, func() { close(dialed) })
 	cycle.deadline, cycle.now = deadline, s.now
 
-	var blocks bytes.Buffer
-
-	read, readErr := s.readBlocks(ctx, cycle, &blocks)
+	read := s.readBlocks(ctx, cycle)
 
 	cycleResult := s.Monitor.End(cycle, read.readSucceeded)
 
@@ -194,9 +237,7 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 
 	s.latest = result.sample
 
-	if readErr != nil {
-		return result, readErr
-	}
+	s.finishBackground(cycle, read.outputs)
 
 	var file bytes.Buffer
 
@@ -204,7 +245,15 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 		return result, err
 	}
 
-	file.Write(blocks.Bytes())
+	for _, output := range read.outputs {
+		if output == nil {
+			continue
+		}
+
+		if err := s.writeBlock(&file, cycle, output); err != nil {
+			return result, err
+		}
+	}
 
 	if err := s.writeClosing(&file, cycle, cycleResult, skipped); err != nil {
 		return result, err
@@ -263,14 +312,13 @@ func (s *Sampler[Q, E]) now() time.Time {
 	return time.Now()
 }
 
-// readBlocks reads the blocks in order and writes each one to w. A block that needs
-// the connection is left out when the cycle could not connect, and listed in notRead
-// once the connection is lost or the deadline reached. An error means w could not be
-// written.
-func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.Writer) (blocksRead, error) {
-	var read blocksRead
+// readBlocks reads the blocks in order. A block that needs the connection is left out
+// when the cycle could not connect, and listed in notRead once the connection is lost
+// or the deadline reached.
+func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E]) blocksRead {
+	read := blocksRead{outputs: make([]*blockOutput, len(s.Blocks))}
 
-	for _, block := range s.Blocks {
+	for i, block := range s.Blocks {
 		info := block.Info()
 
 		if conditional, ok := block.(ConditionalBlock[Q, E]); ok && !conditional.Applies(cycle) {
@@ -294,19 +342,16 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 			}
 		}
 
-		var body bytes.Buffer
+		output := &blockOutput{info: info}
 
-		header, readErr := block.Read(ctx, cycle, &body)
+		header, readErr := block.Read(ctx, cycle, &output.body)
 		if readErr != nil {
-			header = SampleHeader{
-				Reads:  header.Reads,
-				Status: StatusError,
-				Fields: []HeaderField{{"error", cycle.Sample.ErrorText(readErr)}},
-			}
-			body.Reset()
+			header = failedHeader(header.Reads, cycle.Sample.ErrorText(readErr))
+			output.body.Reset()
+			output.readFailed = true
 		}
 
-		header.Source = info.Source
+		output.header = header
 
 		if needsConnection && header.Status == StatusOK {
 			read.readSucceeded = true
@@ -321,17 +366,62 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 			read.listeners = append(read.listeners, listener)
 		}
 
-		if err := WriteSampleHeader(w, s.Monitor.Engine.Name, s.Monitor.Engine.location(cycle.Sample),
-			s.artifact(info.Format), cycle.Sample, header); err != nil {
-			return read, err
-		}
-
-		if _, err := w.Write(body.Bytes()); err != nil {
-			return read, err
-		}
+		read.outputs[i] = output
 	}
 
-	return read, nil
+	return read
+}
+
+// finishBackground waits for the work each background block started this cycle, and
+// completes the block's output with it. A block left out of the file, or whose Read
+// failed, keeps what it has: its work is still waited for, and what Finish adds dropped.
+func (s *Sampler[Q, E]) finishBackground(cycle Cycle[Q, E], outputs []*blockOutput) {
+	for i, block := range s.Blocks {
+		background, ok := block.(BackgroundBlock[Q, E])
+		if !ok {
+			continue
+		}
+
+		output := outputs[i]
+		if output == nil || output.readFailed {
+			_, _ = background.Finish(SampleHeader{}, io.Discard)
+
+			continue
+		}
+
+		header, err := background.Finish(output.header, &output.body)
+		if err != nil {
+			header = failedHeader(header.Reads, cycle.Sample.ErrorText(err))
+			output.body.Reset()
+		}
+
+		output.header = header
+	}
+}
+
+// failedHeader is the sample line of a block whose body could not be written: its
+// times, status ERROR and the error's text.
+func failedHeader(reads Span, errorText string) SampleHeader {
+	return SampleHeader{
+		Reads:  reads,
+		Status: StatusError,
+		Fields: []HeaderField{{"error", errorText}},
+	}
+}
+
+// writeBlock writes a block's capture line, sample line and body.
+func (s *Sampler[Q, E]) writeBlock(w io.Writer, cycle Cycle[Q, E], output *blockOutput) error {
+	header := output.header
+	header.Source = output.info.Source
+
+	if err := WriteSampleHeader(w, s.Monitor.Engine.Name, s.Monitor.Engine.location(cycle.Sample),
+		s.artifact(output.info.Format), cycle.Sample, header); err != nil {
+		return err
+	}
+
+	_, err := w.Write(output.body.Bytes())
+
+	return err
 }
 
 // writeClosing writes the closing line, timed when the blocks have ended. A key that

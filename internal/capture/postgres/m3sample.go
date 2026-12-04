@@ -40,7 +40,8 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 }
 
 // newSampler is NewSampler with connect and inspect replaced, for tests. A cycle also
-// runs currentDatabaseSQL, sameHostFactsSQL and m3ExtensionSQL on the held connection.
+// runs currentDatabaseSQL, sameHostFactsSQL and m3ExtensionSQL on the held connection,
+// and the health check runs healthCheckSQL on connections of its own.
 func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 	inspect func(updateProcessTitle string) processInspector,
 ) *Sampler {
@@ -65,7 +66,7 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 			m3ActivityCountsBlock(),
 			m3LockWaitsBlock(),
 			m3PreparedBlock(),
-			m3HealthCheckBlock{},
+			m3HealthCheckBlock(),
 			m3ByApplicationBlock(),
 			m3SendersBlock(),
 			m3ReplayBlock(facts),

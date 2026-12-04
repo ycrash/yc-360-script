@@ -703,3 +703,246 @@ func TestSamplerDropsTheAnswerForASampleOlderThanItsLatest(t *testing.T) {
 	sampler.Uploaded(second, true)
 	assert.Equal(t, []uploadAnswer{{tm.RunState("run-1"), true}}, texts.answers)
 }
+
+// backgroundBlock is a block with work that runs concurrently with the reads. It records in events when it
+// is started, read and finished, and Finish adds a row and a key to what Read wrote.
+type backgroundBlock struct {
+	*fakeBlock
+
+	events *[]string
+
+	at, deadline time.Time
+	dialed       <-chan struct{}
+	finishErr    error
+}
+
+func newBackgroundBlock(events *[]string) *backgroundBlock {
+	return &backgroundBlock{
+		fakeBlock: &fakeBlock{
+			info:   BlockInfo{Source: "check"},
+			header: SampleHeader{Status: StatusOK, Fields: []HeaderField{{"sessions", "2"}}},
+			body:   "attempt,result\n",
+		},
+		events: events,
+	}
+}
+
+func (b *backgroundBlock) Start(_ context.Context, _ *Monitor[*fakeQuerier, fakeFacts], at, deadline time.Time, dialed <-chan struct{}) {
+	*b.events = append(*b.events, "start")
+	b.at, b.deadline, b.dialed = at, deadline, dialed
+}
+
+// dialState says whether dialed has been closed.
+func dialState(dialed <-chan struct{}) string {
+	select {
+	case <-dialed:
+		return "dialed"
+	default:
+		return "dialing"
+	}
+}
+
+func (b *backgroundBlock) Read(ctx context.Context, c Cycle[*fakeQuerier, fakeFacts], body io.Writer) (SampleHeader, error) {
+	*b.events = append(*b.events, "read check")
+
+	return b.fakeBlock.Read(ctx, c, body)
+}
+
+func (b *backgroundBlock) Finish(header SampleHeader, body io.Writer) (SampleHeader, error) {
+	*b.events = append(*b.events, "finish")
+
+	header.Reads = Span{Start: testStart, End: testStart.Add(5 * time.Millisecond)}
+
+	if b.finishErr != nil {
+		return header, b.finishErr
+	}
+
+	header.Rows = 1
+	header.Fields = append([]HeaderField{{"attempts_made", "1"}}, header.Fields...)
+	_, err := io.WriteString(body, "1,ok\n")
+
+	return header, err
+}
+
+// recordedRead returns a read of the connection that records in events when it runs.
+func recordedRead(source string, events *[]string) *fakeBlock {
+	block := readBlock(source)
+	block.onRead = func() { *events = append(*events, "read "+source) }
+
+	return block
+}
+
+// recordEvents makes tm record in events each dial and each read of a cycle's clock.
+func recordEvents(tm *testMonitor, events *[]string) {
+	dial := tm.Engine.Dial
+	tm.Engine.Dial = func(ctx context.Context) (*fakeQuerier, Closer, error) {
+		*events = append(*events, "dial")
+
+		return dial(ctx)
+	}
+
+	clock := tm.StatementClock
+	tm.StatementClock = func(at time.Time) func() time.Time {
+		read := clock(at)
+
+		return func() time.Time {
+			*events = append(*events, "clock")
+
+			return read()
+		}
+	}
+}
+
+func TestSamplerRunsABackgroundBlocksWorkFromTheCycleStartUntilTheFileIsWritten(t *testing.T) {
+	var events []string
+
+	tm := newTestMonitor()
+	check := newBackgroundBlock(&events)
+
+	sampler := newTestSampler(tm)
+	sampler.Blocks = []SampleBlock[*fakeQuerier, fakeFacts]{
+		recordedRead("counters", &events), check, recordedRead("locks", &events),
+	}
+	recordEvents(tm, &events)
+
+	sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, []string{
+		"start", "dial",
+		"read counters", "clock", "clock",
+		"read check",
+		"read locks", "clock", "clock",
+		"finish", "clock",
+	}, events, "started before the connection is opened, finished after the last read, before the closing line")
+	assert.Equal(t, cycleStart(1), check.at)
+	assert.Equal(t, cycleStart(1).Add(minuteDeadline), check.deadline)
+}
+
+func TestSamplerWritesABackgroundBlockInBlockOrder(t *testing.T) {
+	var events []string
+
+	tm := newTestMonitor()
+
+	sampler := newTestSampler(tm, readBlock("counters"))
+	sampler.Blocks = append(sampler.Blocks, newBackgroundBlock(&events), logBlock())
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Contains(t, file, lines(
+		"calls",
+		"7",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version=8.4.3 v=1 format=csv db=orders schema=orders_schema",
+		"# sample_id=1 source=check start_ts=2026-10-27T09:00:00.000Z end_ts=2026-10-27T09:00:00.005Z duration_ms=5 status=OK rows=1 truncated=false scope=cluster attempts_made=1 sessions=2 ts=2026-10-27T09:01:00.000Z",
+		"attempt,result",
+		"1,ok",
+		"# capture_id=run-1 target_id=orders-primary engine=testdb engine_version=8.4.3 v=1 format=text db=orders schema=orders_schema",
+	), "what Read wrote, then what Finish added, between the blocks around it")
+	assert.Equal(t, StatusComplete, result.Status)
+}
+
+func TestSamplerWritesABackgroundBlockThatCouldNotFinishAsAnError(t *testing.T) {
+	var events []string
+
+	check := newBackgroundBlock(&events)
+	check.finishErr = errors.New("csv: bad row, password s3cret")
+
+	sampler := newTestSampler(newTestMonitor())
+	sampler.Blocks = []SampleBlock[*fakeQuerier, fakeFacts]{check}
+
+	_, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Contains(t, file, lines(
+		"# sample_id=1 source=check start_ts=2026-10-27T09:00:00.000Z end_ts=2026-10-27T09:00:00.005Z duration_ms=5 status=ERROR rows=0 truncated=false scope=cluster error=\"csv: bad row, password <redacted>\" ts=2026-10-27T09:01:00.000Z",
+	)+"# engine=testdb ", "no body, as for a Read that could not write")
+}
+
+func TestSamplerWaitsForABackgroundBlockWhoseReadFailedAndWritesItsError(t *testing.T) {
+	var events []string
+
+	check := newBackgroundBlock(&events)
+	check.err = errors.New("csv: bad row")
+
+	sampler := newTestSampler(newTestMonitor())
+	sampler.Blocks = []SampleBlock[*fakeQuerier, fakeFacts]{check}
+
+	_, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, []string{"start", "read check", "finish"}, events)
+	assert.Contains(t, file, " source=check start_ts= end_ts= duration_ms= status=ERROR rows=0 truncated=false scope=cluster error=\"csv: bad row\" ")
+	assert.NotContains(t, file, "1,ok", "what Finish wrote is dropped")
+}
+
+func TestSamplerWaitsForABackgroundBlockLeftOutOfTheFile(t *testing.T) {
+	var events []string
+
+	check := newBackgroundBlock(&events)
+	check.info.NeedsConnection = true
+
+	sampler := newTestSampler(newTestMonitor(errors.New("refused")))
+	sampler.Blocks = []SampleBlock[*fakeQuerier, fakeFacts]{check}
+
+	_, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, []string{"start", "finish"}, events, "not read, as the cycle could not connect, but its work ended with the cycle")
+	assert.NotContains(t, file, "source=check")
+}
+
+func TestSamplerCycleWhoseHealthCheckFailedIsStillComplete(t *testing.T) {
+	server := newAttemptServer()
+	server.clock.step = 0
+	server.connect = 2 * time.Millisecond
+	server.dialErrs = []error{errors.New("too many"), errors.New("too many"), errors.New("too many")}
+
+	sampler := newTestSampler(newTestMonitor(), readBlock("counters"))
+	sampler.Blocks = append(sampler.Blocks, healthCheckOn(server))
+
+	result, file := sample(t, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusComplete, result.Status, "the held connection's reads ran")
+	assert.Contains(t, file, " source=health_check start_ts=2026-10-27T09:01:00.000Z end_ts=2026-10-27T09:01:28.006Z "+
+		"duration_ms=28006 status=OK rows=3 truncated=false scope=cluster attempts_made=3 attempts_not_made=0 "+
+		"monitoring_user_sessions=2 monitoring_user_limit=6 ts=2026-10-27T09:01:00.000Z\n"+
+		"attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error\n"+
+		"1,2026-10-27T09:01:00.000Z,2.0,,token:too many,message:too many,\n")
+}
+
+func TestSamplerNotifiesABackgroundBlockOnceTheCycleHasDialed(t *testing.T) {
+	var events []string
+
+	tm := newTestMonitor(errors.New("refused"))
+	check := newBackgroundBlock(&events)
+	check.onRead = func() { events = append(events, "in read: "+dialState(check.dialed)) }
+
+	sampler := newTestSampler(tm)
+	sampler.Blocks = []SampleBlock[*fakeQuerier, fakeFacts]{check}
+
+	dial := tm.Engine.Dial
+	tm.Engine.Dial = func(ctx context.Context) (*fakeQuerier, Closer, error) {
+		events = append(events, "dial: "+dialState(check.dialed))
+
+		return dial(ctx)
+	}
+
+	identify := tm.Engine.Identify
+	tm.Engine.Identify = func(ctx context.Context, q *fakeQuerier, base SampleContext[fakeFacts]) SampleContext[fakeFacts] {
+		events = append(events, "identify: "+dialState(check.dialed))
+
+		return identify(ctx, q, base)
+	}
+
+	for i := 1; i <= 3; i++ {
+		sample(t, sampler, cycleStart(i), 0)
+	}
+
+	tm.conns[0].lost = true
+
+	sample(t, sampler, cycleStart(4), 0)
+
+	assert.Equal(t, []string{
+		"start", "dial: dialing", "read check", "in read: dialed", "finish",
+		"start", "dial: dialing", "identify: dialed", "read check", "in read: dialed", "finish",
+		"start", "identify: dialed", "read check", "in read: dialed", "finish",
+		"start", "dial: dialing", "identify: dialed", "read check", "in read: dialed", "finish",
+	}, events, "a refused dial, a dial that opens the connection, a cycle that holds it, and one that "+
+		"opens it again after it was lost: notified after the dial, before the connection's facts are read")
+}

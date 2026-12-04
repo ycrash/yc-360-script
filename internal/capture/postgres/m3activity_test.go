@@ -1,7 +1,9 @@
 package postgres
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,4 +57,14 @@ func TestSamplerHealthCheckMonitoringUserUnread(t *testing.T) {
 	assert.Empty(t, header["monitoring_user_sessions"])
 	assert.Empty(t, header["monitoring_user_limit"])
 	assert.Equal(t, "ERROR: canceling statement due to statement timeout (SQLSTATE 57014)", header["error"])
+}
+
+func TestPingEndsByTheStatementDeadline(t *testing.T) {
+	conn := &fakeAttemptConn{attempts: &testAttempts{}}
+
+	sent := time.Now()
+	require.NoError(t, ping(context.Background(), conn))
+
+	assert.WithinDuration(t, sent.Add(StatementDeadline), conn.deadline, time.Second,
+		"a connection that stops answering after the connect does not hold the cycle")
 }

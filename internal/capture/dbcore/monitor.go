@@ -183,15 +183,26 @@ type CycleResult struct {
 // Begin starts the cycle scheduled for at, with skipped cycles since the last one. A
 // cycle with no connection held opens one, which starts a run; one that cannot connect
 // is a run of its own, one sample long. Inside a run a skipped cycle uses up its
-// sample_id. The connection's own facts are read again every cycle.
-func (m *Monitor[Q, E]) Begin(ctx context.Context, at time.Time, skipped int) Cycle[Q, E] {
+// sample_id. The connection's own facts are read again every cycle. dialed, unless
+// nil, is called once the cycle holds its connection or has failed to open one, before
+// those facts are read.
+func (m *Monitor[Q, E]) Begin(ctx context.Context, at time.Time, skipped int, dialed func()) Cycle[Q, E] {
 	if m.current != nil && connectionLost(m.current.conn) {
 		m.closeRun()
 	}
 
+	var err error
 	if m.current != nil {
 		m.current.sampleID += 1 + max(skipped, 0)
-	} else if err := m.open(ctx); err != nil {
+	} else {
+		err = m.open(ctx)
+	}
+
+	if dialed != nil {
+		dialed()
+	}
+
+	if err != nil {
 		return m.failedCycle(at, err)
 	}
 

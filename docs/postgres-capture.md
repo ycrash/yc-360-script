@@ -393,9 +393,10 @@ answering slowly, and a longer `m3Frequency` gives the reads more time.
   per read: the server's facts (version, connection limits, whether it is a
   standby, and the logging and statistics settings), each database's counters,
   the sessions by state and by what they wait on, lock waits, prepared
-  transactions, the monitoring role's own sessions against its connection limit,
-  the sessions grouped by application, the `pg_stat_statements` counters of the
-  500 statements with the most execution time, the replication senders and slots
+  transactions, the health check below with the monitoring role's own sessions
+  against its connection limit, the sessions grouped by application, the
+  `pg_stat_statements` counters of the 500 statements with the most execution
+  time, the replication senders and slots
   (on a standby, the receiver and how far replay has got), and the size of the
   WAL directory. It also carries the target as configured and the same-host
   answer below. A cycle that could not read the database still sends the file,
@@ -413,6 +414,29 @@ cycle opens a new one. When it cannot be opened, the sample says
 capture does (see [When the agent cannot
 connect](#when-the-agent-cannot-connect)): once, and again only when the answer
 changes.
+
+**A health check on a new connection, every cycle.** A server with no
+connection slot left still answers over the held connection, so each cycle also
+opens a connection of its own, runs `SELECT 1` on it and closes it. It starts
+with the cycle and runs beside the reads, with the held connection's session
+settings and the same 5-second limit to connect. In a cycle that has to open
+the held connection, the first or one after it was lost or refused, it first
+waits for that connection to sign in or be refused, until at most a second
+after the cycle's start: two sign-ins at the same moment to a server one slot
+from its limit are often both refused, and the held connection is the one that
+keeps the reads going. When an attempt fails, the next starts 14 seconds after
+it ended, up to three attempts, and none starts in the 5 seconds before the
+cycle's deadline: at `1m` the third starts by 39 seconds, at `40s` there is no
+room for a third. At `58s` the wait costs the third when the host does not
+answer: the cycle's sign-in and each attempt then run to their 5-second limit,
+and two attempts are made. The sample's `health_check`
+block has a row per attempt, with how long the connection and the statement
+took and what failed; a refusal for want of a slot comes with the server's own
+message, which says whose limit was reached. A failed health check does not
+change how the cycle closes, and the sample is sent once the reads and the
+health check have both ended. The health check signs in as the monitoring
+role, beside the held connection: leave the role and the database room for
+both under any `CONNECTION LIMIT`, or the health check is refused every cycle.
 
 **Host data only on the database's host.** Each cycle checks whether this
 machine runs the database, as a one-shot capture does and with the same

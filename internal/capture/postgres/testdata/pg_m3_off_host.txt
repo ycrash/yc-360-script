@@ -69,8 +69,9 @@ blocked,max_block_wait_seconds
 prepared,oldest_prepared_age_seconds
 0,
 # capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
-# sample_id=1 source=health_check start_ts=2026-11-16T09:12:00.032Z end_ts=2026-11-16T09:12:00.034Z duration_ms=2 status=OK rows=0 truncated=false scope=cluster monitoring_user_sessions=2 monitoring_user_limit=6 ts=2026-11-16T09:12:00.000Z
+# sample_id=1 source=health_check start_ts=2026-11-16T09:12:00.000Z end_ts=2026-11-16T09:12:00.004Z duration_ms=4 status=OK rows=1 truncated=false scope=cluster attempts_made=1 attempts_not_made=0 monitoring_user_sessions=2 monitoring_user_limit=6 ts=2026-11-16T09:12:00.000Z
 attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error
+1,2026-11-16T09:12:00.000Z,4.1,0.6,,,
 # capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
 # sample_id=1 source=pg_stat_activity_by_application start_ts=2026-11-16T09:12:00.036Z end_ts=2026-11-16T09:12:00.038Z duration_ms=2 status=OK rows=2 truncated=false scope=cluster groups_written=2 groups_total=2 ts=2026-11-16T09:12:00.000Z
 application_name,usename,client_addr,active,idle,idle_in_txn,total

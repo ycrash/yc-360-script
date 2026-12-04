@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/executils"
+	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
 
@@ -59,6 +61,32 @@ func monitorUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
 	t.Cleanup(func() { os.Chdir(cwd) })
 }
 
+// newDatabaseApp returns the M3 app for the configured database, whose health check
+// retries at once: three refusals from a port nothing listens on would otherwise take
+// 28 seconds.
+func newDatabaseApp(t *testing.T) *M3App {
+	t.Helper()
+
+	app := NewM3App()
+	require.NotNil(t, app.database)
+
+	sampler, ok := app.database.sampler.(*postgres.Sampler)
+	require.True(t, ok)
+
+	for _, block := range sampler.Blocks {
+		if check, ok := block.(*dbcore.HealthCheckBlock[postgres.RowQuerier, postgres.Facts]); ok {
+			check.After = func(time.Duration) <-chan time.Time {
+				waited := make(chan time.Time, 1)
+				waited <- time.Now()
+
+				return waited
+			}
+		}
+	}
+
+	return app
+}
+
 func uploadsTo(srv *fakeserver.Server, e fakeserver.Endpoint) map[string]int {
 	dts := map[string]int{}
 
@@ -78,7 +106,7 @@ func TestAnM3CycleReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 	monitorUnreachableDatabase(t, srv)
 	config.GlobalConfig.ApiKey = "other@00000000-0000-0000-0000-000000000000"
 
-	assert.NoError(t, NewM3App().RunSingle())
+	assert.NoError(t, newDatabaseApp(t).RunSingle())
 
 	requests := srv.Requests()
 	require.Len(t, requests, 2, "the cycle's sample, then its fin call")
@@ -104,7 +132,7 @@ func TestAnM3CycleIgnoresCaptureDB(t *testing.T) {
 	})
 	monitorUnreachableDatabase(t, srv)
 
-	require.NoError(t, NewM3App().RunSingle())
+	require.NoError(t, newDatabaseApp(t).RunSingle())
 
 	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
@@ -117,7 +145,7 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
 	monitorUnreachableDatabase(t, srv)
 
-	require.NoError(t, NewM3App().RunSingle())
+	require.NoError(t, newDatabaseApp(t).RunSingle())
 
 	requests := srv.Requests()
 	require.Len(t, requests, 2, "the sample, then the fin call: off the database's host nothing else")
@@ -168,7 +196,7 @@ func TestAScheduledM3DatabaseCycleSendsItsScheduledStartAndTheCyclesSkipped(t *t
 
 	clock := &fakeClock{t: t, now: processStart}
 	cycles := newTestSchedule(clock)
-	app := NewM3App()
+	app := newDatabaseApp(t)
 	logs := captureLogEntries(t)
 
 	require.NoError(t, app.runCycle(cycles.next()))
@@ -231,7 +259,7 @@ func TestAnM3DatabaseCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *t
 	config.GlobalConfig.Postgres.AgentOnDBHost = true
 	withoutTop(t)
 
-	require.NoError(t, NewM3App().RunSingle())
+	require.NoError(t, newDatabaseApp(t).RunSingle())
 
 	assert.Equal(t, map[string]int{"pgM3": 1, "df": 1}, uploadsTo(srv, fakeserver.M3Receiver))
 

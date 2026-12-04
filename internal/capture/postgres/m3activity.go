@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"io"
 
 	"yc-agent/internal/capture/dbcore"
 )
@@ -172,55 +171,35 @@ const m3MonitoringUserSQL = `SELECT (SELECT count(*) FROM pg_catalog.pg_stat_act
        (SELECT rolconnlimit FROM pg_catalog.pg_roles
          WHERE rolname = current_user)                        AS monitoring_user_limit`
 
-// healthCheckColumns head the health_check block, one row per connection attempt.
-var healthCheckColumns = []string{
-	"attempt", "start_ts", "connect_ms", "query_ms", "connect_error", "connect_message", "query_error",
+// healthCheckSQL is the statement each health check attempt runs on its connection.
+const healthCheckSQL = "SELECT 1"
+
+// m3HealthCheckBlock returns the sample's health_check block.
+func m3HealthCheckBlock() *dbcore.HealthCheckBlock[RowQuerier, Facts] {
+	return &dbcore.HealthCheckBlock[RowQuerier, Facts]{Ping: ping, ReadMonitoringUser: readMonitoringUser}
 }
 
-// m3HealthCheckBlock is the sample's health_check block, in every sample. Its sample
-// line carries the monitoring user's sessions and limit, empty when they were not read.
-type m3HealthCheckBlock struct{}
+// ping runs healthCheckSQL on a health check attempt's connection.
+func ping(ctx context.Context, q RowQuerier) error {
+	stmtCtx, cancel := statementContext(ctx)
+	defer cancel()
 
-// Info implements dbcore.SampleBlock.
-func (m3HealthCheckBlock) Info() dbcore.BlockInfo { return dbcore.BlockInfo{Source: "health_check"} }
+	var one int32
 
-// Read reads the monitoring user's sessions and limit where the cycle holds the
-// connection and has not reached its deadline. A failed read leaves both empty and
-// says why, as the agent block does.
-func (m3HealthCheckBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) (dbcore.SampleHeader, error) {
-	header := dbcore.SampleHeader{Status: statusOK}
+	return q.QueryRow(stmtCtx, healthCheckSQL).Scan(&one)
+}
 
-	var (
-		sessions, limit string
-		err             error
-	)
-
-	if c.Connected() && !c.Lost() && !c.DeadlineExceeded() {
-		var (
-			reads span
-			rows  [][]string
-		)
-
-		rows, err = timed(c, &reads, func() ([][]string, error) {
-			return readTable(ctx, c.Querier, m3MonitoringUserSQL, []valueType{intValue, intValue})
-		})
-
-		header.Reads = dbcore.Span{Start: reads.start, End: reads.end}
-		header.Status = readStatus(err)
-
-		if err == nil && len(rows) == 1 {
-			sessions, limit = rows[0][0], rows[0][1]
-		}
-	}
-
-	header.Fields = []dbcore.HeaderField{
-		{Key: "monitoring_user_sessions", Value: sessions},
-		{Key: "monitoring_user_limit", Value: limit},
-	}
-
+// readMonitoringUser reads the monitoring user's sessions and limit over the cycle's
+// held connection.
+func readMonitoringUser(ctx context.Context, c MonitorCycle) dbcore.MonitoringUser {
+	rows, err := readTable(ctx, c.Querier, m3MonitoringUserSQL, []valueType{intValue, intValue})
 	if err != nil {
-		header.Fields = append(header.Fields, dbcore.HeaderField{Key: "error", Value: c.Sample.ErrorText(err)})
+		return dbcore.MonitoringUser{Err: err, Status: readStatus(err)}
 	}
 
-	return header, writeRows(body, healthCheckColumns, nil)
+	if len(rows) != 1 {
+		return dbcore.MonitoringUser{}
+	}
+
+	return dbcore.MonitoringUser{Sessions: rows[0][0], Limit: rows[0][1]}
 }

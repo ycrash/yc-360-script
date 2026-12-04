@@ -639,11 +639,25 @@ The goldens:
   with `reason=no_connection`. Where host data is not sent, `runner_load1` and
   `agent_cpu_pct` say whether the agent's own machine was busy.
   No deep capture is running: `deep_capture_running=false`, with
-  `deep_capture_started` empty. `health_check` heads one row per connection
-  attempt of the cycle's health check, none yet, and its sample line carries
+  `deep_capture_started` empty. `health_check` has one row per attempt of the
+  cycle's health check: a connection of its own, opened from the cycle's
+  start beside the reads (once the cycle's own connection has signed in or
+  been refused, at most a second after the start), running `SELECT 1`. A row
+  says when the attempt
+  started, `connect_ms`, `query_ms` (empty where it did not connect), and
+  what failed: `connect_error` as the closing line writes it, with
+  `connect_message` beside `too_many_connections`, or `query_error`. Here
+  the server refused all three attempts, each 14 seconds after the one before
+  it ended. The sample line counts them in `attempts_made=` and, for the ones
+  the deadline did not let start, `attempts_not_made=`; its times are the
+  attempts', from the first one's start to the last one's end, or the
+  monitoring user's read's in a cycle that made none. It also carries
   `monitoring_user_sessions=` and `monitoring_user_limit=`, read over the held
-  connection and empty without one. A block that runs no statement has empty
-  `start_ts`, `end_ts` and `duration_ms`.
+  connection and empty without one. The attempts run on a clock of their own
+  in the tests, so the closing line's `ts=` comes before the last attempt's
+  end here, which it never does in a real cycle: the file closes when the
+  reads and the attempts have both ended. A block that runs no statement has
+  empty `start_ts`, `end_ts` and `duration_ms`.
 - `pg_m3_full.txt` — an M3 sample from the database's host, read by a role
   with `pg_monitor` on a primary with `pg_stat_statements` 1.11. After the
   three blocks above come the reads of the database, each a block of its own
@@ -652,7 +666,10 @@ The goldens:
   `pg_stat_activity_counts`, `pg_locks_waits`, `pg_prepared_xacts`,
   `pg_stat_activity_by_application`, `pg_stat_replication`,
   `pg_replication_slots`, `pg_ls_waldir`, `pg_stat_statements_info` and
-  `pg_stat_statements`. `health_check` sits among them, where its read runs.
+  `pg_stat_statements`. `health_check` sits among them, where the monitoring
+  user's read runs; its one attempt connected and answered, so the attempts
+  that would follow a failure are not needed and not counted
+  (`attempts_not_made=0`).
   Values are written as the full capture writes them; a numeric, such as an
   age in seconds or `lag_bytes`, as its exact decimal value, without the
   trailing zeros of the server's own text (`0`, not `0.000000`). An
@@ -707,8 +724,9 @@ The goldens:
   standby reads are named only where `is_in_recovery` was read, and where it
   would read the texts: a text block that writes a `reason=` instead, such as
   `backing_off`, is written. The blocks
-  that need no connection are still written, `health_check` with its two keys
-  empty. A read made before the loss succeeded, so `samples_written=1`.
+  that need no connection are still written, `health_check` with its attempt
+  and its two keys empty. A read made before the loss succeeded, so
+  `samples_written=1`.
 - `pg_m3_deadline_exceeded.txt` — a cycle that reached its deadline while
   `pg_locks_waits` ran: its period less 15 seconds, or a quarter of the period
   where that is less, so 45 seconds at `interval=60s`. The test moves the
