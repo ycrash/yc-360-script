@@ -491,7 +491,7 @@ func TestMatrixSamplerChecksSameHostOverTheHeldConnection(t *testing.T) {
 				assertSameHost(t, server, role, rows)
 				assert.NotContains(t, []string{hostReasonBackendPIDUnread, hostReasonNoConnection, hostReasonProbeTimeout},
 					rows["agent_on_db_host_reason"], "the backend's PID was read and looked for")
-				assert.Equal(t, rows["agent_on_db_host"] == OnDBHostYes, result.OnDBHost,
+				assert.Equal(t, rows["agent_on_db_host"] == OnDBHostYes, result.OnDBHost(),
 					"host data follows the block's answer")
 			})
 		}
