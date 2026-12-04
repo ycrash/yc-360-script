@@ -274,7 +274,7 @@ func TestValidateDatabaseMonitoringNeedsNoProcessTokens(t *testing.T) {
 	cfg.ApiKey = "test@00000000-0000-0000-0000-000000000000"
 	config.GlobalConfig = cfg
 
-	require.NoError(t, validate(), "-m3 polls the database block's target, so it has no process to match")
+	require.NoError(t, validate(), "-m3 samples the database block's target, so it has no process to match")
 }
 
 func TestValidateDatabaseRunSkipsJavaHome(t *testing.T) {

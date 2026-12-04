@@ -679,10 +679,6 @@ var periodicGoldens = []string{
 	"pg_xid_age_",
 }
 
-// pollGoldens are the readings poll.go writes under the M3 sample's name: one block
-// header and a body.
-var pollGoldens = []string{"pg_m3_confirmed.txt", "pg_m3_down.txt", "pg_m3_jump_box.txt"}
-
 func TestGoldensCarryTheSampleHeaderOnPeriodicFilesAlone(t *testing.T) {
 	entries, err := filepath.Glob(filepath.Join("testdata", "*.txt"))
 	require.NoError(t, err)
@@ -693,7 +689,7 @@ func TestGoldensCarryTheSampleHeaderOnPeriodicFilesAlone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			periodic := slices.ContainsFunc(periodicGoldens, func(prefix string) bool {
 				return strings.HasPrefix(name, prefix)
-			}) && !slices.Contains(pollGoldens, name)
+			})
 
 			var captures, versions []string
 

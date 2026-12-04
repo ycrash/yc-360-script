@@ -38,6 +38,9 @@ type fakeM3Conn struct {
 	// statement was last run with.
 	ran  []string
 	args map[string][]any
+
+	// deadlines holds the deadline each statement was last run with, by QueryRow or Query.
+	deadlines map[string]time.Time
 }
 
 type fakeAnswer struct {
@@ -52,10 +55,13 @@ func newFakeM3Conn() *fakeM3Conn {
 		extension:      fakeRow{values: extensionValues("1.11", ptr("stats_since,toplevel"))},
 		answers:        fullAnswers(),
 		args:           map[string][]any{},
+		deadlines:      map[string]time.Time{},
 	}
 }
 
 func (c *fakeM3Conn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.deadlines[sql], _ = ctx.Deadline()
+
 	switch sql {
 	case sameHostFactsSQL:
 		c.sameHostReads++
@@ -69,9 +75,10 @@ func (c *fakeM3Conn) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	return c.fakeWindowConn.QueryRow(ctx, sql, args...)
 }
 
-func (c *fakeM3Conn) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+func (c *fakeM3Conn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	c.ran = append(c.ran, sql)
 	c.args[sql] = args
+	c.deadlines[sql], _ = ctx.Deadline()
 
 	if sql == c.closeConnectionOn {
 		c.lost = true
@@ -420,6 +427,22 @@ func TestSamplerFullSampleOnTheDatabasesHost(t *testing.T) {
 	assert.Equal(t, StatusComplete, result.Status)
 	assert.NotContains(t, conn.ran, m3ReplaySQL, "a primary has no replay to read")
 	assert.NotContains(t, conn.ran, m3WALReceiverSQL)
+}
+
+func TestSamplerRunsEveryStatementWithItsTimeLimit(t *testing.T) {
+	conn := newFakeM3Conn()
+	started := time.Now()
+
+	sampleOnce(t, context.Background(), testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
+
+	for _, sql := range []string{currentDatabaseSQL, sameHostFactsSQL, m3ExtensionSQL, m3TextsSQL} {
+		assert.Contains(t, conn.deadlines, sql, "the sample runs it")
+	}
+
+	for sql, deadline := range conn.deadlines {
+		assert.WithinDuration(t, started.Add(StatementDeadline), deadline, 2*time.Second,
+			"the statement runs with the statement time limit: %s", sql)
+	}
 }
 
 func TestSamplerLoginOnlyRole(t *testing.T) {

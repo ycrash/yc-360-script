@@ -323,15 +323,14 @@ func TestMetadataTablespaceBlockIsWrittenHeaderOnlyWhenTheReadFailed(t *testing.
 	assert.Empty(t, rows, "and the column header still follows, so an absent block can never mean the read never ran")
 }
 
-func TestCollectTablespacesReadsThroughTheSharedStatement(t *testing.T) {
+func TestCollectReadsTheTablespacesInOneStatementWithATimeLimit(t *testing.T) {
 	q := healthyQuerier()
 
 	m := collect(t, q)
 
 	assert.Equal(t, []Tablespace{{Name: "orders_archive", Location: "/srv/pg/archive"}}, m.Tablespaces)
 	assert.Empty(t, m.TablespaceError)
-	assert.Equal(t, []string{tablespaceSQL}, q.rowSQL,
-		"the one statement the M3 poll's disk reading also sends, so the two can never disagree")
+	assert.Equal(t, []string{tablespaceSQL}, q.rowSQL, "one statement lists the tablespaces")
 
 	require.Len(t, q.rowDeadlines, 1)
 	assert.WithinDuration(t, time.Now().Add(StatementDeadline), q.rowDeadlines[0], 2*time.Second,

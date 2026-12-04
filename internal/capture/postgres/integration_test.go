@@ -483,20 +483,41 @@ func TestMatrixSamplerChecksSameHostOverTheHeldConnection(t *testing.T) {
 				assert.Contains(t, agent.sample, " status=OK ", "the facts statement needs only LOGIN")
 				assert.NotContains(t, agent.sample, " start_ts= ", "the statement is timed")
 
-				rows := map[string]string{}
-				for _, line := range agent.body[1:] {
-					key, value, _ := strings.Cut(line, ",")
-					rows[key] = value
-				}
+				rows := matrixAgentRows(t, file.String())
 
 				assertSameHost(t, server, role, rows)
 				assert.NotContains(t, []string{hostReasonBackendPIDUnread, hostReasonNoConnection, hostReasonProbeTimeout},
 					rows["agent_on_db_host_reason"], "the backend's PID was read and looked for")
 				assert.Equal(t, rows["agent_on_db_host"] == OnDBHostYes, result.OnDBHost(),
-					"host data follows the block's answer")
+					"OnDBHost matches the block's answer")
 			})
 		}
 	}
+}
+
+// matrixAgentRows returns the key,value rows of an M3 sample's agent block.
+func matrixAgentRows(t *testing.T, sample string) map[string]string {
+	t.Helper()
+
+	for _, block := range matrixSampleHeaderBlocks(t, sample) {
+		if !strings.Contains(block.sample, " source=agent ") {
+			continue
+		}
+
+		require.NotEmpty(t, block.body, "the agent block has a column header")
+
+		rows := map[string]string{}
+		for _, line := range block.body[1:] {
+			key, value, _ := strings.Cut(line, ",")
+			rows[key] = value
+		}
+
+		return rows
+	}
+
+	require.Fail(t, "the sample has an agent block")
+
+	return nil
 }
 
 // matrixTerminateCaptureSessions is the DBA's kill, from another connection.
@@ -1516,7 +1537,7 @@ func TestMatrixTablespaces(t *testing.T) {
 				target := matrixTarget(server, role)
 				created := matrixCreateTablespace(t, server)
 
-				// The location block, through the same reader the M3 poll uses.
+				// pg_metadata.txt's location block.
 				deepDive := collectFromMatrix(t, target)
 				assert.Empty(t, deepDive.TablespaceError, "pg_tablespace_location needs no grant")
 
@@ -5867,234 +5888,12 @@ func TestMatrixExplainLiteralGateReadsTheObservedCap(t *testing.T) {
 	}
 }
 
-// --- the M3 database poll ----------------------------------------------------
-
-// parsePollPayload splits the rendered payload into its header tokens and its
-// metric,value body, so a test can assert on rows rather than on substrings.
-func parsePollPayload(t *testing.T, payload string) (header map[string]string, rows map[string]string) {
-	t.Helper()
-
-	lines := strings.SplitN(payload, "\n", 2)
-	require.Len(t, lines, 2, "a payload is a header line and a body")
-	require.True(t, strings.HasPrefix(lines[0], "# "), "the header line starts with #")
-
-	header = map[string]string{}
-
-	for _, token := range strings.Fields(strings.TrimPrefix(lines[0], "# ")) {
-		key, value, ok := strings.Cut(token, "=")
-		require.True(t, ok, "every header token is k=v: %q", token)
-
-		header[key] = value
-	}
-
-	reader := csv.NewReader(strings.NewReader(lines[1]))
-
-	records, err := reader.ReadAll()
-	require.NoError(t, err)
-	require.NotEmpty(t, records)
-	require.Equal(t, []string{"metric", "value"}, records[0])
-
-	rows = map[string]string{}
-
-	for _, record := range records[1:] {
-		require.Len(t, record, 2)
-
-		rows[record[0]] = record[1]
-	}
-
-	return header, rows
-}
-
-func TestMatrixPoll(t *testing.T) {
-	for _, server := range matrixServers {
-		for _, role := range matrixRoles {
-			t.Run(fmt.Sprintf("pg%d/%s", server.major, role.user), func(t *testing.T) {
-				target := matrixTarget(server, role)
-
-				result := Poll(context.Background(), PollRequest{
-					Target: target,
-					Runner: "matrix-runner",
-					Now:    time.Now(),
-				})
-
-				var payload bytes.Buffer
-				require.NoError(t, WritePoll(&payload, result))
-
-				t.Logf("pg%d/%s:\n%s", server.major, role.user, payload.String())
-
-				header, rows := parsePollPayload(t, payload.String())
-
-				assertPollHeader(t, server, role, target, header)
-				assertPollHeartbeat(t, rows)
-				assertPollConnections(t, server, role, rows)
-				assertPollHostScoped(t, header, rows)
-			})
-		}
-	}
-}
-
-func assertPollHeader(t *testing.T, server matrixServer, role matrixRole, target Target, header map[string]string) {
-	t.Helper()
-
-	assert.Equal(t, "postgres", header["engine"])
-	assert.Equal(t, "pg_m3", header["source"])
-	assert.Equal(t, "1", header["v"])
-	assert.Equal(t, "csv", header["format"])
-	assert.Equal(t, "cluster", header["scope"])
-	assert.Equal(t, "matrix-runner", header["runner"])
-
-	// Three fields, not one: an IPv6 address or a socket directory would need
-	// parsing out of a single value.
-	assert.Equal(t, target.Host, header["target_host"])
-	assert.Equal(t, strconv.Itoa(target.Port), header["target_port"])
-	assert.Equal(t, target.Database, header["target_database"])
-
-	assert.NotEmpty(t, header["ts"])
-
-	// server_version_num is read from pg_settings, which every role may read.
-	require.NotEmpty(t, header["server_version_num"], "the statement succeeded")
-
-	major, err := strconv.Atoi(header["server_version_num"])
-	require.NoError(t, err)
-	assert.Equal(t, server.major, major/10000)
-
-	verdict := header["agent_on_db_host"]
-	require.Contains(t, []string{OnDBHostYes, OnDBHostNo, OnDBHostUnknown}, verdict)
-
-	if verdict == OnDBHostYes {
-		assert.NotEmpty(t, header["agent_on_db_host_by"], "a yes names the test behind it")
-		assert.NotContains(t, header, "agent_on_db_host_reason", "a yes carries no reason")
-
-		return
-	}
-
-	assert.NotEmpty(t, header["agent_on_db_host_reason"],
-		"a bare %s is a bug: the operator has nothing to act on", verdict)
-}
-
-func assertPollHeartbeat(t *testing.T, rows map[string]string) {
-	t.Helper()
-
-	assert.NotContains(t, rows, "heartbeat_error", "the fixture is up")
-
-	for _, metric := range []string{"connect_ms", "query_ms"} {
-		value, err := strconv.ParseFloat(rows[metric], 64)
-		require.NoError(t, err, "%s is decimal milliseconds", metric)
-		assert.Positive(t, value, "%s measured a real round trip", metric)
-	}
-}
-
-func assertPollConnections(t *testing.T, server matrixServer, role matrixRole, rows map[string]string) {
-	t.Helper()
-
-	total, err := strconv.ParseInt(rows["backends_total"], 10, 64)
-	require.NoError(t, err)
-
-	current, err := strconv.ParseInt(rows["current_connections"], 10, 64)
-	require.NoError(t, err)
-
-	masked, err := strconv.ParseInt(rows["backends_masked"], 10, 64)
-	require.NoError(t, err)
-
-	// The poll's own session is in every one of these counts.
-	assert.GreaterOrEqual(t, current, int64(1))
-	assert.GreaterOrEqual(t, total, current, "the plain count includes the background processes")
-	assert.Equal(t, current >= total, masked > 0 || current == total)
-
-	if role.privileged() {
-		// pg_read_all_stats: backend_type is visible on every row, so the count is exact.
-		assert.Equal(t, int64(0), masked, "a privileged role sees every backend_type")
-		assert.Less(t, current, total, "an idle cluster runs background processes beside us")
-	} else {
-		// A LOGIN-only role sees NULL for every session but its own, so the count
-		// folds the masked rows in and is never lower than the truth.
-		assert.Positive(t, masked)
-		assert.Equal(t, total, current)
-	}
-
-	assert.NotEmpty(t, rows["max_connections"])
-	assert.NotEmpty(t, rows["superuser_reserved_connections"])
-
-	if server.major >= 16 {
-		assert.Contains(t, rows, "reserved_connections", "the setting exists from PostgreSQL 16")
-	} else {
-		assert.NotContains(t, rows, "reserved_connections",
-			"a setting this version does not have is left out, not zeroed")
-	}
-}
-
-// assertPollHostScoped pins the contract the report side depends on: host data
-// exists in this stream only where the runner is confirmed to be the database's.
-func assertPollHostScoped(t *testing.T, header, rows map[string]string) {
-	t.Helper()
-
-	if header["agent_on_db_host"] == OnDBHostYes {
-		assert.NotContains(t, rows, "runner_load1", "the top capture covers the runner instead")
-		assert.NotContains(t, rows, "agent_cpu_pct")
-
-		return
-	}
-
-	assert.NotContains(t, rows, "disk_free_bytes", "the runner's own disk is never sent instead")
-	assert.NotContains(t, rows, "disk_total_bytes")
-	assert.NotContains(t, rows, "disk_mount")
-
-	assert.Contains(t, rows, "disk_reason")
-	assert.Contains(t, rows, "agent_cpu_pct",
-		"runner health stands in for the top capture that will not run")
-}
-
-// The check is one function shared with the deep dive, so the poll and
-// pg_metadata.txt can disagree about a moment but never about the method.
-func TestMatrixPollAgreesWithTheDeepDive(t *testing.T) {
-	for _, server := range matrixServers {
-		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
-			target := matrixTarget(server, matrixRoles[1])
-
-			deepDive := collectFromMatrix(t, target)
-
-			poll := Poll(context.Background(), PollRequest{
-				Target: target,
-				Runner: "matrix-runner",
-				Now:    time.Now(),
-			})
-
-			assert.Equal(t, deepDive.AgentOnDBHost, poll.AgentOnDBHost)
-			assert.Equal(t, deepDive.AgentOnDBHostReason, poll.AgentOnDBHostReason)
-			assert.Equal(t, deepDive.AgentOnDBHostBy, poll.AgentOnDBHostBy)
-		})
-	}
-}
-
-// A poll holds one connection for its own length and no longer: a connection held
-// between cycles would occupy a max_connections slot on a database that may be out
-// of them.
-func TestMatrixPollLeavesNoSessionBehind(t *testing.T) {
-	target := matrixTarget(matrixServers[3], matrixRoles[1])
-
-	before, err := matrixCountCaptureSessions(target)
-	require.NoError(t, err)
-
-	result := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "matrix-runner",
-		Now:    time.Now(),
-	})
-	require.Empty(t, result.HeartbeatError)
-
-	after, err := matrixCountCaptureSessions(target)
-	require.NoError(t, err)
-
-	assert.Equal(t, before, after, "the poll's connection is closed when the poll ends")
-}
-
 // --- the same-host case ------------------------------------------------------
 
 // Every other check in this file runs the suite outside the fixture's containers,
 // so the agent is never the database's machine and the verdict is always no. These
 // run the suite *inside* the container, which is the one deployment that reaches
-// agent_on_db_host=yes - and with it the disk read, which is skipped everywhere
-// else. manual-tests/14-same-host.sh is what puts the binary there.
+// agent_on_db_host=yes. manual-tests/14-same-host.sh is what puts the binary there.
 func sameHostTarget(t *testing.T) Target {
 	t.Helper()
 
@@ -6128,102 +5927,51 @@ func envOrDefault(name, fallback string) string {
 	return fallback
 }
 
-func TestSameHostPoll(t *testing.T) {
-	target := sameHostTarget(t)
+func TestSameHostSamplerAnswersYesAndSendsHostData(t *testing.T) {
+	sampler := NewSampler(sameHostTarget(t),
+		SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "same-host-runner"})
+	t.Cleanup(sampler.Monitor.Close)
 
-	result := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "same-host-runner",
-		Now:    time.Now(),
-	})
+	var file bytes.Buffer
 
-	var payload bytes.Buffer
-	require.NoError(t, WritePoll(&payload, result))
-
-	t.Logf("same host:\n%s", payload.String())
-
-	header, rows := parsePollPayload(t, payload.String())
-
-	require.Empty(t, result.HeartbeatError, "the database is on this machine and answering")
-
-	// The whole point: the positive title match, on a PID this process can see.
-	require.Equal(t, OnDBHostYes, header["agent_on_db_host"],
-		"the agent shares a machine with the database, so the backend PID is visible here")
-	assert.Contains(t, []string{confirmedByBackendPID, confirmedByBackendPIDNSpid},
-		header["agent_on_db_host_by"])
-	assert.NotContains(t, header, "agent_on_db_host_reason", "a yes carries no reason")
-
-	// Disk is read only here. Everywhere else it is withheld with a reason.
-	assert.NotContains(t, rows, "disk_reason")
-
-	free, err := strconv.ParseUint(rows["disk_free_bytes"], 10, 64)
-	require.NoError(t, err, "disk_free_bytes is bytes, not a percentage")
-
-	total, err := strconv.ParseUint(rows["disk_total_bytes"], 10, 64)
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
 	require.NoError(t, err)
 
-	assert.Positive(t, total)
-	assert.LessOrEqual(t, free, total, "free space cannot exceed the volume")
+	t.Logf("same host:\n%s", file.String())
 
-	// The path is the database's own, not the runner's cwd or root.
-	mount := rows["disk_mount"]
-	require.NotEmpty(t, mount)
+	assert.Equal(t, StatusComplete, result.Status)
 
-	_, err = os.Stat(mount)
-	assert.NoError(t, err, "disk_mount names a path that exists on this machine")
+	rows := matrixAgentRows(t, file.String())
 
-	// The top capture covers the runner here, so the stand-in rows stay out.
-	assert.NotContains(t, rows, "runner_load1")
+	require.Equal(t, OnDBHostYes, rows["agent_on_db_host"],
+		"the agent shares a machine with the database, so the backend PID is visible here")
+	assert.Contains(t, []string{confirmedByBackendPID, confirmedByBackendPIDNSpid}, rows["agent_on_db_host_by"])
+	assert.Empty(t, rows["agent_on_db_host_reason"], "a yes carries no reason")
+	assert.Equal(t, HostArtifactsCaptured, rows["host_artifacts"])
+	assert.Equal(t, "true", rows["host_metrics_available"])
+	assert.True(t, result.OnDBHost(), "OnDBHost matches the block's answer")
+
+	assert.NotContains(t, rows, "runner_load1", "top describes this machine where host data is sent")
 	assert.NotContains(t, rows, "agent_cpu_pct")
-
-	// Every path was read. A denied tablespace query or an unreadable volume would
-	// leave a note here, and the reading would quietly describe fewer volumes.
-	assert.Empty(t, result.Notes)
 }
 
-// The disk read follows the database's own paths, so a tablespace on a different
-// volume is covered and the fullest of them is what gets reported.
-func TestSameHostDiskCoversTheDatabasePaths(t *testing.T) {
+func TestSameHostSamplerAgreesWithTheFullCapture(t *testing.T) {
 	target := sameHostTarget(t)
 
-	deepDive := collectFromMatrix(t, target)
-	require.NotEmpty(t, deepDive.DataDirectory, "this role reads data_directory")
+	fullCapture := collectFromMatrix(t, target)
 
-	result := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "same-host-runner",
-		Now:    time.Now(),
-	})
+	sampler := NewSampler(target, SamplerOptions{Interval: time.Minute, Runner: "same-host-runner"})
+	t.Cleanup(sampler.Monitor.Close)
 
-	require.Empty(t, result.DiskReason)
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, io.Discard)
+	require.NoError(t, err)
 
-	// pg_wal is listed beside the data directory because it is often a link to its
-	// own volume, and a full WAL volume is the classic way a database stops.
-	assert.Contains(t,
-		[]string{deepDive.DataDirectory, filepath.Join(deepDive.DataDirectory, "pg_wal")},
-		result.DiskMount,
-		"with no separate tablespace the fullest volume is one of the two default paths")
-}
+	assert.Equal(t, OnDBHostYes, fullCapture.AgentOnDBHost)
+	assert.Equal(t, HostArtifactsCaptured, fullCapture.HostArtifacts,
+		"the full capture sends host files exactly where the answer is yes")
 
-// The check is one function shared with the deep dive, so a run on the database's own machine must
-// answer yes in pg_metadata.txt too - and record that it captured host files.
-func TestSameHostAgreesWithTheDeepDive(t *testing.T) {
-	target := sameHostTarget(t)
-
-	deepDive := collectFromMatrix(t, target)
-
-	poll := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "same-host-runner",
-		Now:    time.Now(),
-	})
-
-	assert.Equal(t, OnDBHostYes, deepDive.AgentOnDBHost)
-	assert.Equal(t, HostArtifactsCaptured, deepDive.HostArtifacts,
-		"the gate opens exactly where the verdict is yes")
-
-	assert.Equal(t, deepDive.AgentOnDBHost, poll.AgentOnDBHost)
-	assert.Equal(t, deepDive.AgentOnDBHostBy, poll.AgentOnDBHostBy)
+	assert.Equal(t, fullCapture.AgentOnDBHost, result.SameHost.OnDBHost)
+	assert.Equal(t, fullCapture.AgentOnDBHostBy, result.SameHost.By)
 }
 
 // A statement that reaches the server's statement_timeout is that statement's

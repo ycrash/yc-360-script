@@ -38,8 +38,6 @@ func monitorUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
 	port := listener.Addr().(*net.TCPAddr).Port
 	require.NoError(t, listener.Close())
 
-	window := config.Duration(time.Second)
-
 	config.GlobalConfig = config.Config{}
 	config.GlobalConfig.M3 = true
 	config.GlobalConfig.Server = srv.URL()
@@ -49,7 +47,7 @@ func monitorUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
 	config.GlobalConfig.M3Frequency = config.Duration(time.Minute)
 	config.GlobalConfig.Postgres = &config.Postgres{DBTarget: config.DBTarget{
 		ID: cycleTargetID, Host: "127.0.0.1", Port: port, Database: "orders_db",
-		Username: "ycrash_monitor", Password: cyclePassword, CaptureDuration: &window,
+		Username: "ycrash_monitor", Password: cyclePassword,
 	}}
 
 	dir := t.TempDir()
@@ -97,7 +95,7 @@ func TestAnM3CycleReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 	}
 }
 
-func TestAnM3CycleRunsTheDatabaseCaptureTheServerAsksFor(t *testing.T) {
+func TestAnM3CycleIgnoresCaptureDB(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{
 		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture db"}}},
 		Secrets:    []string{cyclePassword},
@@ -105,29 +103,13 @@ func TestAnM3CycleRunsTheDatabaseCaptureTheServerAsksFor(t *testing.T) {
 	})
 	monitorUnreachableDatabase(t, srv)
 
-	// No ping: it would upload beside the database capture, and parallel uploads
-	// share the transport's TLS settings.
-	previousPing := executils.Ping
-	executils.Ping = nil
-	t.Cleanup(func() { executils.Ping = previousPing })
-
 	require.NoError(t, NewM3App().RunSingle())
 
 	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
-
-	deepDive := uploadsTo(srv, fakeserver.Receiver)
-	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks", "pgErrors"} {
-		assert.Equal(t, 1, deepDive[dt], "the deep dive uploads %s once", dt)
-	}
-
-	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "and finishes with yc-fin")
-
-	for _, v := range srv.Violations() {
-		assert.Equal(t, fakeserver.RuleTargetID, v.Rule, "the password reaches the server nowhere: %s", v)
-		assert.Equal(t, "missing target_id", v.Detail, "the deep capture does not name its target: %s", v)
-		assert.Contains(t, []string{string(fakeserver.Receiver), string(fakeserver.Fin)}, v.Path, v.String())
-	}
+	assert.Empty(t, uploadsTo(srv, fakeserver.Receiver), "no full capture runs")
+	assert.Empty(t, uploadsTo(srv, fakeserver.Fin))
+	assert.Empty(t, srv.Violations())
 }
 
 func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {

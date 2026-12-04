@@ -590,3 +590,28 @@ func findSQLState(err error, sqlState string) *pgconn.PgError {
 
 	return nil
 }
+
+// sqlState returns the first SQLSTATE in err's tree, or "" when the failure never
+// reached the server. It walks the tree as findSQLState does.
+func sqlState(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	if pgErr, ok := err.(*pgconn.PgError); ok {
+		return pgErr.Code
+	}
+
+	switch unwrapper := err.(type) {
+	case interface{ Unwrap() error }:
+		return sqlState(unwrapper.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, joined := range unwrapper.Unwrap() {
+			if code := sqlState(joined); code != "" {
+				return code
+			}
+		}
+	}
+
+	return ""
+}

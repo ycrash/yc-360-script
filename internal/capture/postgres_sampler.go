@@ -19,9 +19,9 @@ func NewPostgresSampler(pg *config.Postgres, interval time.Duration) *postgres.S
 	})
 }
 
-// runnerName names the machine the runner-health and disk figures describe. An
-// unreadable hostname leaves it empty rather than guessing: the server uses it to
-// spot two runners polling one database, and a made-up name would hide that.
+// runnerName names the machine the agent runs on. An unreadable hostname leaves it
+// empty rather than guessing: the server uses it to tell when two runners sample one
+// database, and a made-up name would hide that.
 func runnerName() string {
 	name, err := os.Hostname()
 	if err != nil {

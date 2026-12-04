@@ -17,17 +17,14 @@ type Tablespace struct {
 }
 
 // tablespaceSQL lists the tablespaces outside the data directory, with their
-// locations. Read every M3 poll and once per deep dive: a tablespace can be
-// created while the server runs, and the list is tiny. pg_tablespace_location
-// needs no grant - the matrix shows it for a LOGIN-only role.
+// locations. pg_tablespace_location needs no grant, so a LOGIN-only role can run it.
 const tablespaceSQL = `SELECT spcname::text, pg_tablespace_location(oid)
 FROM pg_catalog.pg_tablespace
 WHERE pg_tablespace_location(oid) <> ''
 ORDER BY spcname`
 
-// readTablespaces is shared by the M3 poll's disk reading and pg_metadata.txt's
-// location block, so the two can never disagree about which volumes are the
-// database's.
+// readTablespaces returns the tablespaces tablespaceSQL lists, for
+// pg_metadata.txt's location block.
 func readTablespaces(ctx context.Context, q RowQuerier) ([]Tablespace, error) {
 	ctx, cancel := statementContext(ctx)
 	defer cancel()

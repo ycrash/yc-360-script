@@ -736,11 +736,13 @@ pin the rule below against the driver text that motivates it.
   `pg_nondefault_settings.txt`, `pg_memory.txt`, `pg_capacity.txt`,
   `pg_bloat.txt`, `pg_index_usage.txt`, `pg_tablespaces.txt`,
   `pg_slow_queries.txt` and `pg_explain.txt`, whose plan blocks are its sample
-  blocks. Their preamble and closing block, `pg_explain.txt`'s summaries, its
-  unclaimed logged plans and its disabled marker, and every block of
-  `pg_metadata.txt`, `pg_catalog_map.txt`, the four log tails and `pg_m3.txt`
-  keep one line. On each line the spec's keys come first, in the spec's order,
-  and ours after them. The capture line is the same on every sample block of a
+  blocks. The M3 sample, `pg_m3.txt`, writes every block between its opening
+  and closing lines the same way. The periodic files' preamble and closing
+  block, `pg_explain.txt`'s summaries, its unclaimed logged plans and its
+  disabled marker, `pg_m3.txt`'s opening and closing lines, and every block of
+  `pg_metadata.txt`, `pg_catalog_map.txt` and the four log tails keep one line.
+  On each line the spec's keys come first, in the spec's order, and ours after
+  them. The capture line is the same on every sample block of a
   file: `capture_id` is one UUID for the whole run, the same in every file;
   `target_id` names the target; `engine_version` is the server's
   `server_version_num`, read when the connection is identified, and empty if that
@@ -911,8 +913,12 @@ the other eleven to `v=2`, on every one of their blocks: a sample block's header
 became two lines, its `sample=` became `sample_id=`, and `truncated=` moved from
 among the collector's keys to the sample line's fixed ones, where it is now on
 every sample block. A reader of the earlier version reads the capture line as a
-block of its own and finds no `sample=`. `pg_metadata.txt`, `pg_catalog_map.txt`,
-the four log tails and `pg_m3.txt` did not change and are `v=1`.
+block of its own and finds no `sample=`. `pg_metadata.txt`, `pg_catalog_map.txt`
+and the four log tails did not change and are `v=1`.
+
+`pg_m3.txt` is `v=1` in its present layout, an opening line, blocks with two
+header lines each, and a closing line. It replaced a layout of one block that
+no release wrote, so the version did not change.
 
 `pg_capacity.txt` went to `v=4` when its connection block,
 `source=pg_stat_activity_by_app`, left the file: the server counts connections

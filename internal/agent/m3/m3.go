@@ -90,7 +90,7 @@ func (m3 *M3App) RunSingle() error {
 	timestamp := now.Format("2006-01-02T15-04-05")
 
 	// Database monitoring: no application target, so no process found is expected.
-	// Only postgres: is polled; mysql: with -m3 is refused before the loop.
+	// Only postgres: is sampled; mysql: with -m3 is refused before the loop.
 	dbMonitoring := config.GlobalConfig.DBTargetConfigured()
 
 	pids, err := capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)
@@ -798,7 +798,7 @@ Resp: %s
 }
 
 func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name map[int]string) (err error) {
-	pids, tags, timestamps, captureDB, err := ParseM3FinResponse(resp)
+	pids, tags, timestamps, err := ParseM3FinResponse(resp)
 	if err != nil {
 		logger.Log("WARNING: Get PID from ParseJsonResp failed, %s", err)
 		return
@@ -830,15 +830,6 @@ func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name m
 		}
 	}
 
-	// Runs inside the cycle lock, like the pid captures below: a database capture
-	// takes captureDuration, so it delays the next cycle by its own length and two
-	// can never overlap.
-	if captureDB {
-		logger.Log("Running the database capture the server asked for.")
-
-		ondemand.ProcessDatabase(config.GlobalConfig.HeapDump, tmp, ondemand.CaptureOptions{Dir: captureDir})
-	}
-
 	_, err = ondemand.ProcessPids(pids, pid2Name, config.GlobalConfig.HeapDump, tmp, timestamps, opts)
 	return
 }
@@ -850,12 +841,7 @@ type M3FinResponse struct {
 	Timestamps []string
 }
 
-// captureDBAction asks for a database capture. It takes no argument: one run
-// monitors one database, so the target is the agent's own configuration. The name
-// is a placeholder until the receiver assigns one.
-const captureDBAction = "capture db"
-
-func ParseM3FinResponse(resp []byte) (pids []int, tags []string, timestamps []string, captureDB bool, err error) {
+func ParseM3FinResponse(resp []byte) (pids []int, tags []string, timestamps []string, err error) {
 	// Init empty slice instead of []int(nil)
 	pids = []int{}
 	tags = []string{}
@@ -878,11 +864,6 @@ func ParseM3FinResponse(resp []byte) (pids []int, tags []string, timestamps []st
 	}
 
 	for _, s := range r.Actions {
-		if strings.TrimSpace(s) == captureDBAction {
-			captureDB = true
-			continue
-		}
-
 		if strings.HasPrefix(s, "capture ") {
 			ss := strings.Split(s, " ")
 			if len(ss) == 2 {

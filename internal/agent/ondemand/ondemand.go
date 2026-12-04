@@ -162,7 +162,6 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 // ProcessDatabase runs the database capture for the configured target. There is no
 // pid to pass: one run monitors one database, so the target is the configuration
 // itself, and PID 0 is the same no-process capture a one-shot database run takes.
-// opts passes on, so M3 can name the directory of its cycle.
 func ProcessDatabase(hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
 	if !config.GlobalConfig.DBTargetConfigured() {
 		logger.Log("No postgres: or mysql: block is configured, no action needed.")

@@ -230,7 +230,7 @@ const m3DocsHint = "See https://docs.ycrash.io/yc-360/launch-modes/m3-mode.html"
 func validateM3() error {
 	// The yCrash server only acts on the PIDs these tokens match, so without
 	// them M3 would upload host data forever and never capture an application.
-	// Database monitoring polls the database block's target instead, and
+	// Database monitoring samples the database block's target instead, and
 	// agent.Run refuses tokens alongside a database block.
 	if len(config.GlobalConfig.ProcessTokens) == 0 && !config.GlobalConfig.DBTargetConfigured() {
 		return invalidArg("M3 mode needs at least one process token to know which application to monitor. Add -processTokens (for example -processTokens java) or processTokens: in the YAML config file. %s", m3DocsHint)

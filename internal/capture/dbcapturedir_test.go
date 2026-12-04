@@ -29,17 +29,6 @@ func TestDatabaseCapturesWriteUnderTheCaptureDir(t *testing.T) {
 		assertNothingWritten(t, workingDir)
 	})
 
-	t.Run("postgres m3", func(t *testing.T) {
-		workingDir := chdirToCaptureDir(t)
-		dir := t.TempDir()
-
-		_, err := (&PostgresM3{Target: unreachablePostgres(t)}).Run(CaptureContext{Dir: dir})
-		require.NoError(t, err)
-
-		assert.FileExists(t, filepath.Join(dir, postgresM3OutputPath))
-		assertNothingWritten(t, workingDir)
-	})
-
 	t.Run("mysql", func(t *testing.T) {
 		workingDir := chdirToCaptureDir(t)
 		dir := t.TempDir()
