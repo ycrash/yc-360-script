@@ -2,6 +2,7 @@ package m3
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -153,6 +154,66 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 	assert.Equal(t, string(body), string(written), "the file is what was uploaded")
 
 	assert.Empty(t, srv.Violations(), "the password reaches the server nowhere, and every request is as the server expects")
+}
+
+// farFromUTC is 14 hours from UTC, so a ts= written in a zone other than the one the
+// agent names fails on any machine, including one set to UTC.
+const farFromUTC = "Pacific/Kiritimati"
+
+func TestAScheduledM3DatabaseCycleSendsItsScheduledStartAndTheCyclesSkipped(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
+	monitorUnreachableDatabase(t, srv)
+
+	t.Setenv("TZ", farFromUTC)
+
+	clock := &fakeClock{t: t, now: processStart}
+	cycles := newTestSchedule(clock)
+	app := NewM3App()
+	logs := captureLogEntries(t)
+
+	require.NoError(t, app.runCycle(cycles.next()))
+	assert.Empty(t, messagesContaining(logs(), "Skipped"))
+
+	clock.advance(time.Minute + 30*time.Second)
+	require.NoError(t, app.runCycle(cycles.next()))
+
+	assert.Equal(t, []string{"warn: Skipped 1 scheduled cycle: a database cycle starts only at its scheduled time, " +
+		"every 1m0s, and the cycle before was still running, the machine was paused, or the clock moved forward. " +
+		"The sample counts them in cycles_skipped=."}, messagesContaining(logs(), "Skipped"))
+
+	first := time.Date(2026, 12, 4, 9, 12, 1, 0, time.UTC)
+	want := []struct {
+		at      time.Time
+		skipped int
+	}{
+		{first, 0},
+		{first.Add(2 * time.Minute), 1},
+	}
+
+	var samples, fins []fakeserver.Request
+	for _, r := range srv.Requests() {
+		if r.Path == string(fakeserver.M3Fin) {
+			fins = append(fins, r)
+		} else {
+			samples = append(samples, r)
+		}
+	}
+
+	require.Len(t, samples, len(want))
+	require.Len(t, fins, len(want))
+
+	for i, w := range want {
+		assert.True(t, urlTS(t, samples[i].Query).Equal(w.at), "the sample's ts= is the scheduled start: %s", samples[i].Query.Get("ts"))
+		assert.Equal(t, samples[i].Query.Get("ts"), fins[i].Query.Get("ts"), "one ts= for the cycle")
+
+		body, err := samples[i].Body()
+		require.NoError(t, err)
+
+		assert.True(t, openingTS(t, string(body)).Equal(w.at), "the opening line's ts= is the scheduled start:\n%s", body)
+		assert.Contains(t, string(body), fmt.Sprintf(" cycles_skipped=%d ", w.skipped))
+	}
+
+	assert.Empty(t, srv.Violations())
 }
 
 // withoutTop skips top, which takes 40 seconds; df goes to the endpoint top uses.

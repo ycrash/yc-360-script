@@ -371,7 +371,7 @@ func TestValidateMySQL(t *testing.T) {
 	assert.ErrorIs(t, validate(), ErrInvalidArgumentCantContinue)
 }
 
-func TestValidateRefusesAShortM3FrequencyForDatabaseMonitoring(t *testing.T) {
+func TestValidateRefusesAShortOrFractionalM3FrequencyForDatabaseMonitoring(t *testing.T) {
 	saved := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = saved })
 
@@ -400,6 +400,13 @@ func TestValidateRefusesAShortM3FrequencyForDatabaseMonitoring(t *testing.T) {
 
 	config.GlobalConfig = monitoring(40 * time.Second)
 	assert.NoError(t, validate(), "database monitoring accepts 40s, the shortest period it allows")
+
+	config.GlobalConfig = monitoring(40*time.Second + 500*time.Millisecond)
+	invalidArgReason = ""
+
+	assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+	assert.Contains(t, invalidArgReason, "40.5s is not a whole number of seconds")
+	assert.Contains(t, invalidArgReason, "m3Frequency: 1m")
 
 	app := monitoring(20 * time.Second)
 	app.Postgres = nil

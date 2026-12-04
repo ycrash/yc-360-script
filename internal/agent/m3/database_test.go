@@ -30,12 +30,14 @@ type fakeSampler struct {
 	err     error
 
 	cycles   []time.Time
+	skipped  []int
 	uploaded []bool
 }
 
-func (s *fakeSampler) Sample(_ context.Context, at time.Time, _ int, w io.Writer) (dbcore.SampleResult, error) {
+func (s *fakeSampler) Sample(_ context.Context, at time.Time, skipped int, w io.Writer) (dbcore.SampleResult, error) {
 	result := s.results[len(s.cycles)]
 	s.cycles = append(s.cycles, at)
+	s.skipped = append(s.skipped, skipped)
 
 	if s.err != nil {
 		return result, s.err
@@ -103,11 +105,12 @@ func TestDatabaseSampleTellsTheSamplerHowItsUploadWasAnswered(t *testing.T) {
 	dir := t.TempDir()
 
 	at := time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC)
-	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at)
-	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at.Add(time.Minute))
+	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at, 0)
+	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at.Add(2*time.Minute), 1)
 
 	assert.Equal(t, []bool{false, true}, sampler.uploaded, "a 500, then a 200")
-	assert.Equal(t, []time.Time{at, at.Add(time.Minute)}, sampler.cycles)
+	assert.Equal(t, []time.Time{at, at.Add(2 * time.Minute)}, sampler.cycles)
+	assert.Equal(t, []int{0, 1}, sampler.skipped)
 
 	for _, r := range srv.Requests() {
 		assert.Equal(t, "pgM3", r.DT)
@@ -135,7 +138,7 @@ func TestDatabaseSampleThatCouldNotBeWrittenIsNotSent(t *testing.T) {
 
 	logs := captureLogEntries(t)
 
-	onHost := testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	onHost := testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 
 	assert.True(t, onHost, "the same-host answer is still returned")
 	assert.Equal(t, []bool{false}, sampler.uploaded)
@@ -152,7 +155,7 @@ func TestDatabaseSampleIntoADirectoryThatIsGoneIsNotSent(t *testing.T) {
 
 	logs := captureLogEntries(t)
 
-	testDatabase(sampler).sample(filepath.Join(t.TempDir(), "gone"), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	testDatabase(sampler).sample(filepath.Join(t.TempDir(), "gone"), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 
 	assert.Equal(t, []bool{false}, sampler.uploaded)
 	assert.Empty(t, srv.Requests())
@@ -181,6 +184,10 @@ func captureLogEntries(t *testing.T) func() []logEntry {
 		var entries []logEntry
 
 		for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+
 			var entry logEntry
 			require.NoError(t, json.Unmarshal([]byte(line), &entry), line)
 			entries = append(entries, entry)
@@ -218,7 +225,7 @@ func TestDatabaseSampleDescribesTheSameHostAnswerWhenItChanges(t *testing.T) {
 	db := testDatabase(sampler)
 	logs := captureLogEntries(t)
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 	first := logs()
 
 	assert.Equal(t, []string{
@@ -231,14 +238,14 @@ func TestDatabaseSampleDescribesTheSameHostAnswerWhenItChanges(t *testing.T) {
 	assert.Equal(t, []string{"info: pg_m3.txt: target_id=orders-primary status=complete agent_on_db_host=no reason=pid_absent sent=true"},
 		messagesContaining(first, "pg_m3.txt:"))
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 	second := logs()
 
 	assert.Empty(t, messagesContaining(second, "agentOnDbHost"), "the same answer is not described again")
 	assert.Empty(t, messagesContaining(second, "Host"))
 	assert.Len(t, messagesContaining(second, "pg_m3.txt:"), 1, "each cycle says how its sample went")
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 	third := logs()
 
 	assert.Equal(t, []string{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
@@ -262,7 +269,7 @@ func TestDatabaseSampleReportsARefusedConnectionTheSamplerPassesOn(t *testing.T)
 	sampler := &fakeSampler{results: []dbcore.SampleResult{refused}, file: "x\n"}
 	logs := captureLogEntries(t)
 
-	testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 
 	assert.Equal(t, []string{
 		"error: PostgreSQL connection failed: nothing is accepting connections at db:5433. Each cycle tries again; " +
@@ -284,12 +291,12 @@ func TestDatabaseSampleSaysWhenAMeasurementReplacesAgentOnDbHost(t *testing.T) {
 	db := testDatabase(sampler)
 	logs := captureLogEntries(t)
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 	assert.Equal(t, []string{
 		"info: Sending host data each cycle: agentOnDbHost is set, and no check has yet measured which machine runs the database.",
 	}, messagesContaining(logs(), "host data"), "agentOnDbHost answered: nothing was confirmed")
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 	assert.Equal(t, []string{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
 		messagesContaining(logs(), "host data"))
 }
@@ -309,7 +316,7 @@ func TestDatabaseSampleReportsEveryLostConnection(t *testing.T) {
 	logs := captureLogEntries(t)
 
 	for range 3 {
-		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now())
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
 	}
 
 	lostLine := "warn: PostgreSQL connection lost: FATAL: terminating connection due to administrator command " +

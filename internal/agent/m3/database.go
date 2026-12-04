@@ -59,13 +59,13 @@ func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database 
 	}
 }
 
-// sample takes the cycle's sample, scheduled for at, writes it into dir and uploads
-// it to endpoint. It reports whether this machine is the database's host, which
-// decides whether the cycle sends host data.
-func (d *database) sample(dir, endpoint string, at time.Time) bool {
+// sample takes the cycle's sample, scheduled for at with skipped cycles since the one
+// before, writes it into dir and uploads it to endpoint. It reports whether this
+// machine is the database's host, which decides whether the cycle sends host data.
+func (d *database) sample(dir, endpoint string, at time.Time, skipped int) bool {
 	var file bytes.Buffer
 
-	result, err := d.sampler.Sample(context.Background(), at, 0, &file)
+	result, err := d.sampler.Sample(context.Background(), at, skipped, &file)
 
 	d.describeConnection(result)
 	d.describeSameHost(result)

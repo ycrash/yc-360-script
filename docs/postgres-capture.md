@@ -346,16 +346,33 @@ options:
 ./yc -c db.yaml -m3 -s <server> -k <key>
 ```
 
-**Set `m3Frequency: 1m` in the file.** After each cycle the agent waits
-`m3Frequency` before it starts the next. The default, `3m`, is the one
-application monitoring uses. With a `postgres:` block the value must be at least
-`40s`; a shorter one is refused at startup:
+**Set `m3Frequency: 1m` in the file.** It is the period between samples: the
+first cycle starts at the next whole second after the agent starts, and each
+later one a whole number of periods after it, however long the cycle before
+took. The default, `3m`, is the one application monitoring uses, where the agent
+instead waits `m3Frequency` after each cycle ends. With a `postgres:` block the
+value must be at least `40s` and a whole number of seconds; any other is refused
+at startup:
 
 ```
 ERR  20s is too short an m3Frequency for database monitoring. With a postgres:
      block it must be at least 40s, and 1m is recommended: set m3Frequency: 1m in
      the configuration file.
 ```
+
+**A cycle still running at the next one's time skips it.** A cycle starts only
+at its scheduled time. If the cycle before is still running then, the agent
+skips that start and waits for the following one; the same goes for starts
+that pass while the machine is paused or when its clock moves forward. The
+console warns, and the next sample counts the skipped cycles in
+`cycles_skipped=`. A slow database or yCrash server lengthens a cycle: each
+upload and the cycle's closing call may take up to `httpClientTimeout`, 60
+seconds by default. On the database's host `top` alone takes 40 seconds, so at
+`40s` every other cycle is skipped there; `1m` leaves room. When the clock moves
+back, the agent waits until it reaches the next scheduled start, so no sample is
+dated before one already sent, and warns when that is more than a period away.
+It reads the clock at least once a period while it waits, so it notices within
+a period when the clock is put right, and goes on from the next scheduled start.
 
 **What each cycle sends:**
 

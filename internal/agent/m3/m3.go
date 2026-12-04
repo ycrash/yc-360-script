@@ -73,28 +73,45 @@ func (m3 *M3App) Shutdown() {
 	}
 }
 
+// RunLoop runs a cycle every m3Frequency. An application installation waits
+// m3Frequency after each cycle ends; a database installation starts its cycles on a
+// fixed clock, so that m3Frequency is the period between its samples.
 func (m3 *M3App) RunLoop() {
+	if m3.database == nil {
+		for {
+			m3.RunSingle()
+			time.Sleep(config.GlobalConfig.M3Frequency.Duration())
+		}
+	}
+
+	cycles := newSchedule(config.GlobalConfig.M3Frequency.Duration())
 	for {
-		m3.RunSingle()
-		time.Sleep(config.GlobalConfig.M3Frequency.Duration())
+		m3.runCycle(cycles.next())
 	}
 }
 
+// RunSingle runs one cycle, now.
 func (m3 *M3App) RunSingle() error {
-	logger.Debug().Msgf("M3App.RunSingle: running M3 capture")
+	return m3.runCycle(time.Now().Truncate(time.Second), 0)
+}
+
+// runCycle runs the cycle scheduled for at, with skipped cycles since the one before.
+// at is the cycle's ts= on every request.
+func (m3 *M3App) runCycle(at time.Time, skipped int) error {
+	logger.Debug().Msgf("M3App.runCycle: running M3 capture")
 
 	m3.runLock.Lock()
 	defer m3.runLock.Unlock()
 
-	now, timezone := common.GetAgentCurrentTime()
-	timestamp := now.Format("2006-01-02T15-04-05")
+	at, timezone := common.InAgentTimeZone(at)
+	timestamp := at.Format("2006-01-02T15-04-05")
 
 	// Database monitoring: no application target, so no process found is expected.
 	// Only postgres: is sampled; mysql: with -m3 is refused before the loop.
 	dbMonitoring := config.GlobalConfig.DBTargetConfigured()
 
 	pids, err := capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)
-	logger.Debug().Msgf("M3App.RunSingle: got process IDs: %v", pids)
+	logger.Debug().Msgf("M3App.runCycle: got process IDs: %v", pids)
 
 	if err != nil {
 		logger.Warn().Msgf("Couldn't list the running processes to match processTokens: %v. Checking again in %s.",
@@ -118,7 +135,7 @@ func (m3 *M3App) RunSingle() error {
 			return err
 		}
 
-		logger.Debug().Msgf("M3App.RunSingle: about to create and change directory to %s", captureDir)
+		logger.Debug().Msgf("M3App.runCycle: about to create and change directory to %s", captureDir)
 
 		{
 			err = os.Mkdir(captureDir, 0777)
@@ -155,12 +172,12 @@ func (m3 *M3App) RunSingle() error {
 			defer os.Chdir(dir)
 		}
 
-		logger.Debug().Msgf("M3App.RunSingle: successfully changed directory to %s", captureDir)
+		logger.Debug().Msgf("M3App.runCycle: successfully changed directory to %s", captureDir)
 	}
 
 	// Capture
 	{
-		logger.Debug().Msgf("M3App.RunSingle: about to call captureAndTransmit")
+		logger.Debug().Msgf("M3App.runCycle: about to call captureAndTransmit")
 
 		endpoint := GetM3ReceiverEndpoint(timestamp, timezone)
 
@@ -168,7 +185,7 @@ func (m3 *M3App) RunSingle() error {
 		// data is sent. Its opening line's ts= is the instant the cycle's ts= names.
 		hostAllowed := true
 		if m3.database != nil {
-			hostAllowed = m3.database.sample(cctx.Dir, endpoint, now.Truncate(time.Second))
+			hostAllowed = m3.database.sample(cctx.Dir, endpoint, at, skipped)
 		} else if dbMonitoring {
 			// Not established as the database's host.
 			hostAllowed = false
@@ -179,7 +196,7 @@ func (m3 *M3App) RunSingle() error {
 
 	// Finish
 	{
-		logger.Debug().Msgf("M3App.RunSingle: about to call fin endpoint")
+		logger.Debug().Msgf("M3App.runCycle: about to call fin endpoint")
 
 		var targetID string
 		if m3.database != nil {
