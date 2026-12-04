@@ -80,7 +80,11 @@ type SameHostBlock[Q, E any] struct {
 	RunnerHealth func() (load1, agentCPUPercent string)
 
 	measured bool
-	onDBHost bool
+
+	// answer is the last Read's answer, and contradicted whether a measured no
+	// overrode DeclaredOnDBHost in it.
+	answer       SameHostAnswer
+	contradicted bool
 }
 
 // Info implements SampleBlock.
@@ -108,7 +112,8 @@ func (b *SameHostBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], body io.W
 		answer.OnDBHost, answer.By, answer.Reason = OnDBHostYes, OnDBHostByConfigured, ""
 	}
 
-	b.onDBHost = answer.OnDBHost == OnDBHostYes
+	b.answer = answer
+	b.contradicted = b.DeclaredOnDBHost && answer.OnDBHost == OnDBHostNo
 
 	fields := b.fields(answer)
 	header.Rows = len(fields)
@@ -119,8 +124,10 @@ func (b *SameHostBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], body io.W
 // fields are the block's rows. The runner's own load and CPU are written only where
 // host data is not sent.
 func (b *SameHostBlock[Q, E]) fields(answer SameHostAnswer) []Field {
+	onDBHost := answer.OnDBHost == OnDBHostYes
+
 	hostArtifacts := HostArtifactsSkipped
-	if b.onDBHost {
+	if onDBHost {
 		hostArtifacts = HostArtifactsCaptured
 	}
 
@@ -131,10 +138,10 @@ func (b *SameHostBlock[Q, E]) fields(answer SameHostAnswer) []Field {
 		{"agent_on_db_host_evidence", answer.Evidence},
 		{"agent_on_db_host_reason", answer.Reason},
 		{"host_artifacts", hostArtifacts},
-		{"host_metrics_available", strconv.FormatBool(b.onDBHost)},
+		{"host_metrics_available", strconv.FormatBool(onDBHost)},
 	}
 
-	if !b.onDBHost {
+	if !onDBHost {
 		load1, cpu := b.runnerHealth()
 		fields = append(fields, Field{"runner_load1", load1}, Field{"agent_cpu_pct", cpu})
 	}

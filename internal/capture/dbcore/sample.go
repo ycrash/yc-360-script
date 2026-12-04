@@ -34,6 +34,14 @@ type ConditionalBlock[Q, E any] interface {
 	Applies(c Cycle[Q, E]) bool
 }
 
+// UploadListener is a block that must know whether the server received the sample it
+// was read into, such as one that sends a text until the server has it.
+type UploadListener interface {
+	// Uploaded is told how that sample's upload was answered: ok when the server
+	// answered 200. run is the sample's run state, nil once the run has ended.
+	Uploaded(run *RunState, ok bool)
+}
+
 // BlockInfo is what a cycle knows of a block before reading it.
 type BlockInfo struct {
 	// Source is source= on the block's sample line, and its name in blocks_not_read=.
@@ -77,10 +85,21 @@ type SampleResult struct {
 	// refusal is new.
 	Report *ConnectReport
 
-	// OnDBHost is the same-host block's answer: the cycle sends host data only where
-	// it is true.
-	OnDBHost bool
+	// SameHost is the same-host block's answer, as the sample writes it.
+	SameHost SameHostAnswer
+
+	// DeclarationContradicted reports that agentOnDbHost is set and the same-host
+	// check measured no.
+	DeclarationContradicted bool
+
+	// listeners are the blocks read into the sample that are told how its upload
+	// was answered.
+	listeners []UploadListener
 }
+
+// OnDBHost reports whether the agent runs on the database's host: the cycle sends
+// host data only where it does.
+func (r SampleResult) OnDBHost() bool { return r.SameHost.OnDBHost == OnDBHostYes }
 
 // blocksRead is what reading a cycle's blocks found.
 type blocksRead struct {
@@ -90,7 +109,10 @@ type blocksRead struct {
 	// readSucceeded reports whether a read of the database came back OK.
 	readSucceeded bool
 
-	onDBHost bool
+	sameHost     SameHostAnswer
+	contradicted bool
+
+	listeners []UploadListener
 }
 
 // Sample runs the cycle scheduled for at, with skipped cycles since the one before,
@@ -112,10 +134,12 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 	}
 
 	result := SampleResult{
-		CycleResult: cycleResult,
-		CaptureID:   cycle.Sample.CaptureID,
-		Report:      cycle.Report,
-		OnDBHost:    read.onDBHost,
+		CycleResult:             cycleResult,
+		CaptureID:               cycle.Sample.CaptureID,
+		Report:                  cycle.Report,
+		SameHost:                read.sameHost,
+		DeclarationContradicted: read.contradicted,
+		listeners:               read.listeners,
 	}
 
 	if readErr != nil {
@@ -137,6 +161,16 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 	_, err := w.Write(file.Bytes())
 
 	return result, err
+}
+
+// Uploaded tells the blocks read into result's sample how its upload was answered:
+// ok when the server answered 200.
+func (s *Sampler[Q, E]) Uploaded(result SampleResult, ok bool) {
+	run := s.Monitor.RunState(result.CaptureID)
+
+	for _, listener := range result.listeners {
+		listener.Uploaded(run, ok)
+	}
 }
 
 func (s *Sampler[Q, E]) writeOpening(w io.Writer, cycle Cycle[Q, E]) error {
@@ -199,7 +233,12 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E], w io.
 		}
 
 		if sameHost, ok := block.(*SameHostBlock[Q, E]); ok {
-			read.onDBHost = sameHost.onDBHost
+			read.sameHost, read.contradicted = sameHost.answer, sameHost.contradicted
+		}
+
+		// A block whose body was dropped sent nothing, so it is not told of the upload.
+		if listener, ok := block.(UploadListener); ok && readErr == nil {
+			read.listeners = append(read.listeners, listener)
 		}
 
 		if err := WriteSampleHeader(w, s.Monitor.Engine.Name, s.Monitor.Engine.location(cycle.Sample),

@@ -245,7 +245,7 @@ func TestSamplerRefusedForWantOfASlot(t *testing.T) {
 
 	assert.Equal(t, golden(t, "pg_m3_connect_failed.txt"), file)
 	assert.Equal(t, StatusConnectFailed, result.Status)
-	assert.False(t, result.OnDBHost)
+	assert.False(t, result.OnDBHost())
 	require.NotNil(t, result.Report)
 	assert.Contains(t, result.Report.Message("PostgreSQL"), "Each cycle tries again")
 }
@@ -257,7 +257,7 @@ func TestSamplerOffTheDatabasesHost(t *testing.T) {
 		testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
 
 	assert.Equal(t, golden(t, "pg_m3_off_host.txt"), file)
-	assert.False(t, result.OnDBHost, "the backend is not among this machine's processes")
+	assert.False(t, result.OnDBHost(), "the backend is not among this machine's processes")
 	assert.Equal(t, 1, conn.sameHostReads)
 }
 
@@ -276,7 +276,7 @@ func TestSamplerOnTheDatabasesHost(t *testing.T) {
 
 	result, file := sampleOnce(t, context.Background(), sampler)
 
-	assert.True(t, result.OnDBHost)
+	assert.True(t, result.OnDBHost())
 	assert.Equal(t, "on", title, "the inspector is told the server's update_process_title")
 	assert.Contains(t, file, "\nagent_on_db_host,yes\nagent_on_db_host_by,backend_pid\nagent_on_db_host_evidence,\n"+
 		"agent_on_db_host_reason,\nhost_artifacts,captured\nhost_metrics_available,true\ndeep_capture_running,false\n")
@@ -288,7 +288,7 @@ func TestSamplerSameHostCheckThatRunsOutOfTime(t *testing.T) {
 
 	result, file := sampleOnce(t, shortContext(t), testSamplerWith(testSamplerOptions(), connectTo(newFakeM3Conn()), sys))
 
-	assert.False(t, result.OnDBHost)
+	assert.False(t, result.OnDBHost())
 	assert.Contains(t, file, "\nagent_on_db_host,unknown\nagent_on_db_host_by,\nagent_on_db_host_evidence,\n"+
 		"agent_on_db_host_reason,probe_timeout\n")
 }
@@ -305,7 +305,7 @@ func TestSamplerSameHostFactsUnread(t *testing.T) {
 		"error=\"ERROR: canceling statement due to statement timeout (SQLSTATE 57014)\" ts=")
 	assert.Contains(t, file, "\nagent_on_db_host,unknown\nagent_on_db_host_by,\nagent_on_db_host_evidence,\n"+
 		"agent_on_db_host_reason,backend_pid_unread\n", "an unread server address is no evidence")
-	assert.False(t, result.OnDBHost)
+	assert.False(t, result.OnDBHost())
 }
 
 func TestSamplerDeclaredOnDBHostAnswersARefusedCycle(t *testing.T) {
@@ -314,7 +314,7 @@ func TestSamplerDeclaredOnDBHostAnswersARefusedCycle(t *testing.T) {
 
 	result, file := sampleOnce(t, context.Background(), testSamplerWith(opts, refusedForWantOfASlot, baseInspector()))
 
-	assert.True(t, result.OnDBHost, "nothing measured in this process, so agentOnDbHost answers")
+	assert.True(t, result.OnDBHost(), "nothing measured in this process, so agentOnDbHost answers")
 	assert.Contains(t, file, "\nagent_on_db_host,yes\nagent_on_db_host_by,configured\n")
 }
 

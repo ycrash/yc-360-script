@@ -86,7 +86,7 @@ func TestSameHostBlockWithNoConnectionSaysSoAndSendsTheRunnersHealth(t *testing.
 	), sameHostBlockOf(t, file))
 
 	assert.Zero(t, sameHost.checks, "no connection to check over")
-	assert.False(t, result.OnDBHost)
+	assert.False(t, result.OnDBHost())
 }
 
 func TestSameHostBlockOnTheDatabasesHostLeavesTheRunnersHealthOut(t *testing.T) {
@@ -109,7 +109,7 @@ func TestSameHostBlockOnTheDatabasesHostLeavesTheRunnersHealthOut(t *testing.T) 
 		"deep_capture_started,",
 	), sameHostBlockOf(t, file))
 
-	assert.True(t, result.OnDBHost, "the answer decides whether the cycle sends host data")
+	assert.True(t, result.OnDBHost(), "the answer decides whether the cycle sends host data")
 	assert.Equal(t, StatusPartial, result.Status, "the check is not one of the sample's reads")
 }
 
@@ -123,7 +123,7 @@ func TestSameHostBlockCheckThatCouldNotReadTheConnectionIsAnError(t *testing.T) 
 	assert.Contains(t, block, " source=agent start_ts=2026-10-27T09:01:00.001Z end_ts=2026-10-27T09:01:00.002Z duration_ms=1 status=ERROR rows=11 truncated=false scope=cluster error=\"ERROR: canceling statement due to statement timeout, password <redacted> (SQLSTATE 57014)\" ts=")
 	assert.Contains(t, block, "\nagent_on_db_host_reason,backend_pid_unread\n", "the rows are still written")
 	assert.Contains(t, block, "\nrunner_load1,0.42\n")
-	assert.False(t, result.OnDBHost)
+	assert.False(t, result.OnDBHost())
 }
 
 func TestSameHostBlockWritesTheStatusTheCheckGaveItsFailedRead(t *testing.T) {
@@ -166,21 +166,27 @@ func TestSameHostBlockDeclarationAnswersOnlyUntilSomethingIsMeasured(t *testing.
 	sampler := samplerWithSameHostBlock(tm, sameHost)
 
 	refused, file := sample(t, sampler, cycleStart(1), 0)
-	assert.True(t, refused.OnDBHost, "nothing measured yet, so the declaration answers")
+	assert.True(t, refused.OnDBHost(), "nothing measured yet, so the declaration answers")
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostYes, By: OnDBHostByConfigured}, refused.SameHost)
 	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host,yes\nagent_on_db_host_by,configured\nagent_on_db_host_evidence,\nagent_on_db_host_reason,\nhost_artifacts,captured\n")
 
 	unknown, file := sample(t, sampler, cycleStart(2), 0)
-	assert.True(t, unknown.OnDBHost, "a measured unknown leaves the declaration in force")
+	assert.True(t, unknown.OnDBHost(), "a measured unknown leaves the declaration in force")
 	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host,yes\nagent_on_db_host_by,configured\nagent_on_db_host_evidence,client_socket\nagent_on_db_host_reason,\n")
 
+	assert.False(t, unknown.DeclarationContradicted)
+
 	measuredNo, file := sample(t, sampler, cycleStart(3), 0)
-	assert.False(t, measuredNo.OnDBHost, "a measurement beats the declaration")
+	assert.False(t, measuredNo.OnDBHost(), "a measurement beats the declaration")
+	assert.True(t, measuredNo.DeclarationContradicted)
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostNo, Reason: "pid_absent"}, measuredNo.SameHost)
 	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host,no\nagent_on_db_host_by,\nagent_on_db_host_evidence,\nagent_on_db_host_reason,pid_absent\n")
 
 	tm.conns[0].lost = true
 
 	refusedAgain, file := sample(t, sampler, cycleStart(4), 0)
-	assert.False(t, refusedAgain.OnDBHost, "once a no was measured, the declaration no longer answers")
+	assert.False(t, refusedAgain.OnDBHost(), "once a no was measured, the declaration no longer answers")
+	assert.False(t, refusedAgain.DeclarationContradicted, "nothing was measured in this cycle")
 	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host,unknown\nagent_on_db_host_by,\nagent_on_db_host_evidence,\nagent_on_db_host_reason,no_connection\n")
 }
 
@@ -196,7 +202,7 @@ func TestSameHostBlockMeasuredYesAlsoEndsTheDeclaration(t *testing.T) {
 
 	result, file := sample(t, sampler, cycleStart(2), 0)
 
-	assert.False(t, result.OnDBHost, "the declaration counts only while nothing has been measured")
+	assert.False(t, result.OnDBHost(), "the declaration counts only while nothing has been measured")
 	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host_reason,no_connection\n")
 }
 

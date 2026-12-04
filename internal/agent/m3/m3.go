@@ -38,6 +38,9 @@ type M3App struct {
 	// runtimeMismatchLogged holds the PIDs already reported as not matching
 	// -appRuntime, so the error is logged once per PID rather than every cycle.
 	runtimeMismatchLogged map[int]bool
+
+	// database is the database this installation monitors; nil for an application's.
+	database *database
 }
 
 func NewM3App() *M3App {
@@ -49,13 +52,19 @@ func NewM3App() *M3App {
 		dotNetGCBaseDir = config.GlobalConfig.StoragePath
 	}
 
-	return &M3App{
+	app := &M3App{
 		appLogM3:             appLogM3,
 		accessLogM3:          accessLogM3,
 		AsyncDotNetGCCapture: capture.NewDotnetGCAsync(dotNetGCBaseDir),
 		dotnetGCReadySeen:    make(map[int]bool),
 		nodeGCTracker:        capture.NewNodeGCTracker(),
 	}
+
+	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
+		app.database = newPostgresDatabase(pg, config.GlobalConfig.M3Frequency.Duration())
+	}
+
+	return app
 }
 
 func (m3 *M3App) Shutdown() {
@@ -155,12 +164,11 @@ func (m3 *M3App) RunSingle() error {
 
 		endpoint := GetM3ReceiverEndpoint(timestamp, timezone)
 
-		// The poll runs first and is bounded. Its answer decides whether the
-		// host-scoped capture below runs at all, and where it does not, the poll
-		// already carries the runner-health rows that stand in for it.
+		// The database's sample comes first: its same-host answer decides whether host
+		// data is sent. Its opening line's ts= is the instant the cycle's ts= names.
 		hostAllowed := true
-		if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
-			hostAllowed = uploadPostgresM3(cctx, endpoint, pg)
+		if m3.database != nil {
+			hostAllowed = m3.database.sample(cctx.Dir, endpoint, now.Truncate(time.Second))
 		} else if dbMonitoring {
 			// Not established as the database's host.
 			hostAllowed = false
@@ -173,7 +181,12 @@ func (m3 *M3App) RunSingle() error {
 	{
 		logger.Debug().Msgf("M3App.RunSingle: about to call fin endpoint")
 
-		finEndpoint := GetM3FinEndpoint(timestamp, timezone, pids)
+		var targetID string
+		if m3.database != nil {
+			targetID = m3.database.targetID
+		}
+
+		finEndpoint := GetM3FinEndpoint(timestamp, timezone, pids, targetID)
 		resp, err := ondemand.RequestFin(finEndpoint)
 
 		if err != nil {
@@ -201,7 +214,9 @@ func GetM3ReceiverEndpoint(timestamp string, timezone string) string {
 	return fmt.Sprintf("%s/m3-receiver?%s", config.GlobalConfig.Server, GetM3CommonEndpointParameters(timestamp, timezone))
 }
 
-func GetM3FinEndpoint(timestamp string, timezone string, pids map[int]string) string {
+// GetM3FinEndpoint is the cycle's m3-fin URL. targetID is the id of the database the
+// installation monitors, empty for an application's.
+func GetM3FinEndpoint(timestamp string, timezone string, pids map[int]string, targetID string) string {
 	parameters := GetM3CommonEndpointParameters(timestamp, timezone)
 
 	if len(pids) > 0 {
@@ -222,13 +237,10 @@ func GetM3FinEndpoint(timestamp string, timezone string, pids map[int]string) st
 
 	parameters += "&cpuCount=" + strconv.Itoa(runtime.NumCPU())
 
-	// Names the database this run monitors, so the server can tell two runners
-	// polling one target apart - the agent cannot see the other runners. Escaped
-	// because a socket path or an IPv6 address would otherwise break the query.
-	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
-		parameters += "&target_host=" + url.QueryEscape(pg.Host) +
-			"&target_port=" + strconv.Itoa(pg.Port) +
-			"&target_database=" + url.QueryEscape(pg.Database)
+	// The database's id is what tells the server the cycle is a database's, and
+	// which one.
+	if targetID != "" {
+		parameters += "&target_id=" + url.QueryEscape(targetID)
 	}
 
 	/// append pod name and namespace in Kubernetes
@@ -259,26 +271,6 @@ func GetM3CommonEndpointParameters(timestamp string, timezone string) string {
 	parameters += "&timezoneID=" + timezoneBase64
 
 	return parameters
-}
-
-// uploadPostgresM3 takes the cycle's database reading and reports whether this
-// machine is confirmed to be the database's. Unlike the uploads around it, the
-// caller waits on this one: the host-scoped capture that follows is gated on the
-// answer.
-func uploadPostgresM3(cctx capture.CaptureContext, endpoint string, target *config.Postgres) bool {
-	capPostgresM3 := &capture.PostgresM3{Target: target}
-	chanPostgresM3 := capture.GoCapture(endpoint, capture.WrapRun(cctx, capPostgresM3))
-
-	result := <-chanPostgresM3
-	logger.Log(
-		`POSTGRES DATA
-Is transmission completed: %t
-Resp: %s
-
---------------------------------
-`, result.Ok, result.Msg)
-
-	return capPostgresM3.OnDBHost()
 }
 
 //nolint:unparam // error return kept for future error handling

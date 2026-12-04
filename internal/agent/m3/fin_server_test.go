@@ -1,9 +1,13 @@
 package m3
 
 import (
+	"encoding/base64"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const cyclePassword = "s3cr3t-do-not-log"
+const (
+	cyclePassword = "s3cr3t-do-not-log"
+	cycleTargetID = "orders-primary"
+)
 
 // monitorUnreachableDatabase monitors a port nothing listens on, against srv, from
 // a temporary directory: a cycle then runs end to end with no database or process.
@@ -39,8 +46,9 @@ func monitorUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
 	config.GlobalConfig.ApiKey = srv.APIKey()
 	config.GlobalConfig.VerifySSL = true
 	config.GlobalConfig.HttpClientTimeout = config.Duration(10 * time.Second)
+	config.GlobalConfig.M3Frequency = config.Duration(time.Minute)
 	config.GlobalConfig.Postgres = &config.Postgres{DBTarget: config.DBTarget{
-		ID: "orders-primary", Host: "127.0.0.1", Port: port, Database: "orders_db",
+		ID: cycleTargetID, Host: "127.0.0.1", Port: port, Database: "orders_db",
 		Username: "ycrash_monitor", Password: cyclePassword, CaptureDuration: &window,
 	}}
 
@@ -67,14 +75,14 @@ func uploadsTo(srv *fakeserver.Server, e fakeserver.Endpoint) map[string]int {
 // A refused /m3-fin carries an empty body, which the cycle skips as an empty
 // reply: the cycle succeeds, and nothing says the key was refused.
 func TestAnM3CycleReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{})
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
 	monitorUnreachableDatabase(t, srv)
 	config.GlobalConfig.ApiKey = "other@00000000-0000-0000-0000-000000000000"
 
 	assert.NoError(t, NewM3App().RunSingle())
 
 	requests := srv.Requests()
-	require.Len(t, requests, 2, "the cycle's reading, then its fin call")
+	require.Len(t, requests, 2, "the cycle's sample, then its fin call")
 
 	assert.Equal(t, string(fakeserver.M3Receiver), requests[0].Path)
 	assert.Equal(t, "pgM3", requests[0].DT)
@@ -93,6 +101,7 @@ func TestAnM3CycleRunsTheDatabaseCaptureTheServerAsksFor(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{
 		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture db"}}},
 		Secrets:    []string{cyclePassword},
+		TargetID:   cycleTargetID,
 	})
 	monitorUnreachableDatabase(t, srv)
 
@@ -104,7 +113,7 @@ func TestAnM3CycleRunsTheDatabaseCaptureTheServerAsksFor(t *testing.T) {
 
 	require.NoError(t, NewM3App().RunSingle())
 
-	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own reading")
+	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
 
 	deepDive := uploadsTo(srv, fakeserver.Receiver)
@@ -113,5 +122,131 @@ func TestAnM3CycleRunsTheDatabaseCaptureTheServerAsksFor(t *testing.T) {
 	}
 
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "and finishes with yc-fin")
+
+	for _, v := range srv.Violations() {
+		assert.Equal(t, fakeserver.RuleTargetID, v.Rule, "the password reaches the server nowhere: %s", v)
+		assert.Equal(t, "missing target_id", v.Detail, "the deep capture does not name its target: %s", v)
+		assert.Contains(t, []string{string(fakeserver.Receiver), string(fakeserver.Fin)}, v.Path, v.String())
+	}
+}
+
+func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
+	monitorUnreachableDatabase(t, srv)
+
+	require.NoError(t, NewM3App().RunSingle())
+
+	requests := srv.Requests()
+	require.Len(t, requests, 2, "the sample, then the fin call: off the database's host nothing else")
+
+	upload, fin := requests[0], requests[1]
+	assert.Equal(t, string(fakeserver.M3Receiver), upload.Path)
+	assert.Equal(t, "pgM3", upload.DT)
+	assert.Equal(t, string(fakeserver.M3Fin), fin.Path)
+
+	for _, r := range requests {
+		assert.Equal(t, []string{cycleTargetID}, r.Query["target_id"], r.Path)
+	}
+
+	for _, key := range []string{"target_host", "target_port", "target_database", "pids", "m3apptoken"} {
+		assert.NotContains(t, fin.Query, key)
+	}
+
+	assert.Equal(t, upload.Query.Get("ts"), fin.Query.Get("ts"), "one ts= for the cycle")
+
+	body, err := upload.Body()
+	require.NoError(t, err)
+
+	assert.True(t, urlTS(t, upload.Query).Equal(openingTS(t, string(body))),
+		"the sample's opening line names the instant the cycle's ts= does:\n%s", body)
+	assert.Contains(t, string(body), " schedule=periodic interval=60s ", "m3Frequency is the sample's period")
+	assert.Contains(t, string(body), " status=connect_failed ")
+
+	files, err := filepath.Glob("yc-*/pg_m3.txt")
+	require.NoError(t, err)
+	require.Len(t, files, 1, "the sample is written into the cycle's directory")
+
+	written, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	assert.Equal(t, string(body), string(written), "the file is what was uploaded")
+
 	assert.Empty(t, srv.Violations(), "the password reaches the server nowhere, and every request is as the server expects")
+}
+
+// withoutTop skips top, which takes 40 seconds; df goes to the endpoint top uses.
+func withoutTop(t *testing.T) {
+	t.Helper()
+
+	previous := executils.Top4M3
+	executils.Top4M3 = nil
+	t.Cleanup(func() { executils.Top4M3 = previous })
+}
+
+func TestAnM3DatabaseCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
+	monitorUnreachableDatabase(t, srv)
+	config.GlobalConfig.Postgres.AgentOnDBHost = true
+	withoutTop(t)
+
+	require.NoError(t, NewM3App().RunSingle())
+
+	assert.Equal(t, map[string]int{"pgM3": 1, "df": 1}, uploadsTo(srv, fakeserver.M3Receiver))
+
+	requests := srv.Requests()
+	for _, r := range requests {
+		assert.Equal(t, requests[0].Query.Get("ts"), r.Query.Get("ts"), "the sample, df and the fin call share the cycle's ts=")
+
+		if r.DT == "df" {
+			assert.NotContains(t, r.Query, "target_id", "host data describes the machine, not the database")
+		}
+	}
+	assert.Empty(t, srv.Violations())
+}
+
+func TestAnApplicationM3CycleSendsNoTargetID(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{})
+	monitorUnreachableDatabase(t, srv)
+	config.GlobalConfig.Postgres = nil
+	withoutTop(t)
+
+	require.NoError(t, NewM3App().RunSingle())
+
+	assert.Equal(t, map[string]int{"df": 1}, uploadsTo(srv, fakeserver.M3Receiver))
+	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
+
+	for _, r := range srv.Requests() {
+		assert.NotContains(t, r.Query, "target_id", r.Path)
+	}
+
+	assert.Empty(t, srv.Violations())
+}
+
+// urlTS reads a request's ts= in the time zone its timezoneID names.
+func urlTS(t *testing.T, query url.Values) time.Time {
+	t.Helper()
+
+	zone, err := base64.StdEncoding.DecodeString(query.Get("timezoneID"))
+	require.NoError(t, err)
+
+	location, err := time.LoadLocation(string(zone))
+	require.NoError(t, err)
+
+	start, err := time.ParseInLocation("2006-01-02T15-04-05", query.Get("ts"), location)
+	require.NoError(t, err)
+
+	return start
+}
+
+// openingTS reads ts= on a sample's opening line.
+func openingTS(t *testing.T, sample string) time.Time {
+	t.Helper()
+
+	opening, _, _ := strings.Cut(sample, "\n")
+	_, value, found := strings.Cut(opening, " ts=")
+	require.True(t, found, opening)
+
+	ts, err := time.Parse(time.RFC3339Nano, value)
+	require.NoError(t, err)
+
+	return ts
 }

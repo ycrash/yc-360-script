@@ -96,6 +96,9 @@ const PostgresErrorsFileName = "pg_errors.txt"
 
 const pgDTErrors = "pgErrors"
 
+// PostgresM3DataType is dt= on the upload of the M3 sample, postgres.M3FileName.
+const PostgresM3DataType = "pgM3"
+
 // pgSampledDataType returns "" for an artifact with no dt at all: an invented
 // value would upload and drop silently, so the caller writes the artifact but
 // skips the upload with an explicit reason instead. No shipped artifact takes

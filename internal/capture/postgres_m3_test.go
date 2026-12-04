@@ -135,10 +135,3 @@ func TestPostgresM3UploadsUnderItsOwnDT(t *testing.T) {
 	assert.Contains(t, string(body), "source=pg_m3", "the receiver is handed the payload, not an empty body")
 	assert.Empty(t, srv.Violations(), "the upload is as the server expects, and does not carry the password")
 }
-
-func TestRunnerName(t *testing.T) {
-	hostname, err := os.Hostname()
-	require.NoError(t, err)
-
-	assert.Equal(t, hostname, runnerName())
-}

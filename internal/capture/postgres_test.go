@@ -173,6 +173,10 @@ func TestPostgresDataTypeConstant(t *testing.T) {
 		assert.NotContains(t, seen, dt, "%s and %s share a dt", name, seen[dt])
 		seen[dt] = name
 	}
+
+	assert.Equal(t, "pgM3", PostgresM3DataType)
+	assert.NotContains(t, taken, PostgresM3DataType)
+	assert.NotContains(t, seen, PostgresM3DataType, "the M3 sample shares its dt with no file of the full capture")
 }
 
 func TestPostgresBundleFileNames(t *testing.T) {

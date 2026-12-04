@@ -365,3 +365,96 @@ func TestSamplerConnectionLostNamesOnlyTheBlocksThatApply(t *testing.T) {
 	assert.Equal(t, []string{"receiver", "slots"}, result.BlocksNotRead)
 	assert.Contains(t, file, " blocks_not_read=receiver,slots ts=")
 }
+
+// listeningBlock marks key as sent in its run once an upload of its sample is answered
+// 200, and records every answer it was given.
+type listeningBlock struct {
+	*fakeBlock
+
+	key     string
+	answers []uploadAnswer
+}
+
+type uploadAnswer struct {
+	run *RunState
+	ok  bool
+}
+
+func (b *listeningBlock) Uploaded(run *RunState, ok bool) {
+	b.answers = append(b.answers, uploadAnswer{run, ok})
+
+	if ok && run != nil {
+		run.TextsAcknowledged[b.key] = true
+	}
+}
+
+func newListeningBlock() *listeningBlock {
+	return &listeningBlock{fakeBlock: readBlock("texts"), key: "-1:5:42"}
+}
+
+func TestSamplerTellsTheBlocksItReadHowTheUploadWasAnswered(t *testing.T) {
+	tm := newTestMonitor()
+	texts := newListeningBlock()
+
+	sampler := newTestSampler(tm, readBlock("counters"))
+	sampler.Blocks = append(sampler.Blocks, texts)
+
+	failed, _ := sample(t, sampler, cycleStart(1), 0)
+	sampler.Uploaded(failed, false)
+
+	run := tm.RunState("run-1")
+	require.NotNil(t, run)
+	assert.Empty(t, run.TextsAcknowledged, "an upload that was not answered 200 sends nothing")
+
+	accepted, _ := sample(t, sampler, cycleStart(2), 0)
+	sampler.Uploaded(accepted, true)
+
+	assert.Equal(t, []uploadAnswer{{run, false}, {run, true}}, texts.answers)
+	assert.Equal(t, map[string]bool{"-1:5:42": true}, run.TextsAcknowledged, "the answer reaches the run state")
+}
+
+func TestSamplerTellsNoBlockThatWasNotRead(t *testing.T) {
+	tm := newTestMonitor(errors.New("refused"))
+	texts := newListeningBlock()
+
+	sampler := newTestSampler(tm)
+	sampler.Blocks = append(sampler.Blocks, texts)
+
+	result, _ := sample(t, sampler, cycleStart(1), 0)
+	sampler.Uploaded(result, true)
+
+	assert.Empty(t, texts.answers, "a cycle that could not connect read no texts")
+}
+
+func TestSamplerTellsNoBlockWhoseBodyWasDropped(t *testing.T) {
+	tm := newTestMonitor()
+	texts := newListeningBlock()
+	texts.err = errors.New("short write")
+
+	sampler := newTestSampler(tm)
+	sampler.Blocks = append(sampler.Blocks, texts)
+
+	result, _ := sample(t, sampler, cycleStart(1), 0)
+	sampler.Uploaded(result, true)
+
+	assert.Empty(t, texts.answers)
+	assert.Empty(t, tm.RunState("run-1").TextsAcknowledged)
+}
+
+func TestSamplerUploadAnsweredAfterItsRunEndedReachesNoRunState(t *testing.T) {
+	tm := newTestMonitor()
+	texts := newListeningBlock()
+	texts.onRead = func() { tm.conns[0].lost = true }
+
+	sampler := newTestSampler(tm)
+	sampler.Blocks = append(sampler.Blocks, texts)
+
+	lost, _ := sample(t, sampler, cycleStart(1), 0)
+	next, _ := sample(t, sampler, cycleStart(2), 0)
+
+	sampler.Uploaded(lost, true)
+
+	assert.Equal(t, []uploadAnswer{{nil, true}}, texts.answers, "the lost connection ended the run")
+	assert.Equal(t, "run-2", next.CaptureID)
+	assert.Empty(t, tm.RunState("run-2").TextsAcknowledged, "the next run sends every text again")
+}

@@ -15,5 +15,11 @@ func GetAgentCurrentTime() (time.Time, string) {
 		return time.Now().UTC(), "UTC"
 	}
 
-	return time.Now(), tz
+	// The name can differ from the process's own zone: TZ=:/etc/localtime is named UTC.
+	now := time.Now()
+	if location, err := time.LoadLocation(tz); err == nil {
+		now = now.In(location)
+	}
+
+	return now, tz
 }

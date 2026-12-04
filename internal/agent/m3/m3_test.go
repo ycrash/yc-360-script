@@ -121,51 +121,40 @@ func TestParseJsonRespCaptureDB(t *testing.T) {
 	}
 }
 
-// The agent cannot see other runners, so two of them polling one database is only
-// visible to the server - from the target each fin call names.
-func TestGetM3FinEndpointNamesTheDatabaseTarget(t *testing.T) {
+func TestGetM3FinEndpointNamesTheDatabaseByItsIDAlone(t *testing.T) {
 	original := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = original })
 
-	t.Run("no postgres block leaves the query untouched", func(t *testing.T) {
-		config.GlobalConfig = config.Config{}
+	config.GlobalConfig = config.Config{Options: config.Options{
+		Postgres: &config.Postgres{DBTarget: config.DBTarget{
+			ID: "orders-primary", Host: "db-prod-01", Port: 5432, Database: "orders",
+		}},
+	}}
 
-		endpoint := GetM3FinEndpoint("2026-08-27T09-12-00", "UTC", nil)
+	endpoint, err := url.Parse(GetM3FinEndpoint("2026-08-27T09-12-00", "UTC", nil, "orders-primary"))
+	require.NoError(t, err)
 
-		assert.NotContains(t, endpoint, "target_host")
-		assert.NotContains(t, endpoint, "target_database")
-	})
+	query := endpoint.Query()
+	assert.Equal(t, []string{"orders-primary"}, query["target_id"])
 
-	t.Run("a configured target is named", func(t *testing.T) {
-		config.GlobalConfig = config.Config{Options: config.Options{
-			Postgres: &config.Postgres{DBTarget: config.DBTarget{Host: "db-prod-01", Port: 5432, Database: "orders"}},
-		}}
+	for _, key := range []string{"target_host", "target_port", "target_database", "pids", "m3apptoken"} {
+		assert.NotContains(t, query, key)
+	}
+}
 
-		endpoint := GetM3FinEndpoint("2026-08-27T09-12-00", "UTC", nil)
+func TestGetM3FinEndpointOfAnApplicationCarriesNoTargetID(t *testing.T) {
+	original := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = original })
 
-		assert.Contains(t, endpoint, "&target_host=db-prod-01")
-		assert.Contains(t, endpoint, "&target_port=5432")
-		assert.Contains(t, endpoint, "&target_database=orders")
-	})
+	config.GlobalConfig = config.Config{}
 
-	// A socket directory and an IPv6 address both carry characters that would end
-	// the value early, taking the parameters after it with them.
-	t.Run("a socket path is escaped", func(t *testing.T) {
-		config.GlobalConfig = config.Config{Options: config.Options{
-			Postgres: &config.Postgres{DBTarget: config.DBTarget{Host: "/var/run/postgresql", Port: 5432, Database: "a b&c"}},
-		}}
+	endpoint, err := url.Parse(GetM3FinEndpoint("2026-08-27T09-12-00", "UTC", map[int]string{4242: "orders-app"}, ""))
+	require.NoError(t, err)
 
-		endpoint := GetM3FinEndpoint("2026-08-27T09-12-00", "UTC", nil)
-
-		assert.Contains(t, endpoint, "&target_host=%2Fvar%2Frun%2Fpostgresql")
-		assert.Contains(t, endpoint, "&target_database=a+b%26c")
-
-		parsed, err := url.Parse(endpoint)
-		require.NoError(t, err)
-
-		assert.Equal(t, "/var/run/postgresql", parsed.Query().Get("target_host"))
-		assert.Equal(t, "a b&c", parsed.Query().Get("target_database"))
-	})
+	query := endpoint.Query()
+	assert.NotContains(t, query, "target_id")
+	assert.Equal(t, "4242", query.Get("pids"))
+	assert.Equal(t, "orders-app", query.Get("m3apptoken"))
 }
 
 func TestNoMatchingProcessMessage(t *testing.T) {
