@@ -93,4 +93,9 @@ dealloc,stats_reset
 queryid,userid,dbid,toplevel,calls,total_exec_time,stats_since
 -5842585100180774615,16390,16401,true,410233,7412211.4,2026-10-30T02:14:55.120Z
 2129409088583881841,16390,16401,true,1920551,4033157,2026-10-30T02:12:03.007Z
-# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid=16401 status=complete samples_expected=1 samples_written=1 cycles_skipped=0 ts=2026-11-16T09:12:00.072Z
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=csv db=orders_db dbid=16401
+# sample_id=1 source=pg_stat_statements_text start_ts=2026-11-16T09:12:00.072Z end_ts=2026-11-16T09:12:00.074Z duration_ms=2 status=OK rows=2 truncated=false scope=cluster redacted=1 ts=2026-11-16T09:12:00.000Z
+queryid,userid,dbid,toplevel,query
+-5842585100180774615,16390,16401,true,"UPDATE orders SET status = $1, updated_at = now() WHERE id = $2"
+2129409088583881841,16390,16401,true,"SELECT sku, qty FROM items WHERE warehouse = '<redacted>' AND qty > $1"
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid=16401 status=complete samples_expected=1 samples_written=1 cycles_skipped=0 ts=2026-11-16T09:12:00.076Z

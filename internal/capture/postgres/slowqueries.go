@@ -685,7 +685,7 @@ func statementCells(rows []statementRow) ([][]string, int, int) {
 	truncated, redacted := 0, 0
 
 	for i, row := range rows {
-		query, cut, n := queryCell(text(row.query))
+		query, cut, n := queryCell(text(row.query), DefaultMaxQueryText)
 		redacted += n
 
 		if cut {

@@ -289,6 +289,40 @@ func TestMonitorRunStateLastsAsLongAsTheRun(t *testing.T) {
 		"a new run sends every text again")
 }
 
+func TestMonitorCycleCarriesItsRunState(t *testing.T) {
+	m := newTestMonitor()
+
+	cycle := m.Begin(context.Background(), cycleStart(1), 0)
+	assert.Same(t, m.RunState(cycle.Sample.CaptureID), cycle.Run)
+
+	refused := newTestMonitor(errors.New("refused")).Begin(context.Background(), cycleStart(1), 0)
+	assert.Nil(t, refused.Run, "a cycle that could not connect has no run")
+}
+
+func TestRunStateForgetsTheTextsOfKeysNoLongerListed(t *testing.T) {
+	var state RunState
+
+	state.AcknowledgeTexts([]string{"a", "b"})
+	state.ForgetTextsNotIn([]string{"b", "c"})
+	assert.Equal(t, map[string]bool{"b": true}, state.TextsAcknowledged)
+
+	state.ForgetTextsNotIn(nil)
+	assert.Empty(t, state.TextsAcknowledged, "an empty list holds no key")
+}
+
+func TestRunStateDelaysTheTextReadAfterAFailure(t *testing.T) {
+	var state RunState
+	assert.False(t, state.TextReadDelayed(1), "no read has failed")
+
+	state.TextReadFailed(3)
+
+	for sampleID := 4; sampleID <= 3+TextRetryCycles; sampleID++ {
+		assert.True(t, state.TextReadDelayed(sampleID), "sample %d", sampleID)
+	}
+
+	assert.False(t, state.TextReadDelayed(4+TextRetryCycles), "the read is retried after the delay")
+}
+
 func TestMonitorCloseEndsTheRun(t *testing.T) {
 	m := newTestMonitor()
 

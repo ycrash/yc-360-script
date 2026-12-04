@@ -74,6 +74,7 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 			m3WALDirBlock{},
 			m3StatementInfoBlock{facts: facts},
 			m3StatementsBlock{facts: facts},
+			&m3TextsBlock{facts: facts},
 		},
 	}
 }

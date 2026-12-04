@@ -80,12 +80,13 @@ func cellText(dest any) string {
 	return ""
 }
 
-// readTable runs sql and returns each row's values as text, in the order of types.
-func readTable(ctx context.Context, q RowQuerier, sql string, types []valueType) ([][]string, error) {
+// readTable runs sql with args and returns each row's values as text, in the order of
+// types.
+func readTable(ctx context.Context, q RowQuerier, sql string, types []valueType, args ...any) ([][]string, error) {
 	stmtCtx, cancel := statementContext(ctx)
 	defer cancel()
 
-	rows, err := q.Query(stmtCtx, sql)
+	rows, err := q.Query(stmtCtx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +146,14 @@ type m3CycleFacts struct {
 	extensionChecked bool
 	extension        m3Extension
 	extensionErr     error
+
+	// statementsReason is the statement block's reason=: why it made no read.
+	statementsReason string
+
+	// statementsListed reports that the statement read succeeded, and listedKeys holds
+	// the keys it returned.
+	statementsListed bool
+	listedKeys       []m3StatementKey
 }
 
 // forCycle returns c's facts, emptied when c is a new cycle.

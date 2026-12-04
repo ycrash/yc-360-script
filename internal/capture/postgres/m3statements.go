@@ -64,6 +64,16 @@ type m3Extension struct {
 	infoReadable bool
 }
 
+// optional returns the optional statement columns the extension has.
+func (e m3Extension) optional() []string {
+	listed := text(e.optionalColumns)
+	if listed == "" {
+		return nil
+	}
+
+	return strings.Split(listed, ",")
+}
+
 // statementsReason returns why the statement read cannot be made; empty when it can.
 func (e m3Extension) statementsReason() string {
 	if reason := e.reason(); reason != "" {
@@ -238,14 +248,21 @@ type statementsRead struct {
 	cells                  [][]string
 	written, total, hidden string
 	truncated              bool
+
+	// listed reports that the statement read succeeded, and keys are its rows' keys.
+	listed bool
+	keys   []m3StatementKey
 }
 
 // Read reads the statements and the count of hidden ones where the extension check
-// allows it. Without a reason=, the counts are written, empty where not read.
+// allows it. Without a reason=, the counts are written, empty where not read. What it
+// read is passed on to the text block.
 func (b m3StatementsBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) (dbcore.SampleHeader, error) {
 	var reads span
 
-	ext, err := b.facts.forCycle(c).extensionCheck(ctx, c, &reads)
+	facts := b.facts.forCycle(c)
+
+	ext, err := facts.extensionCheck(ctx, c, &reads)
 
 	fields := []dbcore.HeaderField{
 		{Key: "extension_version", Value: ext.version},
@@ -261,6 +278,8 @@ func (b m3StatementsBlock) Read(ctx context.Context, c MonitorCycle, body io.Wri
 	var read statementsRead
 
 	if reason != "" {
+		facts.statementsReason = reason
+
 		if reason == reasonNotInSearchPath {
 			fields = append(fields, dbcore.HeaderField{Key: "schema_usage", Value: strconv.FormatBool(ext.schemaUsage)})
 		}
@@ -269,6 +288,11 @@ func (b m3StatementsBlock) Read(ctx context.Context, c MonitorCycle, body io.Wri
 	} else {
 		if err == nil {
 			read, err = b.readStatements(ctx, c, ext, &reads)
+		}
+
+		if read.listed {
+			facts.statementsListed, facts.listedKeys = true, read.keys
+			c.Run.ForgetTextsNotIn(keyStrings(read.keys))
 		}
 
 		fields = append(fields,
@@ -297,12 +321,7 @@ func (b m3StatementsBlock) Read(ctx context.Context, c MonitorCycle, body io.Wri
 func (b m3StatementsBlock) readStatements(ctx context.Context, c MonitorCycle, ext m3Extension,
 	reads *span,
 ) (statementsRead, error) {
-	var optional []string
-	if listed := text(ext.optionalColumns); listed != "" {
-		optional = strings.Split(listed, ",")
-	}
-
-	sql, selected := m3StatementsSQL(optional)
+	sql, selected := m3StatementsSQL(ext.optional())
 
 	rows, err := timed(c, reads, func() ([][]string, error) {
 		return readTable(ctx, c.Querier, sql, columnTypes(selected))
@@ -311,11 +330,15 @@ func (b m3StatementsBlock) readStatements(ctx context.Context, c MonitorCycle, e
 		return statementsRead{}, err
 	}
 
-	var read statementsRead
+	read := statementsRead{listed: true}
 
 	rows, read.total = withoutTotal(rows)
 	read.cells = m3StatementCells(rows, selected[:len(selected)-1])
 	read.written = strconv.Itoa(len(read.cells))
+
+	for _, row := range read.cells {
+		read.keys = append(read.keys, m3StatementKey{queryID: row[0], userID: row[1], dbID: row[2], toplevel: row[3]})
+	}
 
 	total, _ := strconv.Atoi(read.total)
 	read.truncated = total > len(read.cells)

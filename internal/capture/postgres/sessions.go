@@ -364,12 +364,12 @@ func redactExplainArguments(query string) (string, int) {
 	return explainExecuteArguments.ReplaceAllString(query, "${1}(<redacted>)"), 1
 }
 
-// queryCell replaces the agent's EXPLAIN EXECUTE arguments, caps, then redacts, so a value
-// the cap split is still found; the cap's "..." is appended after.
-func queryCell(query string) (string, bool, int) {
+// queryCell replaces the agent's EXPLAIN EXECUTE arguments, cuts at limit runes, then
+// redacts, so a value the cut split is still found; the cut's "..." is appended after.
+func queryCell(query string, limit int) (string, bool, int) {
 	query, explained := redactExplainArguments(query)
 
-	capped := truncateRunes(query, DefaultMaxQueryText)
+	capped := truncateRunes(query, limit)
 	cut := capped != query
 
 	if cut {
@@ -392,7 +392,7 @@ func sessionCells(rows []sessionRow) ([][]string, int, int) {
 	truncated, redacted := 0, 0
 
 	for i, row := range rows {
-		query, cut, n := queryCell(text(row.query))
+		query, cut, n := queryCell(text(row.query), DefaultMaxQueryText)
 		redacted += n
 
 		if cut {

@@ -34,8 +34,10 @@ type fakeM3Conn struct {
 	// closeConnectionOn is a statement during which the server ends the connection.
 	closeConnectionOn string
 
-	// ran lists the row-set statements run, in order.
-	ran []string
+	// ran lists the row-set statements run, in order, and args the arguments each
+	// statement was last run with.
+	ran  []string
+	args map[string][]any
 }
 
 type fakeAnswer struct {
@@ -49,6 +51,7 @@ func newFakeM3Conn() *fakeM3Conn {
 		sameHostFacts:  fakeRow{values: sameHostFactsValues()},
 		extension:      fakeRow{values: extensionValues("1.11", ptr("stats_since,toplevel"))},
 		answers:        fullAnswers(),
+		args:           map[string][]any{},
 	}
 }
 
@@ -66,8 +69,9 @@ func (c *fakeM3Conn) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	return c.fakeWindowConn.QueryRow(ctx, sql, args...)
 }
 
-func (c *fakeM3Conn) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+func (c *fakeM3Conn) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
 	c.ran = append(c.ran, sql)
+	c.args[sql] = args
 
 	if sql == c.closeConnectionOn {
 		c.lost = true
@@ -183,6 +187,12 @@ func fullAnswers() map[string]fakeAnswer {
 				ptr(4033157.0), ptr(testItemsSince), ptr(int64(2))},
 		}},
 		m3HiddenStatementsSQL: {rows: [][]any{int64s(0)}},
+		m3TextsSQL: {rows: [][]any{
+			{ptr(int64(-5842585100180774615)), ptr("16390"), ptr("16401"), ptr(true),
+				ptr("UPDATE orders SET status = $1, updated_at = now() WHERE id = $2")},
+			{ptr(int64(2129409088583881841)), ptr("16390"), ptr("16401"), ptr(true),
+				ptr("SELECT sku, qty FROM items WHERE warehouse = 'north-7' AND qty > $1")},
+		}},
 	}
 }
 

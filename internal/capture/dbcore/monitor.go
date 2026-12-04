@@ -2,6 +2,7 @@ package dbcore
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,6 +65,44 @@ type RunState struct {
 	TextRetrySampleID int
 }
 
+// TextRetryCycles is how many cycles a failed text read waits before it is retried:
+// a read cancelled at its time limit writes an ERROR into the server's log.
+const TextRetryCycles = 15
+
+// ForgetTextsNotIn forgets the acknowledged texts whose key is not in listed, a
+// successful statement read's keys, so a key that returns has its text sent again.
+func (r *RunState) ForgetTextsNotIn(listed []string) {
+	keep := make(map[string]bool, len(listed))
+	for _, key := range listed {
+		keep[key] = true
+	}
+
+	maps.DeleteFunc(r.TextsAcknowledged, func(key string, _ bool) bool { return !keep[key] })
+}
+
+// AcknowledgeTexts records that the server has the texts of keys.
+func (r *RunState) AcknowledgeTexts(keys []string) {
+	if r.TextsAcknowledged == nil {
+		r.TextsAcknowledged = map[string]bool{}
+	}
+
+	for _, key := range keys {
+		r.TextsAcknowledged[key] = true
+	}
+}
+
+// TextReadFailed delays the next text read by TextRetryCycles cycles after sample
+// sampleID.
+func (r *RunState) TextReadFailed(sampleID int) {
+	r.TextRetrySampleID = sampleID + TextRetryCycles + 1
+}
+
+// TextReadDelayed reports whether sample sampleID falls within the delay after a
+// failed text read.
+func (r *RunState) TextReadDelayed(sampleID int) bool {
+	return sampleID < r.TextRetrySampleID
+}
+
 // Cycle is what one cycle gets from the monitor: the connection, and what every block
 // of the cycle says about its run.
 type Cycle[Q, E any] struct {
@@ -74,6 +113,9 @@ type Cycle[Q, E any] struct {
 
 	// Querier is the held connection; zero when the cycle could not connect.
 	Querier Q
+
+	// Run is the state of the cycle's run; nil when the cycle could not connect.
+	Run *RunState
 
 	// ConnectErr is why the cycle could not connect; nil when it holds the connection.
 	ConnectErr error
@@ -150,7 +192,7 @@ func (m *Monitor[Q, E]) Begin(ctx context.Context, at time.Time, skipped int) Cy
 		sample = m.Engine.Identify(ctx, m.current.querier, sample)
 	}
 
-	return Cycle[Q, E]{Sample: sample, Querier: m.current.querier, conn: m.current.conn}
+	return Cycle[Q, E]{Sample: sample, Querier: m.current.querier, Run: &m.current.state, conn: m.current.conn}
 }
 
 // End returns how the cycle ended. A connection the driver closed during the cycle

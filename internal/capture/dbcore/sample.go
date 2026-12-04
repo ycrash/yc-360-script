@@ -37,8 +37,9 @@ type ConditionalBlock[Q, E any] interface {
 // UploadListener is a block that must know whether the server received the sample it
 // was read into, such as one that sends a text until the server has it.
 type UploadListener interface {
-	// Uploaded is told how that sample's upload was answered: ok when the server
-	// answered 200. run is the sample's run state, nil once the run has ended.
+	// Uploaded is told how that sample's upload was answered, while it is the
+	// sampler's latest: ok when the server answered 200. run is the sample's run
+	// state, nil once the run has ended.
 	Uploaded(run *RunState, ok bool)
 }
 
@@ -72,6 +73,16 @@ type Sampler[Q, E any] struct {
 
 	// Blocks are read in this order and written in the file in the same order.
 	Blocks []SampleBlock[Q, E]
+
+	// latest is the last sample taken, the only one whose upload's answer reaches
+	// the blocks.
+	latest sampleKey
+}
+
+// sampleKey identifies a sample: its run and its sample_id.
+type sampleKey struct {
+	captureID string
+	sampleID  int
 }
 
 // SampleResult is how a cycle's sample came out.
@@ -95,6 +106,8 @@ type SampleResult struct {
 	// listeners are the blocks read into the sample that are told how its upload
 	// was answered.
 	listeners []UploadListener
+
+	sample sampleKey
 }
 
 // OnDBHost reports whether the agent runs on the database's host: the cycle sends
@@ -140,7 +153,10 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 		SameHost:                read.sameHost,
 		DeclarationContradicted: read.contradicted,
 		listeners:               read.listeners,
+		sample:                  sampleKey{cycle.Sample.CaptureID, cycle.Sample.Index},
 	}
+
+	s.latest = result.sample
 
 	if readErr != nil {
 		return result, readErr
@@ -164,8 +180,13 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 }
 
 // Uploaded tells the blocks read into result's sample how its upload was answered:
-// ok when the server answered 200.
+// ok when the server answered 200. An answer for an older sample is dropped, since
+// the blocks now hold a later sample's state.
 func (s *Sampler[Q, E]) Uploaded(result SampleResult, ok bool) {
+	if result.sample != s.latest {
+		return
+	}
+
 	run := s.Monitor.RunState(result.CaptureID)
 
 	for _, listener := range result.listeners {

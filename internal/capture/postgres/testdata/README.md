@@ -662,20 +662,33 @@ The goldens:
   `statements_written=`/`statements_total=`) and `truncated=true` when they
   differ. `pg_stat_statements` always has seven columns; `optional_columns=`
   names those of `toplevel` and `stats_since` the extension has, and the
-  others are empty. The cycle closes `complete` with `samples_written=1`.
+  others are empty. In a run's first sample every listed statement's text is
+  pending, so `pg_stat_statements_text` follows, the last read: one row per
+  text, by the statement's whole key (`toplevel` empty at 1.8), each text cut
+  at 1,000 characters (`queries_truncated=` counts the cut ones, written only
+  above 0) and every value in it replaced by `<redacted>`, counted in
+  `redacted=`. The cycle closes `complete` with `samples_written=1`.
 - `pg_m3_off_host.txt` — the same reads from a machine that is not the
   database's: the same-host check read the backend's PID and found no process
   with it (`agent_on_db_host=no`, `reason=pid_absent`), so the `agent` block
   carries the runner's two figures. The check's statement is timed on the
   block's sample line.
+- `pg_m3_later.txt` — the off-host reads one cycle later in the same run
+  (`sample_id=2`), after the server answered the first sample's upload with
+  200. Every listed statement's text has been acknowledged, so the sample has
+  no `pg_stat_statements_text` block. The block is written where a listed
+  statement's text is pending, and with the statement block's `reason=` where
+  that block has one. After a text read fails, it says `reason=backing_off`
+  with `texts_pending=`, the number of texts pending, for the next 15 cycles.
 - `pg_m3_login_only.txt` — the reads by a role with LOGIN alone. The settings
   it may not read are written empty and listed in `settings_unavailable`, and
   `has_pg_read_all_stats=false`. Other roles' sessions are in no count but
   `hidden`, the by-application list is empty, a WAL sender's row holds only
   its `pid` and `application_name`, `pg_ls_waldir` is asked first and says
   `reason=permission_denied` with no rows, and the statement block has no rows
-  and counts the ones it could not key in `statements_hidden=`. Every block is
-  still `status=OK`: nothing was refused.
+  and counts the ones it could not key in `statements_hidden=`, so no text is
+  pending and there is no text block. Every block is still `status=OK`: nothing
+  was refused.
 - `pg_m3_standby.txt` — the reads on a standby. Where `pg_metadata_server`
   read `is_in_recovery=true`, the sample adds `pg_wal_replay` and
   `pg_stat_wal_receiver` after `pg_stat_replication`; a primary's sample, and
@@ -684,9 +697,11 @@ The goldens:
   during `pg_locks_waits`. That block is written with `status=ERROR` and the
   server's message; the reads after it are not made and not written, and the
   closing line names them in `blocks_not_read=`, in read order, beside
-  `connection_error=`. The blocks that need no connection are still written,
-  `health_check` with its two keys empty. A read made before the loss
-  succeeded, so `samples_written=1`.
+  `connection_error=`. `pg_stat_statements_text` is named only where the
+  statement read ran and listed a statement whose text is pending, as the
+  standby reads are named only where `is_in_recovery` was read. The blocks
+  that need no connection are still written, `health_check` with its two keys
+  empty. A read made before the loss succeeded, so `samples_written=1`.
 
 ## Reader requirements
 

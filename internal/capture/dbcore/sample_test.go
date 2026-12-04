@@ -134,6 +134,7 @@ func TestSamplerWritesEveryBlockBetweenTheOpeningAndClosingLines(t *testing.T) {
 	assert.Equal(t, SampleResult{
 		CycleResult: CycleResult{Status: StatusComplete, SamplesWritten: 1},
 		CaptureID:   "run-1",
+		sample:      sampleKey{captureID: "run-1", sampleID: 1},
 	}, result)
 }
 
@@ -450,11 +451,29 @@ func TestSamplerUploadAnsweredAfterItsRunEndedReachesNoRunState(t *testing.T) {
 	sampler.Blocks = append(sampler.Blocks, texts)
 
 	lost, _ := sample(t, sampler, cycleStart(1), 0)
-	next, _ := sample(t, sampler, cycleStart(2), 0)
-
 	sampler.Uploaded(lost, true)
+
+	next, _ := sample(t, sampler, cycleStart(2), 0)
 
 	assert.Equal(t, []uploadAnswer{{nil, true}}, texts.answers, "the lost connection ended the run")
 	assert.Equal(t, "run-2", next.CaptureID)
 	assert.Empty(t, tm.RunState("run-2").TextsAcknowledged, "the next run sends every text again")
+}
+
+func TestSamplerDropsTheAnswerForASampleOlderThanItsLatest(t *testing.T) {
+	tm := newTestMonitor()
+	texts := newListeningBlock()
+
+	sampler := newTestSampler(tm)
+	sampler.Blocks = append(sampler.Blocks, texts)
+
+	first, _ := sample(t, sampler, cycleStart(1), 0)
+	second, _ := sample(t, sampler, cycleStart(2), 0)
+
+	sampler.Uploaded(first, true)
+	assert.Empty(t, texts.answers, "the block holds the second sample's state, not the first's")
+	assert.Empty(t, tm.RunState("run-1").TextsAcknowledged)
+
+	sampler.Uploaded(second, true)
+	assert.Equal(t, []uploadAnswer{{tm.RunState("run-1"), true}}, texts.answers)
 }

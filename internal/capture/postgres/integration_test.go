@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -6476,11 +6477,20 @@ func matrixM3Sample(t *testing.T, target Target) (dbcore.SampleResult, []string,
 	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
 	require.NoError(t, err)
 
+	sources, blocks := matrixM3Blocks(t, file.String())
+
+	return result, sources, blocks, file.String()
+}
+
+// matrixM3Blocks returns a sample's blocks by source, and the sources in file order.
+func matrixM3Blocks(t *testing.T, file string) ([]string, map[string]matrixM3Block) {
+	t.Helper()
+
 	var sources []string
 
 	blocks := map[string]matrixM3Block{}
 
-	for _, block := range matrixSampleHeaderBlocks(t, file.String()) {
+	for _, block := range matrixSampleHeaderBlocks(t, file) {
 		header := headerFields(t, block.sample)
 		require.NotEmpty(t, block.body, "%s: every block has its column line", header["source"])
 
@@ -6491,11 +6501,12 @@ func matrixM3Sample(t *testing.T, target Target) (dbcore.SampleResult, []string,
 		blocks[header["source"]] = matrixM3Block{header: header, columns: records[0], rows: records[1:]}
 	}
 
-	return result, sources, blocks, file.String()
+	return sources, blocks
 }
 
-// matrixM3Sources are the blocks of a connected cycle, in file order.
-func matrixM3Sources(standby bool) []string {
+// matrixM3Sources are the blocks of a connected cycle, in file order. A run's first
+// sample has the text block where the statement block listed a statement.
+func matrixM3Sources(standby, texts bool) []string {
 	sources := []string{
 		"pg_metadata_target", "agent", "pg_metadata_server", "pg_stat_database",
 		"pg_stat_activity_counts", "pg_locks_waits", "pg_prepared_xacts", "health_check",
@@ -6506,7 +6517,13 @@ func matrixM3Sources(standby bool) []string {
 		sources = append(sources, "pg_wal_replay", "pg_stat_wal_receiver")
 	}
 
-	return append(sources, "pg_replication_slots", "pg_ls_waldir", "pg_stat_statements_info", "pg_stat_statements")
+	sources = append(sources, "pg_replication_slots", "pg_ls_waldir", "pg_stat_statements_info", "pg_stat_statements")
+
+	if texts {
+		sources = append(sources, "pg_stat_statements_text")
+	}
+
+	return sources
 }
 
 func matrixRoleOID(t *testing.T, server matrixServer, role string) string {
@@ -6533,7 +6550,8 @@ func TestMatrixSamplerReadsEveryBlock(t *testing.T) {
 
 				assert.Equal(t, StatusComplete, result.Status)
 				assert.Equal(t, 1, result.SamplesWritten)
-				assert.Equal(t, matrixM3Sources(false), sources, "a primary's sample has no standby reads")
+				assert.Equal(t, matrixM3Sources(false, role.monitor), sources,
+					"a primary's sample has no standby reads, and texts only where statements were listed")
 
 				for source, block := range blocks {
 					assert.Equal(t, statusOK, block.header["status"], "%s: %s", source, block.header["error"])
@@ -6680,12 +6698,15 @@ func assertMatrixM3Statements(t *testing.T, server matrixServer, role matrixRole
 	if !role.monitor {
 		assert.Empty(t, statements.rows, "another role's statement has no queryid for this role, and its own are left out")
 		assert.Positive(t, matrixInt(t, statements.header["statements_hidden"]))
+		assert.NotContains(t, blocks, "pg_stat_statements_text", "no statement is listed, so no text is pending")
 
 		return
 	}
 
 	assert.Equal(t, "0", statements.header["statements_hidden"])
 	require.NotEmpty(t, statements.rows, "the superuser's statements")
+
+	assertMatrixM3TextsMatchTheStatements(t, statements, blocks["pg_stat_statements_text"])
 
 	own := matrixRoleOID(t, server, role.user)
 
@@ -6695,6 +6716,97 @@ func assertMatrixM3Statements(t *testing.T, server matrixServer, role matrixRole
 		assert.Equal(t, server.major >= 17, statements.cell(t, row, "stats_since") != "")
 		assert.NotEmpty(t, statements.cell(t, row, "queryid"))
 		assert.NotEmpty(t, statements.cell(t, row, "dbid"))
+	}
+}
+
+// statementKey returns a statement block's or a text block's row's key.
+func (b matrixM3Block) statementKey(t *testing.T, row []string) string {
+	t.Helper()
+
+	return strings.Join([]string{
+		b.cell(t, row, "queryid"), b.cell(t, row, "userid"), b.cell(t, row, "dbid"), b.cell(t, row, "toplevel"),
+	}, "/")
+}
+
+// assertMatrixM3TextsMatchTheStatements checks that a run's first sample read the
+// text of every listed statement, by its whole key.
+func assertMatrixM3TextsMatchTheStatements(t *testing.T, statements, texts matrixM3Block) {
+	t.Helper()
+
+	var listed, read []string
+
+	for _, row := range statements.rows {
+		listed = append(listed, statements.statementKey(t, row))
+	}
+
+	for _, row := range texts.rows {
+		read = append(read, texts.statementKey(t, row))
+		assert.LessOrEqual(t, utf8.RuneCountInString(texts.cell(t, row, "query")), m3MaxQueryText+len("..."))
+	}
+
+	assert.Equal(t, statusOK, texts.header["status"], texts.header["error"])
+	assert.ElementsMatch(t, listed, read, "one text for each listed statement, found by its whole key")
+	assert.Equal(t, strconv.Itoa(len(texts.rows)), texts.header["rows"])
+	assert.Contains(t, texts.header, "redacted")
+}
+
+func TestMatrixSamplerSendsEachTextUntilTheServerHasIt(t *testing.T) {
+	const value = "yc-m3-literal-value"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			matrixDDL(t, server, "postgres",
+				"CREATE TABLE yc_m3_text_check (note text DEFAULT '"+value+"')",
+				"DROP TABLE yc_m3_text_check")
+
+			sampler := NewSampler(matrixTarget(server, matrixMonitor(t)),
+				SamplerOptions{Interval: time.Minute, Runner: "matrix-runner"})
+			defer sampler.Monitor.Close()
+
+			var first bytes.Buffer
+
+			result, err := sampler.Sample(context.Background(), time.Now(), 0, &first)
+			require.NoError(t, err)
+			require.Equal(t, StatusComplete, result.Status)
+
+			assert.NotContains(t, first.String(), value)
+
+			_, blocks := matrixM3Blocks(t, first.String())
+			statements, texts := blocks["pg_stat_statements"], blocks["pg_stat_statements_text"]
+			assertMatrixM3TextsMatchTheStatements(t, statements, texts)
+
+			sent := map[string]bool{}
+			found := false
+
+			for _, row := range texts.rows {
+				sent[texts.statementKey(t, row)] = true
+
+				query := texts.cell(t, row, "query")
+				if strings.HasPrefix(query, "CREATE TABLE yc_m3_text_check") {
+					found = true
+
+					assert.Contains(t, query, "'<redacted>'", "a utility statement keeps its literal, which is replaced")
+				}
+			}
+
+			if statements.header["truncated"] == "false" {
+				assert.True(t, found, "every statement is listed, the CREATE TABLE included")
+			}
+
+			sampler.Uploaded(result, true)
+
+			var second bytes.Buffer
+
+			_, err = sampler.Sample(context.Background(), time.Now(), 0, &second)
+			require.NoError(t, err)
+
+			_, blocks = matrixM3Blocks(t, second.String())
+
+			later := blocks["pg_stat_statements_text"]
+			for _, row := range later.rows {
+				assert.False(t, sent[later.statementKey(t, row)], "an acknowledged text is not sent again: %v", row)
+			}
+		})
 	}
 }
 
@@ -6710,7 +6822,7 @@ func TestMatrixSamplerStatementBlocksFollowTheExtension(t *testing.T) {
 				"DROP SCHEMA IF EXISTS "+matrixExtSchema)
 
 			_, _, blocks, _ := matrixM3Sample(t, target)
-			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info"} {
+			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info", "pg_stat_statements_text"} {
 				assert.Equal(t, reasonExtensionAbsent, blocks[source].header["reason"], source)
 				assert.Equal(t, statusOK, blocks[source].header["status"], source)
 			}
@@ -6720,7 +6832,7 @@ func TestMatrixSamplerStatementBlocksFollowTheExtension(t *testing.T) {
 				"CREATE EXTENSION pg_stat_statements SCHEMA "+matrixExtSchema)
 
 			_, _, blocks, _ = matrixM3Sample(t, target)
-			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info"} {
+			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info", "pg_stat_statements_text"} {
 				assert.Equal(t, reasonNotInSearchPath, blocks[source].header["reason"], source)
 			}
 
@@ -6749,7 +6861,7 @@ func TestMatrixSamplerStatementBlocksFollowTheExtension(t *testing.T) {
 				"REVOKE SELECT ON pg_stat_statements_info FROM PUBLIC")
 
 			_, _, blocks, _ = matrixM3Sample(t, matrixTargetDB(server, matrixMonitor(t), matrixSecondDB))
-			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info"} {
+			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info", "pg_stat_statements_text"} {
 				assert.Equal(t, statusOK, blocks[source].header["status"], "%s: %s", source, blocks[source].header["error"])
 				assert.Equal(t, reasonPermissionDenied, blocks[source].header["reason"],
 					"%s: asked first, so the server refuses nothing", source)
@@ -6776,6 +6888,8 @@ func TestMatrixSamplerStatementBlocksFollowTheExtension(t *testing.T) {
 				assert.Empty(t, statements.cell(t, row, "stats_since"))
 				assert.NotEmpty(t, statements.cell(t, row, "total_exec_time"))
 			}
+
+			assertMatrixM3TextsMatchTheStatements(t, statements, blocks["pg_stat_statements_text"])
 
 			assert.Equal(t, reasonViewAbsent, blocks["pg_stat_statements_info"].header["reason"])
 		})
@@ -6805,7 +6919,7 @@ func TestMatrixSamplerOnAStandby(t *testing.T) {
 			t.Logf("standby/%s:\n%s", role.user, file)
 
 			assert.Equal(t, StatusComplete, result.Status)
-			assert.Equal(t, matrixM3Sources(true), sources)
+			assert.Equal(t, matrixM3Sources(true, len(blocks["pg_stat_statements"].rows) > 0), sources)
 
 			for source, block := range blocks {
 				assert.Equal(t, statusOK, block.header["status"], "%s: %s", source, block.header["error"])

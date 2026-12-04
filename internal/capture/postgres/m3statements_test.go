@@ -76,7 +76,7 @@ func TestSamplerStatementBlocksSayWhyTheyAreEmpty(t *testing.T) {
 
 			file := sampleWith(t, conn)
 
-			for _, source := range []string{"pg_stat_statements_info", "pg_stat_statements"} {
+			for _, source := range []string{"pg_stat_statements_info", "pg_stat_statements", "pg_stat_statements_text"} {
 				header, body, ok := sampleBlockOf(t, file, source)
 				require.True(t, ok, source)
 
@@ -85,6 +85,8 @@ func TestSamplerStatementBlocksSayWhyTheyAreEmpty(t *testing.T) {
 				assert.Equal(t, "0", header["rows"], source)
 				assert.Len(t, body, 1, "%s: the column line alone", source)
 			}
+
+			assert.NotContains(t, conn.ran, m3TextsSQL)
 
 			header, _, _ := sampleBlockOf(t, file, "pg_stat_statements")
 			assert.Equal(t, tt.reason == reasonNotInSearchPath, header["schema_usage"] == "false",
@@ -165,6 +167,11 @@ func TestSamplerStatementFunctionNotExecutable(t *testing.T) {
 	assert.Equal(t, reasonPermissionDenied, header["reason"])
 	assert.Len(t, body, 1)
 	assert.NotContains(t, conn.ran, m3HiddenStatementsSQL, "a function the role may not call is not called")
+	assert.NotContains(t, conn.ran, m3TextsSQL)
+
+	texts, _, ok := sampleBlockOf(t, file, "pg_stat_statements_text")
+	require.True(t, ok)
+	assert.Equal(t, reasonPermissionDenied, texts["reason"], "the text read calls the same function")
 
 	info, rows, _ := sampleBlockOf(t, file, "pg_stat_statements_info")
 	assert.NotContains(t, info, "reason", "the info view is a grant of its own")
