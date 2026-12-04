@@ -85,6 +85,10 @@ const (
 	// test in internal/capture), so a maxed-out sample cannot outrun the next tick.
 	MinFrequency = 5 * time.Second
 
+	// MinDatabaseM3Frequency is the shortest m3Frequency under -m3 with a postgres: block, so that
+	// a read still running late in a cycle, which may take 10s, ends before the next cycle starts.
+	MinDatabaseM3Frequency = 40 * time.Second
+
 	// ExplainLogged captures only plans the server logged; nothing is submitted.
 	ExplainLogged = "logged"
 
@@ -573,6 +577,72 @@ func (t *DBTarget) expandPassword(key string) []error {
 func newDuration(d time.Duration) *Duration {
 	wrapped := Duration(d)
 	return &wrapped
+}
+
+// checkDatabasesList refuses a databases: key at the top level or under options:, which
+// decoding drops. Call it after decoding, which refuses an alias that contains itself.
+func checkDatabasesList(doc *yaml.Node) error {
+	root := doc
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		root = doc.Content[0]
+	}
+
+	if key, _ := mappingEntry(root, "databases"); key != nil {
+		return databasesListError("databases", key.Line)
+	}
+
+	_, options := mappingEntry(root, "options")
+	if key, _ := mappingEntry(options, "databases"); key != nil {
+		return databasesListError("options.databases", key.Line)
+	}
+
+	return nil
+}
+
+// databasesListError names where the databases: key is and the block to write instead.
+func databasesListError(path string, line int) error {
+	return fmt.Errorf("%s (line %d) is not a key the configuration file takes - write the database "+
+		"as a postgres: or mysql: block under options:, a list of one target starting with "+
+		"- id: <a name for this target>", path, line)
+}
+
+// mappingEntry is the key and value of name in a mapping, << merges included; nil for a
+// node that is not a mapping or has no such key.
+func mappingEntry(node *yaml.Node, name string) (key, value *yaml.Node) {
+	if node == nil {
+		return nil, nil
+	}
+
+	node = unaliased(node)
+	if node.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+
+	var merged []*yaml.Node
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k, v := node.Content[i], node.Content[i+1]
+
+		switch {
+		case k.Value == "<<" && k.ShortTag() == "!!merge":
+			if list := unaliased(v); list.Kind == yaml.SequenceNode {
+				merged = append(merged, list.Content...)
+			} else {
+				merged = append(merged, v)
+			}
+
+		case k.Value == name:
+			return k, v
+		}
+	}
+
+	for _, m := range merged {
+		if k, v := mappingEntry(m, name); k != nil {
+			return k, v
+		}
+	}
+
+	return nil, nil
 }
 
 // ErrBothDatabaseTargets refuses a file naming two engines: a run takes one target.

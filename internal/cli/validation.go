@@ -247,6 +247,10 @@ func validateM3() error {
 	if config.GlobalConfig.M3Frequency.Duration() <= 0 {
 		return invalidArg("%s is not a valid m3Frequency. It must be greater than zero, for example -m3Frequency 3m (the default).", config.GlobalConfig.M3Frequency.Duration())
 	}
+	// agent.Run refuses a mysql: block under -m3, so the minimum is checked for postgres: alone.
+	if config.GlobalConfig.Postgres.IsConfigured() && config.GlobalConfig.M3Frequency.Duration() < config.MinDatabaseM3Frequency {
+		return invalidArg("%s is too short an m3Frequency for database monitoring. With a postgres: block it must be at least %s, and 1m is recommended: set m3Frequency: 1m in the configuration file.", config.GlobalConfig.M3Frequency.Duration(), config.MinDatabaseM3Frequency)
+	}
 	return nil
 }
 

@@ -37,7 +37,8 @@ or a list of two; to capture two databases, run the agent once for each.
 `captureDuration`, how long to capture, is required and has no default. It is
 capped at `2h`, or at `24h` on a run with `-onlyCapture`, which saves the
 capture locally and uploads nothing. A longer value is cut to the cap, with a
-warning that says so.
+warning that says so. `-m3` ignores `-onlyCapture`, so under `-m3` the cap stays
+`2h`.
 
 A long `-onlyCapture` window needs disk space on the machine running the agent.
 The files grow with every sample until the window closes, and most with the
@@ -303,17 +304,13 @@ already uses.** Give the database capture a file of its own:
 ```sh
 ./yc -c app.yaml -p 4821 -s <server> -k <key>   # application capture, no postgres: block
 ./yc -c db.yaml -s <server> -k <key>            # database capture, postgres: block, no PID
+./yc -c db.yaml -m3 -s <server> -k <key>        # database monitoring, the same block on a loop
 ```
 
-`-m3` with the block and no application target is refused too, because database
-monitoring is not supported yet:
+The third is the one combination with `-m3` that is allowed: the block and **no**
+application target. That is database monitoring, described in the next section.
 
-```
-ERR  A postgres: block can not run with -m3 - database monitoring is not
-     supported yet. Run without -m3 for a one-shot capture over captureDuration.
-```
-
-One consequence worth knowing before you plan a rollout:
+Two things worth knowing before you plan a rollout:
 
 - **A mis-nested block is silent when an application target is present.** The
   block belongs under `options:`; at the top level of the file it decodes to
@@ -321,6 +318,113 @@ One consequence worth knowing before you plan a rollout:
   stops with `No target given, so there is nothing to capture`. Alongside `-p`
   it is not: the run has a target, so it proceeds and simply captures no
   database. Check the nesting.
+- **A `databases:` list is refused.** The file takes a database only as a
+  `postgres:` or `mysql:` block under `options:`. A `databases:` key, at the top
+  level or under `options:`, would otherwise decode to nothing, so the agent
+  stops with its line and the block to write instead.
+
+## Monitoring a database with `-m3`
+
+`-m3` with a `postgres:` block and no application target monitors the database:
+each M3 cycle takes one small sample of it and sends it to the yCrash server.
+The block is the one a one-shot capture reads, and it is checked the same way,
+`captureDuration` included, so one file serves both:
+
+```yaml
+options:
+  m3Frequency: 1m
+  postgres:
+    - id: orders-primary
+      host: db.internal
+      database: orders_db
+      username: yc_monitor
+      password: ${YC_PG_PASSWORD}
+      captureDuration: 120s
+```
+
+```sh
+./yc -c db.yaml -m3 -s <server> -k <key>
+```
+
+**Set `m3Frequency: 1m` in the file.** After each cycle the agent waits
+`m3Frequency` before it starts the next. The default, `3m`, is the one
+application monitoring uses. With a `postgres:` block the value must be at least
+`40s`; a shorter one is refused at startup:
+
+```
+ERR  20s is too short an m3Frequency for database monitoring. With a postgres:
+     block it must be at least 40s, and 1m is recommended: set m3Frequency: 1m in
+     the configuration file.
+```
+
+**What each cycle sends:**
+
+- `pg_m3.txt`, under a type of its own and the target's `id`. It has one block
+  per read: the server's facts (version, connection limits, whether it is a
+  standby, and the logging and statistics settings), each database's counters,
+  the sessions by state and by what they wait on, lock waits, prepared
+  transactions, the monitoring role's own sessions against its connection limit,
+  the sessions grouped by application, the `pg_stat_statements` counters of the
+  500 statements with the most execution time, the replication senders and slots
+  (on a standby, the receiver and how far replay has got), and the size of the
+  WAL directory. It also carries the target as configured and the same-host
+  answer below. A cycle that could not read the database still sends the file,
+  saying why.
+- `top` and `df`, on the database's host only (below).
+- The cycle's closing call to the server, which names the target's `id`.
+
+**One connection, held from cycle to cycle.** Every read goes over one
+connection the agent keeps open, so that sampling goes on when the server has no
+connection slot left, which is when the samples matter most. That connection
+takes a slot for as long as the agent runs. When it is lost, the cycle's sample
+says `status=connection_lost` with the error, the console warns, and the next
+cycle opens a new one. When it cannot be opened, the sample says
+`status=connect_failed` with the error, and the console reports it as a one-shot
+capture does (see [When the agent cannot
+connect](#when-the-agent-cannot-connect)): once, and again only when the answer
+changes.
+
+**Host data only on the database's host.** Each cycle checks whether this
+machine runs the database, as a one-shot capture does and with the same
+10-second limit (see [Where to run it](#where-to-run-it)). `top` and `df` are
+sent only where it does. Elsewhere they are left out, the sample's
+`agent_on_db_host_reason` says why, and the console says so whenever the answer
+changes. `agentOnDbHost: true` counts only until a cycle has measured a yes or
+a no. From then on the measured answer decides, so while the database is down
+after that, host data is not sent.
+
+**A role only the agent signs in with.** The samples leave the monitoring role's
+own sessions out of every session count, and its statements out of the
+statement list, so that the agent does not report itself. A role the
+application also signs in with would hide the application's sessions and
+statements too. Grant the role `pg_monitor`, as for a one-shot capture (see
+[Which role to use](#which-role-to-use)). A role with `LOGIN` alone still runs.
+The sample then says `has_pg_read_all_stats=false`, the session counts and the
+statement list say how many rows they could not see (`hidden`,
+`statements_hidden`), the sessions grouped by application come back empty,
+other roles' replication rows hold only their `pid` and `application_name`, and
+the WAL directory's block says `reason=permission_denied`.
+
+**Statement texts are sent once each, and redacted.** A listed statement's
+counters go in every sample. Its text goes in each sample until the server
+answers one of them with success. It is sent again only over a new connection,
+or when the statement drops out of the list and comes back. Each text is cut at
+1,000 characters, and its values are replaced with `<redacted>`, as in
+`pg_slow_queries.txt` (see [What leaves the
+database](#what-leaves-the-database)). Where reading the texts fails or runs out
+of time, the agent waits 15 cycles before it tries again.
+
+**Every read has the 5-second limit a one-shot capture's statements have.** On
+a server holding so many locks that reading `pg_locks` takes longer, in the
+order of a million, that read is cancelled in every cycle: the sample's lock
+block says `status=TIMEOUT`, and the server logs one
+`ERROR: canceling statement due to statement timeout` a cycle.
+
+**`-onlyCapture` is ignored under `-m3`.** It is cleared at startup, with a
+warning that says so, and every cycle uploads. A database capture that has to
+stay local is the one-shot run: `./yc -c db.yaml -onlyCapture`.
+
+**One runner per database.** See [One sampler per cluster](#one-sampler-per-cluster).
 
 ## What a capture writes
 
@@ -806,8 +910,10 @@ Three things follow:
   `pg_stat_statements.track_utility` row says whether utility statements are
   tracked at all. Setting it to `off` closes it for future statements; the
   entries already recorded stay until they age out or the statistics are reset.
-- **`-onlyCapture` keeps everything local.** It writes the bundle and uploads
-  nothing, which is the mode to use while a security review is pending.
+- **`-onlyCapture` keeps everything local, on a one-shot run.** It writes the
+  bundle and uploads nothing, which is the mode to use while a security review
+  is pending. Under `-m3` it is ignored and every cycle uploads; see
+  [Monitoring a database with `-m3`](#monitoring-a-database-with--m3).
 
 **`pg_nondefault_settings.txt` carries every setting changed from its default,
 with passwords replaced.** A setting's value can hold a connection string —
@@ -1125,7 +1231,8 @@ it — and keep the `postgres:` block in that host's configuration file and
 nowhere else.
 
 Sharing one configuration file across N hosts running `-m3` is the way this
-usually happens by accident. Today that mistake cannot reach the database,
-because `-m3` refuses a database block (see
-[A database capture is its own run](#a-database-capture-is-its-own-run)) — but
-the refusal is a side effect, not a guard, so the rule stands on its own.
+usually happens by accident: N runners with that file give the database N
+monitoring loops, each holding a connection, for as long as they run. Each
+sample names its runner and its target, so the server can see the duplication,
+but the agent cannot see the other runners and does not try to. Keep the block
+on one host.

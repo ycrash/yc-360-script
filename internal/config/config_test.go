@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -192,5 +194,55 @@ func TestConfig(t *testing.T) {
 		if !strings.Contains(errMsg, "line") {
 			t.Errorf("error message should include line number, got: %s", errMsg)
 		}
+	})
+}
+
+func TestParseFlagsRefusesADatabasesList(t *testing.T) {
+	tests := []struct {
+		name, doc, want string
+	}{
+		{
+			name: "at the top level",
+			doc:  "version: \"1\"\ndatabases:\n  - engine: postgres\n    host: 127.0.0.1\noptions:\n  m3Frequency: 1m\n",
+			want: ": databases (line 2) is not a key the configuration file takes",
+		},
+		{
+			name: "under options",
+			doc:  "version: \"1\"\noptions:\n  m3Frequency: 1m\n  databases:\n    - engine: postgres\n      host: 127.0.0.1\n",
+			want: "options.databases (line 4) is not a key the configuration file takes",
+		},
+		{
+			name: "merged into options",
+			doc:  "version: \"1\"\nshared: &shared\n  databases:\n    - engine: postgres\noptions:\n  <<: *shared\n  m3Frequency: 1m\n",
+			want: "options.databases (line 3) is not a key the configuration file takes",
+		},
+		{
+			name: "merged into the top level",
+			doc:  "version: \"1\"\nshared: &shared\n  databases:\n    - engine: postgres\n<<: *shared\noptions:\n  m3Frequency: 1m\n",
+			want: ": databases (line 3) is not a key the configuration file takes",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withCleanGlobalConfig(t)
+
+			path := filepath.Join(t.TempDir(), "db.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.doc), 0o600))
+
+			err := ParseFlags([]string{"yc", "-c", path})
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), path)
+			assert.Contains(t, err.Error(), tt.want)
+			assert.Contains(t, err.Error(), "write the database as a postgres: or mysql: block under options:")
+		})
+	}
+
+	t.Run("a postgres: block passes", func(t *testing.T) {
+		withCleanGlobalConfig(t)
+
+		require.NoError(t, ParseFlags([]string{"yc", "-c", "testdata/postgres.yaml"}))
+		require.NotNil(t, GlobalConfig.Postgres)
 	})
 }

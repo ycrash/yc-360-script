@@ -370,3 +370,40 @@ func TestValidateMySQL(t *testing.T) {
 
 	assert.ErrorIs(t, validate(), ErrInvalidArgumentCantContinue)
 }
+
+func TestValidateRefusesAShortM3FrequencyForDatabaseMonitoring(t *testing.T) {
+	saved := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = saved })
+
+	logger.Init("", 0, 0, "info")
+
+	monitoring := func(frequency time.Duration) config.Config {
+		cfg := postgresValidateFixture(&config.Postgres{DBTarget: config.DBTarget{
+			ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor", CaptureDuration: twoMinutes(),
+		}})
+		cfg.OnlyCapture = false
+		cfg.M3 = true
+		cfg.M3Frequency = config.Duration(frequency)
+		cfg.Server = "http://127.0.0.1:18099"
+		cfg.ApiKey = "test@00000000-0000-0000-0000-000000000000"
+
+		return cfg
+	}
+
+	config.GlobalConfig = monitoring(39 * time.Second)
+	invalidArgReason = ""
+
+	assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+	assert.Contains(t, invalidArgReason, "39s is too short an m3Frequency for database monitoring")
+	assert.Contains(t, invalidArgReason, "at least 40s")
+	assert.Contains(t, invalidArgReason, "m3Frequency: 1m")
+
+	config.GlobalConfig = monitoring(40 * time.Second)
+	assert.NoError(t, validate(), "database monitoring accepts 40s, the shortest period it allows")
+
+	app := monitoring(20 * time.Second)
+	app.Postgres = nil
+	app.ProcessTokens = config.ProcessTokens{"java"}
+	config.GlobalConfig = app
+	assert.NoError(t, validate(), "application M3 accepts any period above zero")
+}

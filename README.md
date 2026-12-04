@@ -330,6 +330,7 @@ The file must be readable by its owner alone (`chmod 600 db.yaml`). Then run one
 ```sh
 ./yc -c db.yaml -onlyCapture               # capture and save the bundle locally
 ./yc -c db.yaml -s <server> -k <key>       # capture and upload
+./yc -c db.yaml -m3 -s <server> -k <key>   # monitor the database; set m3Frequency: 1m in the file
 ```
 
 See [PostgreSQL capture](docs/postgres-capture.md) for every setting, the role to grant, what leaves the database and where to run the script.

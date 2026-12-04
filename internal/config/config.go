@@ -395,10 +395,17 @@ func ParseFlags(args []string) error {
 	// Closed once read: M3 and API mode run for days, and on Windows an open
 	// handle stops the file from being deleted or replaced meanwhile.
 	defer file.Close()
-	decoder := yaml.NewDecoder(file)
-	err = decoder.Decode(&GlobalConfig)
-	if err != nil {
+	var doc yaml.Node
+	if err = yaml.NewDecoder(file).Decode(&doc); err != nil {
 		return wrapConfigDecodeError(GlobalConfig.ConfigPath, err)
+	}
+
+	if err = doc.Decode(&GlobalConfig); err != nil {
+		return wrapConfigDecodeError(GlobalConfig.ConfigPath, err)
+	}
+
+	if err = checkDatabasesList(&doc); err != nil {
+		return fmt.Errorf("invalid configuration file %s: %w", GlobalConfig.ConfigPath, err)
 	}
 
 	return copyFlagsValue(&GlobalConfig.Options, result)
