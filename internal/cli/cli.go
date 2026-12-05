@@ -76,7 +76,7 @@ func runToCompletionOrSigterm(f func() error) error {
 	// Wait for either completion or sigterm signals
 	select {
 	case s := <-osSigChan:
-		logger.Log("Received OS signal: %s. Stopping: a database window in flight ends early "+
+		logger.Log("Received OS signal: %s. Stopping: a database window or database M3 cycle in flight ends early "+
 			"and uploads what it has; other captures finish first. Signal again to exit at once.", s)
 
 		go exitOnSignal(osSigChan)

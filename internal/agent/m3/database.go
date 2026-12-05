@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"yc-agent/internal/capture"
@@ -17,11 +18,13 @@ import (
 	"yc-agent/internal/logger"
 )
 
-// databaseSampler writes a database's M3 sample each cycle and passes on how its
-// upload was answered. Each engine's dbcore.Sampler is one.
+// databaseSampler writes a database's M3 sample each cycle, passes on how its upload
+// was answered, and closes the connection it holds. Each engine's dbcore.Sampler is
+// one.
 type databaseSampler interface {
 	Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (dbcore.SampleResult, error)
 	Uploaded(result dbcore.SampleResult, ok bool)
+	Close()
 }
 
 // database is the database an M3 installation monitors: its sampler, which holds the
@@ -46,9 +49,25 @@ type database struct {
 
 	// lastSameHost is the same-host answer the console last described.
 	lastSameHost dbcore.SameHostAnswer
+
+	// stopping ends when monitoring stops, and cancels the cycle in flight; cancel
+	// ends it.
+	stopping context.Context
+	cancel   context.CancelFunc
+
+	// stopWait is the longest shutdown waits for the cycle in flight: the cycle's
+	// deadline margin, kept for a read already running to end and for the upload.
+	stopWait time.Duration
+
+	// cycleMu orders shutdown against a cycle's start, and guards inFlight, which is
+	// closed once shutdown need not wait for the cycle in flight; nil while none is.
+	cycleMu  sync.Mutex
+	inFlight chan struct{}
 }
 
 func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database {
+	stopping, cancel := context.WithCancel(context.Background())
+
 	return &database{
 		sampler:         capture.NewPostgresSampler(pg, interval),
 		targetID:        pg.ID,
@@ -56,16 +75,98 @@ func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database 
 		fileName:        postgres.M3FileName,
 		dataType:        capture.PostgresM3DataType,
 		hostCaptureHint: postgres.HostCaptureHint,
+		stopping:        stopping,
+		cancel:          cancel,
+		stopWait:        dbcore.DeadlineMargin(interval),
+	}
+}
+
+// stopped reports whether monitoring has stopped.
+func (d *database) stopped() bool { return d.stopping.Err() != nil }
+
+// shutdown stops monitoring. A cycle in flight starts no further read of the database,
+// sends its sample as it stands and nothing after it; shutdown waits for that cycle
+// at most stopWait, and closes the held connection once it has ended. A cycle whose
+// sample was sent before the stop is not waited for.
+func (d *database) shutdown() {
+	d.cycleMu.Lock()
+	d.cancel()
+	inFlight := d.inFlight
+	d.cycleMu.Unlock()
+
+	if inFlight != nil {
+		logger.Log("Waiting up to %s for the %s cycle in flight to send its sample.", d.stopWait, d.engine)
+
+		select {
+		case <-inFlight:
+		case <-time.After(d.stopWait):
+			logger.Warn().Msgf("The %s cycle in flight did not send its sample within %s; it is abandoned.",
+				d.engine, d.stopWait)
+
+			return
+		}
+	}
+
+	d.sampler.Close()
+}
+
+// startCycle records a cycle in flight, which shutdown waits for, unless monitoring
+// has stopped: a cycle does not start after the stop.
+func (d *database) startCycle() bool {
+	d.cycleMu.Lock()
+	defer d.cycleMu.Unlock()
+
+	if d.stopped() {
+		return false
+	}
+
+	d.inFlight = make(chan struct{})
+
+	return true
+}
+
+// sampleSent ends shutdown's wait for the cycle in flight once its sample has been
+// sent, unless monitoring stopped first: that cycle sends nothing more, and shutdown
+// waits for it to end, its directory removed.
+func (d *database) sampleSent() {
+	d.cycleMu.Lock()
+	defer d.cycleMu.Unlock()
+
+	if !d.stopped() {
+		d.clearInFlight()
+	}
+}
+
+// endCycle ends shutdown's wait for the cycle in flight, if it has not ended yet.
+func (d *database) endCycle() {
+	d.cycleMu.Lock()
+	defer d.cycleMu.Unlock()
+
+	d.clearInFlight()
+}
+
+// clearInFlight records that no cycle is in flight. The caller holds cycleMu.
+func (d *database) clearInFlight() {
+	if d.inFlight != nil {
+		close(d.inFlight)
+		d.inFlight = nil
 	}
 }
 
 // sample takes the cycle's sample, scheduled for at with skipped cycles since the one
 // before, writes it into dir and uploads it to endpoint. It reports whether this
 // machine is the database's host, which decides whether the cycle sends host data.
+// Once monitoring has stopped it takes no sample and reports false; when it stops
+// during the sample, the sample closes cancelled and is still uploaded.
 func (d *database) sample(dir, endpoint string, at time.Time, skipped int) bool {
+	if d.stopped() {
+		return false
+	}
+	defer d.sampleSent()
+
 	var file bytes.Buffer
 
-	result, err := d.sampler.Sample(context.Background(), at, skipped, &file)
+	result, err := d.sampler.Sample(d.stopping, at, skipped, &file)
 
 	d.describeIncompleteCycle(result)
 	d.describeSameHost(result)

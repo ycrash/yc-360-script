@@ -336,6 +336,62 @@ func TestHealthCheckStopsWhenItsContextEnds(t *testing.T) {
 	}, header.Fields, "the deadline did not stop the two left")
 }
 
+func TestHealthCheckAttemptDialingWhenItsContextEndsIsNotStopped(t *testing.T) {
+	server := newAttemptServer()
+	server.dialErrs = []error{errors.New("refused")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var dialErr error
+
+	block := healthCheckOn(server)
+	block.Dial = func(dialCtx context.Context) (*fakeQuerier, Closer, error) {
+		cancel()
+		dialErr = dialCtx.Err()
+
+		return server.dial(dialCtx)
+	}
+
+	header, body := checkHealth(t, ctx, block, testStart, testStart.Add(minuteDeadline))
+
+	require.NoError(t, dialErr, "the dial runs to its own end")
+	assert.Equal(t, lines(
+		"attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error",
+		"1,2026-10-27T09:00:00.001Z,1.0,,token:refused,message:refused,",
+	), body, "the row says what the database answered")
+	assert.Equal(t, []HeaderField{
+		{"attempts_made", "1"},
+		{"attempts_not_made", "0"},
+		{"monitoring_user_sessions", "2"},
+	}, header.Fields, "no attempt starts once the context has ended, and the deadline did not stop them")
+}
+
+func TestHealthCheckAttemptQueryingWhenItsContextEndsIsNotStopped(t *testing.T) {
+	server := newAttemptServer()
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var pingErr error
+
+	block := healthCheckOn(server)
+	block.Ping = func(pingCtx context.Context, q *fakeQuerier) error {
+		cancel()
+		pingErr = pingCtx.Err()
+
+		return server.ping(pingCtx, q)
+	}
+
+	_, body := checkHealth(t, ctx, block, testStart, testStart.Add(minuteDeadline))
+
+	require.NoError(t, pingErr, "the statement runs to its own end")
+	assert.Equal(t, lines(
+		"attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error",
+		"1,2026-10-27T09:00:00.001Z,1.0,1.0,,,",
+	), body)
+	require.Len(t, server.conns, 1)
+	assert.True(t, server.conns[0].closed)
+}
+
 func TestHealthCheckMakesNoAttemptOnceItsContextHasEnded(t *testing.T) {
 	server := newAttemptServer()
 
@@ -398,8 +454,9 @@ func TestHealthCheckReadsTheMonitoringUserOnlyOverALiveConnectionBeforeTheDeadli
 	lost := Cycle[*fakeQuerier, fakeFacts]{conn: &fakeConn{lost: true}}
 	refused := Cycle[*fakeQuerier, fakeFacts]{ConnectErr: errors.New("refused")}
 	late := Cycle[*fakeQuerier, fakeFacts]{conn: &fakeConn{}, deadline: testStart, now: func() time.Time { return testStart }}
+	cancelled := Cycle[*fakeQuerier, fakeFacts]{conn: &fakeConn{}, cancelled: alreadyDialed()}
 
-	for _, cycle := range []Cycle[*fakeQuerier, fakeFacts]{lost, refused, late} {
+	for _, cycle := range []Cycle[*fakeQuerier, fakeFacts]{lost, refused, late, cancelled} {
 		header, err := block.Read(context.Background(), cycle, nil)
 		require.NoError(t, err)
 		assert.Equal(t, []HeaderField{{"monitoring_user_sessions", ""}, {"monitoring_user_limit", ""}}, header.Fields,

@@ -23,16 +23,21 @@ type fakeBlock struct {
 	onRead func()
 
 	cycles []Cycle[*fakeQuerier, fakeFacts]
+
+	// ctxErrs holds, for each read, its context's error once onRead has run.
+	ctxErrs []error
 }
 
 func (b *fakeBlock) Info() BlockInfo { return b.info }
 
-func (b *fakeBlock) Read(_ context.Context, c Cycle[*fakeQuerier, fakeFacts], body io.Writer) (SampleHeader, error) {
+func (b *fakeBlock) Read(ctx context.Context, c Cycle[*fakeQuerier, fakeFacts], body io.Writer) (SampleHeader, error) {
 	b.cycles = append(b.cycles, c)
 
 	if b.onRead != nil {
 		b.onRead()
 	}
+
+	b.ctxErrs = append(b.ctxErrs, ctx.Err())
 
 	if b.err != nil {
 		return SampleHeader{}, b.err
@@ -102,9 +107,16 @@ func newTestSampler(tm *testMonitor, blocks ...*fakeBlock) *Sampler[*fakeQuerier
 func sample(t *testing.T, sampler *Sampler[*fakeQuerier, fakeFacts], at time.Time, skipped int) (SampleResult, string) {
 	t.Helper()
 
+	return sampleIn(t, context.Background(), sampler, at, skipped)
+}
+
+func sampleIn(t *testing.T, ctx context.Context, sampler *Sampler[*fakeQuerier, fakeFacts], at time.Time, skipped int,
+) (SampleResult, string) {
+	t.Helper()
+
 	var file bytes.Buffer
 
-	result, err := sampler.Sample(context.Background(), at, skipped, &file)
+	result, err := sampler.Sample(ctx, at, skipped, &file)
 	require.NoError(t, err)
 
 	return result, file.String()
@@ -505,6 +517,181 @@ func TestSamplerChecksTheDeadlineAgainstTimeNowByDefault(t *testing.T) {
 	assert.Equal(t, StatusComplete, onTime.Status)
 }
 
+func TestSamplerCancelListsTheReadsThatDidNotStart(t *testing.T) {
+	tm := newTestMonitor()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	locks := readBlock("locks")
+	locks.onRead = cancel
+
+	statements, log := readBlock("statements"), logBlock()
+
+	sampler := newTestSampler(tm, readBlock("counters"), locks, statements, readBlock("replication"), log)
+
+	result, file := sampleIn(t, ctx, sampler, cycleStart(1), 0)
+
+	assert.Contains(t, file, "\n# sample_id=1 source=locks ", "a read already running is not stopped")
+	assert.Equal(t, []error{nil}, locks.ctxErrs, "nor is its statement")
+	assert.NotContains(t, file, "source=statements", "a read that did not start is not written")
+	assert.NotContains(t, file, "source=replication")
+	assert.Contains(t, file, "\n# sample_id=1 source=log ", "a block that needs no connection is still written")
+	assert.True(t, strings.HasSuffix(file, " db=orders schema=orders_schema status=cancelled samples_expected=1 samples_written=1 cycles_skipped=0 blocks_not_read=statements,replication ts=2026-10-27T09:01:00.005Z\n"), file)
+
+	assert.Equal(t, StatusCancelled, result.Status)
+	assert.Equal(t, []string{"statements", "replication"}, result.BlocksNotRead)
+	assert.Empty(t, statements.cycles)
+	require.Len(t, log.cycles, 1)
+	assert.True(t, log.cycles[0].Cancelled(), "a block that needs no connection is told the cycle was cancelled")
+	assert.Equal(t, []error{nil}, log.ctxErrs, "and its statements are not stopped either")
+	assert.False(t, tm.conns[0].closed, "cancelling does not close the connection")
+
+	next, file := sample(t, sampler, cycleStart(2), 0)
+
+	assert.Equal(t, StatusComplete, next.Status)
+	assert.Equal(t, "run-1", next.CaptureID, "the run goes on")
+	assert.Contains(t, file, "\n# sample_id=2 source=statements ")
+}
+
+func TestSamplerCancelledDuringItsDialListsEveryRead(t *testing.T) {
+	tm := newTestMonitor()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var dialErr error
+
+	dial := tm.Engine.Dial
+	tm.Engine.Dial = func(dialCtx context.Context) (*fakeQuerier, Closer, error) {
+		cancel()
+		dialErr = dialCtx.Err()
+
+		return dial(dialCtx)
+	}
+
+	counters := readBlock("counters")
+
+	result, file := sampleIn(t, ctx, newTestSampler(tm, targetBlock(), counters, readBlock("locks")), cycleStart(1), 0)
+
+	require.NoError(t, dialErr, "the dial runs to its own end")
+	assert.Equal(t, 1, tm.identified, "and the connection's facts are read")
+	assert.Equal(t, StatusCancelled, result.Status)
+	assert.Equal(t, []string{"counters", "locks"}, result.BlocksNotRead)
+	assert.Contains(t, file, " status=cancelled samples_expected=1 samples_written=0 cycles_skipped=0 blocks_not_read=counters,locks ts=")
+	assert.Empty(t, counters.cycles)
+	assert.Equal(t, "run-1", result.CaptureID, "a run with a held connection")
+}
+
+func TestSamplerDeadlineNamesACycleCancelledDuringTheReadThatRanPastIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	now := cycleStart(1)
+
+	locks := readBlock("locks")
+	locks.onRead = func() {
+		cancel()
+
+		now = cycleStart(1).Add(minuteDeadline)
+	}
+
+	sampler := newTestSampler(newTestMonitor(), locks, readBlock("statements"))
+	sampler.Now = func() time.Time { return now }
+
+	result, file := sampleIn(t, ctx, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusDeadlineExceeded, result.Status, "the deadline alone would have kept the next read from starting")
+	assert.Contains(t, file, " status=deadline_exceeded samples_expected=1 samples_written=1 cycles_skipped=0 blocks_not_read=statements ts=")
+}
+
+func TestSamplerCancelAfterTheDeadlineStoppedTheReadsLeavesItDeadlineExceeded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	now := cycleStart(1)
+
+	counters := readBlock("counters")
+	counters.onRead = func() { now = cycleStart(1).Add(minuteDeadline) }
+
+	log := logBlock()
+	log.onRead = cancel
+
+	sampler := newTestSampler(newTestMonitor(), counters, readBlock("locks"), log)
+	sampler.Now = func() time.Time { return now }
+
+	result, _ := sampleIn(t, ctx, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusDeadlineExceeded, result.Status, "the deadline stopped the reads first")
+	assert.Equal(t, []string{"locks"}, result.BlocksNotRead)
+}
+
+func TestSamplerCancelAfterTheLastReadStillNamesTheCycle(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	log := logBlock()
+	log.onRead = cancel
+
+	result, file := sampleIn(t, ctx, newTestSampler(newTestMonitor(), readBlock("counters"), log), cycleStart(1), 0)
+
+	assert.Equal(t, StatusCancelled, result.Status, "cancelled during the cycle, though every read had run")
+	assert.Empty(t, result.BlocksNotRead)
+	assert.Contains(t, file, " status=cancelled samples_expected=1 samples_written=1 cycles_skipped=0 blocks_not_read= ts=")
+}
+
+func TestSamplerCancelWhileTheBackgroundWorkRunsNamesTheCycle(t *testing.T) {
+	var events []string
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	check := newBackgroundBlock(&events)
+	check.onFinish = cancel
+
+	sampler := newTestSampler(newTestMonitor(), readBlock("counters"))
+	sampler.Blocks = append(sampler.Blocks, check)
+
+	result, file := sampleIn(t, ctx, sampler, cycleStart(1), 0)
+
+	assert.Equal(t, StatusCancelled, result.Status, "the background work ended early, after the last read")
+	assert.Contains(t, file, " status=cancelled samples_expected=1 samples_written=1 cycles_skipped=0 blocks_not_read= ts=")
+}
+
+func TestSamplerCancelledCycleThatCouldNotConnectStaysConnectFailed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result, file := sampleIn(t, ctx, newTestSampler(newTestMonitor(errors.New("refused")), readBlock("counters"), logBlock()),
+		cycleStart(1), 0)
+
+	assert.Equal(t, StatusConnectFailed, result.Status, "the refusal kept the reads from starting")
+	assert.NotContains(t, file, "blocks_not_read=")
+}
+
+func TestSamplerConnectionLostInACancelledCycleSetsStatusConnectionLost(t *testing.T) {
+	tm := newTestMonitor()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	locks := readBlock("locks")
+	locks.onRead = func() {
+		cancel()
+
+		tm.conns[0].lost = true
+	}
+
+	result, file := sampleIn(t, ctx, newTestSampler(tm, locks, readBlock("statements")), cycleStart(1), 0)
+
+	assert.Equal(t, StatusConnectionLost, result.Status, "a lost connection ends the run, and the sample says so")
+	assert.Contains(t, file, " status=connection_lost samples_expected=1 samples_written=1 cycles_skipped=0 connection_error= blocks_not_read=statements ts=")
+	assert.True(t, tm.conns[0].closed)
+}
+
+func TestSamplerCloseEndsTheRun(t *testing.T) {
+	tm := newTestMonitor()
+	sampler := newTestSampler(tm, readBlock("counters"))
+
+	sample(t, sampler, cycleStart(1), 0)
+	sampler.Close()
+
+	require.Len(t, tm.conns, 1)
+	assert.True(t, tm.conns[0].closed, "the held connection is closed")
+
+	next, _ := sample(t, sampler, cycleStart(2), 0)
+
+	assert.Equal(t, "run-2", next.CaptureID, "the next cycle opens a new run")
+}
+
 // conditionalReadBlock is a block that reads the connection only where
 // readsConnection is set, and otherwise writes what it already has.
 type conditionalReadBlock struct {
@@ -714,6 +901,9 @@ type backgroundBlock struct {
 	at, deadline time.Time
 	dialed       <-chan struct{}
 	finishErr    error
+
+	// onFinish, unless nil, runs as Finish starts.
+	onFinish func()
 }
 
 func newBackgroundBlock(events *[]string) *backgroundBlock {
@@ -750,6 +940,10 @@ func (b *backgroundBlock) Read(ctx context.Context, c Cycle[*fakeQuerier, fakeFa
 
 func (b *backgroundBlock) Finish(header SampleHeader, body io.Writer) (SampleHeader, error) {
 	*b.events = append(*b.events, "finish")
+
+	if b.onFinish != nil {
+		b.onFinish()
+	}
 
 	header.Reads = Span{Start: testStart, End: testStart.Add(5 * time.Millisecond)}
 

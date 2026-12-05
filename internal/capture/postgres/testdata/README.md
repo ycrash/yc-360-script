@@ -737,6 +737,15 @@ The goldens:
   not start in `blocks_not_read=`, in read order and only those that apply, as
   for a lost connection, but with no `connection_error=`: the connection is
   still held, and the next cycle goes on in the same run.
+- `pg_m3_cancelled.txt` — a cycle the agent was stopped in while
+  `pg_locks_waits` ran. As at the deadline, the read running is written whole,
+  no read of the database starts after it, the monitoring user's included, and
+  the closing line names the reads that did not start in `blocks_not_read=`,
+  but it says `status=cancelled`. Where the deadline had also passed when the
+  next read was due, the cycle says `status=deadline_exceeded`. A cycle stopped
+  at any point before its file is written says `status=cancelled`, with
+  `blocks_not_read=` empty where every read had run; a refused or lost
+  connection keeps `connect_failed` or `connection_lost`.
 
 ## Reader requirements
 

@@ -79,16 +79,18 @@ func Run() error {
 }
 
 // Shutdown stops the run and waits: a database window ends early and uploads what
-// it has; other captures finish first.
+// it has, as does a database M3 cycle in flight; other captures finish first.
 func Shutdown() {
 	ondemand.Stop()
 
 	m3AppMu.Lock()
-	if runningM3App != nil {
-		runningM3App.Shutdown()
-		runningM3App = nil
-	}
+	app := runningM3App
+	runningM3App = nil
 	m3AppMu.Unlock()
+
+	if app != nil {
+		app.Shutdown()
+	}
 
 	ondemand.Wg.Wait()
 	executils.RemoveFromTempPath()

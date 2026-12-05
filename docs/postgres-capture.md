@@ -387,6 +387,24 @@ says `status=deadline_exceeded` and names the reads that did not start in
 `blocks_not_read=`, and the console warns. If it happens often, the database is
 answering slowly, and a longer `m3Frequency` gives the reads more time.
 
+**Stopping the agent sends the sample in progress.** On Ctrl-C or `SIGTERM`, a
+cycle taking its sample starts no further read of the database and no further
+health check attempt. A read or attempt already running is not stopped: it
+ends within its own time limit, as at the deadline. A cycle still connecting
+finishes connecting, and the check of which machine runs the database still
+runs. The sample is then sent as it stands: its last line says
+`status=cancelled` and names the reads that did not start in
+`blocks_not_read=`, empty when every read had run. Where the deadline had also
+passed when a read was kept from starting, it says `status=deadline_exceeded`
+instead, and a cycle that could not connect, or whose connection was lost,
+says that. The cycle
+sends nothing after the sample, no `top`, `df` or closing call; it removes its
+directory, and the agent closes its connection to the database and exits. It
+waits for the cycle at most the cycle's margin, 15 seconds at `1m` and 10 at
+`40s`, and abandons it after that; a second signal exits at once. A stop after
+the cycle sent its sample, or between cycles, exits at once; a cycle still
+running `top` then leaves its directory behind.
+
 **What each cycle sends:**
 
 - `pg_m3.txt`, under a type of its own and the target's `id`. It has one block

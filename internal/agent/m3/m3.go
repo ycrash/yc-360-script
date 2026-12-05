@@ -67,7 +67,14 @@ func NewM3App() *M3App {
 	return app
 }
 
+// Shutdown stops monitoring. A database cycle in flight starts no further read and
+// sends its sample as it stands; Shutdown waits for that cycle at most its deadline
+// margin.
 func (m3 *M3App) Shutdown() {
+	if m3.database != nil {
+		m3.database.shutdown()
+	}
+
 	if m3.AsyncDotNetGCCapture != nil {
 		m3.AsyncDotNetGCCapture.StopAll("m3 shutdown")
 	}
@@ -75,7 +82,8 @@ func (m3 *M3App) Shutdown() {
 
 // RunLoop runs a cycle every m3Frequency. An application installation waits
 // m3Frequency after each cycle ends; a database installation starts its cycles on a
-// fixed clock, so that m3Frequency is the period between its samples.
+// fixed clock, so that m3Frequency is the period between its samples, and returns at
+// the first scheduled start after Shutdown has stopped it.
 func (m3 *M3App) RunLoop() {
 	if m3.database == nil {
 		for {
@@ -86,7 +94,12 @@ func (m3 *M3App) RunLoop() {
 
 	cycles := newSchedule(config.GlobalConfig.M3Frequency.Duration())
 	for {
-		m3.runCycle(cycles.next())
+		at, skipped := cycles.next()
+		if m3.database.stopped() {
+			return
+		}
+
+		m3.runCycle(at, skipped)
 	}
 }
 
@@ -102,6 +115,15 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 
 	m3.runLock.Lock()
 	defer m3.runLock.Unlock()
+
+	// Deferred first so that it runs last: a stop that came before the sample was sent
+	// waits until the cycle has also removed its directory.
+	if m3.database != nil {
+		if !m3.database.startCycle() {
+			return nil
+		}
+		defer m3.database.endCycle()
+	}
 
 	at, timezone := common.InAgentTimeZone(at)
 	timestamp := at.Format("2006-01-02T15-04-05")
@@ -186,6 +208,11 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 		hostAllowed := true
 		if m3.database != nil {
 			hostAllowed = m3.database.sample(cctx.Dir, endpoint, at, skipped)
+
+			// A stopped cycle sends its sample as it stands, and nothing after it.
+			if m3.database.stopped() {
+				return nil
+			}
 		} else if dbMonitoring {
 			// Not established as the database's host.
 			hostAllowed = false

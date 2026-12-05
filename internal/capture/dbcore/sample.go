@@ -17,9 +17,9 @@ const sampleScope = "cluster"
 // closing the file, the upload and the m3-fin request.
 const maxDeadlineMargin = 15 * time.Second
 
-// deadlineMargin returns how long before its period ends a cycle stops starting
+// DeadlineMargin returns how long before its period ends a cycle stops starting
 // reads: maxDeadlineMargin, or a quarter of the period where that is less.
-func deadlineMargin(period time.Duration) time.Duration {
+func DeadlineMargin(period time.Duration) time.Duration {
 	return min(maxDeadlineMargin, period/4)
 }
 
@@ -65,7 +65,8 @@ type BackgroundBlock[Q, E any] interface {
 
 	// Start starts the work of the cycle scheduled for at, whose deadline is deadline;
 	// m is the cycle's monitor. dialed is closed once the cycle holds its connection or
-	// has failed to open one: at once where it already held one.
+	// has failed to open one: at once where it already held one. Once ctx ends, the
+	// work starts nothing new.
 	Start(ctx context.Context, m *Monitor[Q, E], at, deadline time.Time, dialed <-chan struct{})
 
 	// Finish waits for the work Start began to end. It returns the block's sample line,
@@ -93,8 +94,8 @@ type BlockInfo struct {
 	Format string
 
 	// NeedsConnection marks a read of the held connection. It is not made in a cycle
-	// that could not connect, and once the connection is lost or the deadline
-	// reached it is listed in blocks_not_read= instead.
+	// that could not connect, and once the connection is lost, the deadline reached
+	// or the cycle cancelled it is listed in blocks_not_read= instead.
 	NeedsConnection bool
 }
 
@@ -165,9 +166,14 @@ type blocksRead struct {
 	// left out of the file.
 	outputs []*blockOutput
 
-	// notRead are the blocks not read because the connection was lost or the
-	// deadline reached before them.
+	// notRead are the blocks not read because the connection was lost, the deadline
+	// reached or the cycle cancelled before them.
 	notRead []string
+
+	// stoppedBy is the status that names what kept the first of notRead from
+	// starting where the connection was not lost: StatusDeadlineExceeded where the
+	// deadline had passed, StatusCancelled otherwise.
+	stoppedBy string
 
 	// readSucceeded reports whether a read of the database came back OK.
 	readSucceeded bool
@@ -193,12 +199,17 @@ type blockOutput struct {
 // Sample runs the cycle scheduled for at, with skipped cycles since the one before,
 // and writes its file to w: an opening line, each block's capture line, sample line
 // and body, and a closing line that says how the cycle ended. No read of the database
-// starts after the cycle's deadline. The file is written once the reads and the work
-// running concurrently with them have ended. It is rendered in memory and written to w in one call. An
-// error means it could not be written, and w may hold part of it.
+// starts after the cycle's deadline, or after ctx ends, which cancels the cycle. A
+// statement already running is not stopped: statements run on a context that ctx's
+// end does not reach, since a driver may close a connection whose statement's context
+// ends.
+// The file is written once the reads and the work running concurrently with them
+// have ended. It is rendered in memory and written to w in one call. An error means
+// it could not be written, and w may hold part of it.
 func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (SampleResult, error) {
 	skipped = max(skipped, 0)
 	deadline := s.deadline(at)
+	statementCtx := context.WithoutCancel(ctx)
 
 	dialed := make(chan struct{})
 
@@ -208,17 +219,26 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 		}
 	}
 
-	cycle := s.Monitor.Begin(ctx, at, skipped, func() { close(dialed) })
-	cycle.deadline, cycle.now = deadline, s.now
+	cycle := s.Monitor.Begin(statementCtx, at, skipped, func() { close(dialed) })
+	cycle.deadline, cycle.now, cycle.cancelled = deadline, s.now, ctx.Done()
 
-	read := s.readBlocks(ctx, cycle)
+	read := s.readBlocks(statementCtx, cycle)
 
 	cycleResult := s.Monitor.End(cycle, read.readSucceeded)
 
-	// End finds a lost connection whenever it was lost, so reads stopped on one it
-	// did not find lost were stopped by the deadline.
-	if len(read.notRead) > 0 && cycleResult.Status != StatusConnectionLost {
-		cycleResult.Status = StatusDeadlineExceeded
+	s.finishBackground(cycle, read.outputs)
+
+	// End finds a refused or lost connection whenever it happened, and that names the
+	// cycle. Otherwise reads not started were stopped by the deadline or by
+	// cancellation, and a cancellation at any point before the file is written still
+	// names the cycle, even where every read had run.
+	if cycleResult.Status != StatusConnectFailed && cycleResult.Status != StatusConnectionLost {
+		switch {
+		case len(read.notRead) > 0:
+			cycleResult.Status = read.stoppedBy
+		case ctx.Err() != nil:
+			cycleResult.Status = StatusCancelled
+		}
 	}
 
 	if readsStopped(cycleResult.Status) {
@@ -236,8 +256,6 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 	}
 
 	s.latest = result.sample
-
-	s.finishBackground(cycle, read.outputs)
 
 	var file bytes.Buffer
 
@@ -279,6 +297,10 @@ func (s *Sampler[Q, E]) Uploaded(result SampleResult, ok bool) {
 	}
 }
 
+// Close ends the run, closing the held connection. It must not be called while a
+// cycle runs.
+func (s *Sampler[Q, E]) Close() { s.Monitor.Close() }
+
 func (s *Sampler[Q, E]) writeOpening(w io.Writer, cycle Cycle[Q, E]) error {
 	schedule := Periodic(s.Interval)
 
@@ -296,12 +318,12 @@ func (s *Sampler[Q, E]) writeOpening(w io.Writer, cycle Cycle[Q, E]) error {
 }
 
 // deadline returns when the cycle scheduled for at stops starting reads: its period,
-// less deadlineMargin, after at. It is counted on the monotonic clock from now, so a
+// less DeadlineMargin, after at. It is counted on the monotonic clock from now, so a
 // change of the system clock during the cycle does not move it.
 func (s *Sampler[Q, E]) deadline(at time.Time) time.Time {
 	now := s.now()
 
-	return now.Add(at.Add(s.Interval - deadlineMargin(s.Interval)).Sub(now))
+	return now.Add(at.Add(s.Interval - DeadlineMargin(s.Interval)).Sub(now))
 }
 
 func (s *Sampler[Q, E]) now() time.Time {
@@ -313,8 +335,8 @@ func (s *Sampler[Q, E]) now() time.Time {
 }
 
 // readBlocks reads the blocks in order. A block that needs the connection is left out
-// when the cycle could not connect, and listed in notRead once the connection is lost
-// or the deadline reached.
+// when the cycle could not connect, and listed in notRead once the connection is lost,
+// the deadline reached or the cycle cancelled.
 func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E]) blocksRead {
 	read := blocksRead{outputs: make([]*blockOutput, len(s.Blocks))}
 
@@ -335,7 +357,11 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E]) block
 				continue
 			}
 
-			if cycle.Lost() || cycle.DeadlineExceeded() {
+			if cycle.Lost() || cycle.DeadlineExceeded() || cycle.Cancelled() {
+				if len(read.notRead) == 0 {
+					read.stoppedBy = stoppedBy(cycle)
+				}
+
 				read.notRead = append(read.notRead, info.Source)
 
 				continue
@@ -370,6 +396,18 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E]) block
 	}
 
 	return read
+}
+
+// stoppedBy returns the status that names what keeps the cycle's next read from
+// starting, where its connection is not lost. Where the deadline has passed it names
+// the cycle even if it was cancelled first, during the read before: the deadline
+// alone would have kept the read from starting, and it says the database was slow.
+func stoppedBy[Q, E any](cycle Cycle[Q, E]) string {
+	if cycle.DeadlineExceeded() {
+		return StatusDeadlineExceeded
+	}
+
+	return StatusCancelled
 }
 
 // finishBackground waits for the work each background block started this cycle, and
@@ -459,7 +497,7 @@ func (s *Sampler[Q, E]) writeClosing(w io.Writer, cycle Cycle[Q, E], result Cycl
 // readsStopped reports whether status says the cycle stopped before all its reads
 // had run, so that its closing line lists the ones it did not make.
 func readsStopped(status string) bool {
-	return status == StatusConnectionLost || status == StatusDeadlineExceeded
+	return status == StatusConnectionLost || status == StatusDeadlineExceeded || status == StatusCancelled
 }
 
 // artifact describes the sample to the header writers, for a block of the given

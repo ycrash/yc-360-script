@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"yc-agent/internal/capture/dbcore"
+	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
 	"yc-agent/internal/logger"
@@ -23,18 +25,25 @@ import (
 )
 
 // fakeSampler returns its results in turn, one per cycle, writing file each time, and
-// records the answers it is given.
+// records the answers it is given. onSample, unless nil, runs first with the cycle's
+// context.
 type fakeSampler struct {
-	results []dbcore.SampleResult
-	file    string
-	err     error
+	results  []dbcore.SampleResult
+	file     string
+	err      error
+	onSample func(ctx context.Context)
 
 	cycles   []time.Time
 	skipped  []int
 	uploaded []bool
+	closed   int
 }
 
-func (s *fakeSampler) Sample(_ context.Context, at time.Time, skipped int, w io.Writer) (dbcore.SampleResult, error) {
+func (s *fakeSampler) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (dbcore.SampleResult, error) {
+	if s.onSample != nil {
+		s.onSample(ctx)
+	}
+
 	result := s.results[len(s.cycles)]
 	s.cycles = append(s.cycles, at)
 	s.skipped = append(s.skipped, skipped)
@@ -50,7 +59,11 @@ func (s *fakeSampler) Sample(_ context.Context, at time.Time, skipped int, w io.
 
 func (s *fakeSampler) Uploaded(_ dbcore.SampleResult, ok bool) { s.uploaded = append(s.uploaded, ok) }
 
+func (s *fakeSampler) Close() { s.closed++ }
+
 func testDatabase(sampler *fakeSampler) *database {
+	stopping, cancel := context.WithCancel(context.Background())
+
 	return &database{
 		sampler:  sampler,
 		targetID: cycleTargetID,
@@ -64,6 +77,9 @@ func testDatabase(sampler *fakeSampler) *database {
 
 			return ""
 		},
+		stopping: stopping,
+		cancel:   cancel,
+		stopWait: 15 * time.Second,
 	}
 }
 
@@ -170,20 +186,44 @@ type logEntry struct {
 	Message string `json:"message"`
 }
 
+// lockedBuffer is a buffer that goroutines logging at the same time can share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+// take returns what was written and empties the buffer.
+func (b *lockedBuffer) take() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	written := b.buf.String()
+	b.buf.Reset()
+
+	return written
+}
+
 func captureLogEntries(t *testing.T) func() []logEntry {
 	t.Helper()
 
 	previous := logger.GetLogger()
 	t.Cleanup(func() { logger.SetLogger(previous) })
 
-	var buf bytes.Buffer
+	var buf lockedBuffer
 	redirected := zerolog.New(&buf)
 	logger.SetLogger(&redirected)
 
 	return func() []logEntry {
 		var entries []logEntry
 
-		for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSpace(buf.take()), "\n") {
 			if line == "" {
 				continue
 			}
@@ -192,8 +232,6 @@ func captureLogEntries(t *testing.T) func() []logEntry {
 			require.NoError(t, json.Unmarshal([]byte(line), &entry), line)
 			entries = append(entries, entry)
 		}
-
-		buf.Reset()
 
 		return entries
 	}
@@ -343,4 +381,240 @@ func TestDatabaseSampleReportsACycleThatReachedItsDeadline(t *testing.T) {
 		messagesContaining(logs(), "reached its deadline"))
 	assert.Len(t, srv.Requests(), 1, "the sample is still sent")
 	assert.Empty(t, srv.Violations())
+}
+
+// stopTestTimeout bounds every wait in the stop tests, so that a stop that does not
+// reach the cycle fails the test rather than hanging it.
+const stopTestTimeout = 10 * time.Second
+
+// waitFor returns what ch delivers, and fails the test if nothing does in time.
+func waitFor[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(stopTestTimeout):
+		t.Fatalf("nothing arrived within %s", stopTestTimeout)
+
+		var zero T
+
+		return zero
+	}
+}
+
+// returnsInTime runs f, and fails the test if it has not returned in time.
+func returnsInTime(t *testing.T, f func()) {
+	t.Helper()
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		f()
+	}()
+
+	waitFor(t, done)
+}
+
+// sampleUntilCancelled makes sampler's next sample wait until its cycle is cancelled.
+// started is closed once the sample has begun.
+func sampleUntilCancelled(sampler *fakeSampler) (started chan struct{}) {
+	begun := make(chan struct{})
+
+	sampler.onSample = func(ctx context.Context) {
+		close(begun)
+		<-ctx.Done()
+	}
+
+	return begun
+}
+
+// stoppableDatabaseApp returns the M3 app for a database monitored through sampler,
+// against srv, which removes each cycle's directory once the cycle ends.
+func stoppableDatabaseApp(t *testing.T, srv *fakeserver.Server, sampler *fakeSampler) *M3App {
+	t.Helper()
+
+	monitorUnreachableDatabase(t, srv)
+	config.GlobalConfig.DeferDelete = true
+
+	app := NewM3App()
+	app.database.sampler = sampler
+
+	return app
+}
+
+// cycleDirectories returns the cycle directories left in the working directory.
+func cycleDirectories(t *testing.T) []string {
+	t.Helper()
+
+	dirs, err := filepath.Glob("yc-*")
+	require.NoError(t, err)
+
+	return dirs
+}
+
+func TestAnM3CycleStoppedDuringItsSampleSendsTheSampleAndNothingAfterIt(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{sampleResult(dbcore.StatusCancelled, onHostAnswer)},
+		file:    "# engine=postgres source=pg_m3 status=cancelled\n",
+	}
+	started := sampleUntilCancelled(sampler)
+
+	app := stoppableDatabaseApp(t, srv, sampler)
+	logs := captureLogEntries(t)
+
+	cycle := make(chan error, 1)
+
+	go func() { cycle <- app.RunSingle() }()
+
+	waitFor(t, started)
+	returnsInTime(t, app.Shutdown)
+
+	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "sent before Shutdown returned")
+	assert.Equal(t, []bool{true}, sampler.uploaded)
+	assert.Empty(t, cycleDirectories(t), "and the cycle's directory removed")
+	assert.Equal(t, 1, sampler.closed, "then the held connection is closed")
+	assert.Equal(t, []string{"info: Waiting up to 15s for the PostgreSQL cycle in flight to send its sample."},
+		messagesContaining(logs(), "Waiting"))
+
+	require.NoError(t, waitFor(t, cycle))
+
+	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver),
+		"no top or df, though this machine runs the database")
+	assert.Empty(t, uploadsTo(srv, fakeserver.M3Fin), "no closing call")
+	assert.Empty(t, srv.Violations())
+}
+
+func TestAnM3CycleStoppedIsWaitedForAtMostItsStopWait(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{sampleResult(dbcore.StatusCancelled, offHostAnswer)},
+		file:    "x\n",
+		onSample: func(context.Context) {
+			close(started)
+			<-release
+		},
+	}
+
+	app := stoppableDatabaseApp(t, srv, sampler)
+	app.database.stopWait = 20 * time.Millisecond
+	logs := captureLogEntries(t)
+
+	cycle := make(chan error, 1)
+
+	go func() { cycle <- app.RunSingle() }()
+
+	waitFor(t, started)
+	returnsInTime(t, app.Shutdown)
+
+	assert.Zero(t, sampler.closed, "the cycle still holds the connection")
+	assert.Equal(t, []string{"warn: The PostgreSQL cycle in flight did not send its sample within 20ms; it is abandoned."},
+		messagesContaining(logs(), "abandoned"))
+
+	close(release)
+	require.NoError(t, waitFor(t, cycle))
+}
+
+func TestAnM3CycleDoesNotStartAfterTheStop(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, onHostAnswer)}, file: "x\n"}
+	app := stoppableDatabaseApp(t, srv, sampler)
+	logs := captureLogEntries(t)
+
+	app.Shutdown()
+
+	assert.Equal(t, 1, sampler.closed, "the held connection is closed at once")
+	assert.Empty(t, messagesContaining(logs(), "Waiting"), "nothing in flight to wait for")
+
+	require.NoError(t, app.RunSingle())
+
+	assert.Empty(t, sampler.cycles)
+	assert.Empty(t, cycleDirectories(t))
+	assert.Empty(t, srv.Requests())
+}
+
+func TestDatabaseTakesNoSampleOnceStopped(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, onHostAnswer)}, file: "x\n"}
+	db := testDatabase(sampler)
+	db.shutdown()
+
+	onHost := db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+
+	assert.False(t, onHost, "no sample, so no host data")
+	assert.Empty(t, sampler.cycles)
+	assert.Empty(t, srv.Requests())
+}
+
+func TestAnM3CycleStoppedWhileItsHealthCheckWaitsToRetrySendsItsSampleAtOnce(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
+	monitorUnreachableDatabase(t, srv)
+	config.GlobalConfig.DeferDelete = true
+
+	app := NewM3App()
+
+	sampler, ok := app.database.sampler.(*postgres.Sampler)
+	require.True(t, ok)
+
+	retrying := make(chan struct{}, 1)
+
+	for _, block := range sampler.Blocks {
+		if check, ok := block.(*dbcore.HealthCheckBlock[postgres.RowQuerier, postgres.Facts]); ok {
+			check.After = func(d time.Duration) <-chan time.Time {
+				if d > time.Second {
+					select {
+					case retrying <- struct{}{}:
+					default:
+					}
+				}
+
+				return time.After(d)
+			}
+		}
+	}
+
+	cycle := make(chan error, 1)
+
+	go func() { cycle <- app.RunSingle() }()
+
+	waitFor(t, retrying)
+
+	stopped := time.Now()
+	app.Shutdown()
+
+	assert.Less(t, time.Since(stopped), 5*time.Second, "the 14-second wait ends with the stop")
+	assert.Empty(t, cycleDirectories(t), "the cycle's directory is removed before Shutdown returns")
+	require.NoError(t, waitFor(t, cycle))
+
+	requests := srv.Requests()
+	require.Len(t, requests, 1, "the sample, and no closing call")
+	assert.Equal(t, "pgM3", requests[0].DT)
+
+	body, err := requests[0].Body()
+	require.NoError(t, err)
+	assert.Contains(t, string(body), " attempts_made=1 attempts_not_made=0 ",
+		"the attempts the stop kept from starting are not counted")
+	assert.Contains(t, string(body), " status=connect_failed ", "the refusal came first")
+	assert.Empty(t, srv.Violations())
+}
+
+func TestRunLoopOfAStoppedDatabaseInstallationRunsNoCycle(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	monitorUnreachableDatabase(t, srv)
+
+	app := NewM3App()
+	app.Shutdown()
+	returnsInTime(t, app.RunLoop)
+
+	assert.Empty(t, srv.Requests())
 }

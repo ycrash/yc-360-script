@@ -34,6 +34,9 @@ type fakeM3Conn struct {
 	// closeConnectionOn is a statement during which the server ends the connection.
 	closeConnectionOn string
 
+	// onQuery, unless nil, runs as each row-set statement starts, with its context.
+	onQuery func(ctx context.Context, sql string)
+
 	// ran lists the row-set statements run, in order, and args the arguments each
 	// statement was last run with.
 	ran  []string
@@ -79,6 +82,10 @@ func (c *fakeM3Conn) Query(ctx context.Context, sql string, args ...any) (pgx.Ro
 	c.ran = append(c.ran, sql)
 	c.args[sql] = args
 	c.deadlines[sql], _ = ctx.Deadline()
+
+	if c.onQuery != nil {
+		c.onQuery(ctx, sql)
+	}
 
 	if sql == c.closeConnectionOn {
 		c.lost = true
@@ -616,6 +623,34 @@ func TestSamplerStoppedAtItsDeadline(t *testing.T) {
 	assert.Equal(t, m3LockWaitsSQL, conn.ran[len(conn.ran)-1], "no read starts after the deadline")
 	assert.NotContains(t, conn.ran, m3MonitoringUserSQL, "nor does the monitoring user's read")
 	assert.False(t, conn.closed, "the deadline does not close the connection")
+}
+
+func TestSamplerCancelledDuringARead(t *testing.T) {
+	conn := newFakeM3Conn()
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var lockReadErr error
+
+	conn.onQuery = func(statementCtx context.Context, sql string) {
+		if sql == m3LockWaitsSQL {
+			cancel()
+
+			lockReadErr = statementCtx.Err()
+		}
+	}
+
+	result, file := sampleOnce(t, ctx, testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
+
+	assert.Equal(t, golden(t, "pg_m3_cancelled.txt"), file)
+	assert.Equal(t, StatusCancelled, result.Status)
+	require.NoError(t, lockReadErr, "the read running when the cycle is cancelled is not stopped")
+	assert.Equal(t, []string{
+		"pg_prepared_xacts", "pg_stat_activity_by_application", "pg_stat_replication", "pg_replication_slots",
+		"pg_ls_waldir", "pg_stat_statements_info", "pg_stat_statements",
+	}, result.BlocksNotRead, "the standby reads do not apply to a primary")
+	assert.Equal(t, m3LockWaitsSQL, conn.ran[len(conn.ran)-1], "no read starts once the cycle is cancelled")
+	assert.NotContains(t, conn.ran, m3MonitoringUserSQL, "nor does the monitoring user's read")
+	assert.False(t, conn.closed, "cancelling does not close the connection")
 }
 
 func TestSamplerDeadlineDuringTheStatementReadLeavesTheTextsUnread(t *testing.T) {

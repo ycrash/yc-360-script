@@ -173,15 +173,16 @@ func (b *HealthCheckBlock[Q, E]) Start(ctx context.Context, m *Monitor[Q, E], at
 }
 
 // Read implements SampleBlock: it reads the monitoring user's sessions and limit where
-// the cycle holds the connection and has not reached its deadline, and writes nothing
-// yet. A failed read leaves both empty and says why, as the agent block does.
+// the cycle holds the connection and has neither reached its deadline nor been
+// cancelled, and writes nothing yet. A failed read leaves both empty and says why, as
+// the agent block does.
 func (b *HealthCheckBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], _ io.Writer) (SampleHeader, error) {
 	var (
 		user  MonitoringUser
 		reads Span
 	)
 
-	if c.Connected() && !c.Lost() && !c.DeadlineExceeded() {
+	if c.Connected() && !c.Lost() && !c.DeadlineExceeded() && !c.Cancelled() {
 		reads.Start = c.Sample.Now()
 		user = b.ReadMonitoringUser(ctx, c)
 		reads.End = c.Sample.Now()
@@ -234,7 +235,9 @@ func (b *HealthCheckBlock[Q, E]) Finish(header SampleHeader, body io.Writer) (Sa
 
 // run makes the attempts: the first once the cycle has dialed, each next one
 // healthCheckRetryDelay after a failed one ended, and none from lastStart on or once
-// ctx has ended. It stops at the first that succeeds.
+// ctx has ended. It stops at the first that succeeds. An attempt running when ctx
+// ends is not stopped: it ends on its own time limits, as a read does, and its row
+// says what the database did, not that the cycle was cancelled.
 func (h healthCheck[Q]) run(ctx context.Context) healthCheckResult {
 	var attempts []healthCheckAttempt
 
@@ -308,6 +311,7 @@ func (h healthCheck[Q]) waitToRetry(ctx context.Context, ended time.Time) bool {
 // MaxHeaderValue.
 func (h healthCheck[Q]) attempt(ctx context.Context, start time.Time) healthCheckAttempt {
 	attempt := healthCheckAttempt{start: start}
+	ctx = context.WithoutCancel(ctx)
 
 	dialCtx, cancel := context.WithTimeout(ctx, h.connectTimeout)
 	q, conn, err := h.dial(dialCtx)

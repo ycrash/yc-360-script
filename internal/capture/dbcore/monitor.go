@@ -130,6 +130,9 @@ type Cycle[Q, E any] struct {
 	// clock it is checked against; a cycle without a clock has no deadline.
 	deadline time.Time
 	now      func() time.Time
+
+	// cancelled is closed when the cycle is cancelled; nil for a cycle that cannot be.
+	cancelled <-chan struct{}
 }
 
 // Connected reports whether the cycle holds a connection.
@@ -143,6 +146,17 @@ func (c Cycle[Q, E]) Lost() bool { return c.Connected() && connectionLost(c.conn
 // database starts after it; one already running is not stopped. A block that does not
 // need the connection but still runs a statement checks this before running it.
 func (c Cycle[Q, E]) DeadlineExceeded() bool { return c.now != nil && !c.now().Before(c.deadline) }
+
+// Cancelled reports whether the cycle has been cancelled. As after the deadline, no
+// read of the database starts after it, and one already running is not stopped.
+func (c Cycle[Q, E]) Cancelled() bool {
+	select {
+	case <-c.cancelled:
+		return true
+	default:
+		return false
+	}
+}
 
 // ConnectReport is what the console says about a refused connection.
 type ConnectReport struct {
@@ -176,7 +190,7 @@ type CycleResult struct {
 	ConnectionError string
 
 	// BlocksNotRead is blocks_not_read=: the reads the cycle did not make because the
-	// connection was lost or the deadline reached before them.
+	// connection was lost, the deadline reached or the cycle cancelled before them.
 	BlocksNotRead []string
 }
 

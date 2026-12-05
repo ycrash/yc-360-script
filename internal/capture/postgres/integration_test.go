@@ -504,6 +504,43 @@ func TestMatrixSamplerHealthCheckRefusedAtTheRolesLimit(t *testing.T) {
 	}
 }
 
+func TestMatrixSamplerCancelledKeepsItsConnection(t *testing.T) {
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, matrixRestricted(t)),
+				SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner"})
+			t.Cleanup(sampler.Close)
+
+			cancelled, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			var file bytes.Buffer
+
+			first, err := sampler.Sample(cancelled, time.Now(), 0, &file)
+			require.NoError(t, err)
+
+			t.Logf("pg%d:\n%s", server.major, file.String())
+
+			assert.Equal(t, StatusCancelled, first.Status, "the dial and the connection's facts are read to their end")
+			assert.Equal(t, "pg_metadata_server", first.BlocksNotRead[0], "no read of the database starts")
+			assert.Contains(t, file.String(), " engine_version="+strconv.Itoa(server.major))
+
+			_, blocks := matrixM3Blocks(t, file.String())
+			assert.Equal(t, "0", blocks["health_check"].header["attempts_made"], "no attempt starts once cancelled")
+			assert.Equal(t, "0", blocks["health_check"].header["attempts_not_made"])
+
+			file.Reset()
+
+			second, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+			require.NoError(t, err)
+
+			assert.Equal(t, StatusComplete, second.Status)
+			assert.Equal(t, first.CaptureID, second.CaptureID, "the connection was kept, so the run goes on")
+			assert.Contains(t, file.String(), "\n# sample_id=2 source=pg_metadata_server ")
+		})
+	}
+}
+
 // retryAtOnce makes check's retries start at once. The wait for the cycle's own dial
 // runs as it does in production.
 func retryAtOnce(sampler *Sampler, check *dbcore.HealthCheckBlock[RowQuerier, Facts]) {

@@ -72,8 +72,9 @@ type SameHostBlock[Q, E any] struct {
 	DeclaredOnDBHost bool
 
 	// CheckSameHost runs the engine's check over the cycle's connection. It is
-	// called only in a cycle that holds a connection it has not lost, deadline or
-	// not: its answer decides whether the cycle sends host data.
+	// called only in a cycle that holds a connection it has not lost, whether or not
+	// the deadline has passed or the cycle was cancelled: its answer decides whether
+	// the cycle sends host data.
 	CheckSameHost func(ctx context.Context, c Cycle[Q, E]) SameHostCheck
 
 	// RunnerHealth returns runner_load1 and agent_cpu_pct; nil reads them from this
