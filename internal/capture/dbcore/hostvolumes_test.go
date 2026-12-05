@@ -95,7 +95,7 @@ func TestHostVolumesBlockMeasuresEachDirectoryOnTheDatabasesHost(t *testing.T) {
 	result, file := sample(t, samplerWithHostVolumes(newTestMonitor(), sameHost, testDirectories, usage), cycleStart(1), 0)
 
 	assert.Equal(t, lines(
-		"source=host_volumes start_ts=2026-10-27T09:01:00.005Z end_ts=2026-10-27T09:01:00.006Z duration_ms=1 status=OK rows=2 truncated=false scope=cluster ts=2026-10-27T09:01:00.000Z",
+		"source=host_volumes start_ts= end_ts= duration_ms= status=OK rows=2 truncated=false scope=cluster ts=2026-10-27T09:01:00.000Z",
 		"directory,path,used_bytes,total_bytes,error",
 		"data_directory,/var/lib/db/main,600,1000,",
 		"wal,/var/lib/db/main/wal,0,500,",

@@ -700,8 +700,8 @@ The goldens:
   size less the space a process without privileges may still use, and
   `total_bytes`. A directory that cannot be measured has empty sizes and
   `error` set to `permission_denied`, `not_found` or `other`; a role that may
-  not read `data_directory` gives no rows and `reason=permission_denied`. Its
-  times are the measurements'. The cycle closes `complete` with
+  not read `data_directory` gives no rows and `reason=permission_denied`. It
+  runs no statement, so its times are empty. The cycle closes `complete` with
   `samples_written=1`.
 - `pg_m3_off_host.txt` — the same reads from a machine that is not the
   database's: the same-host check read the backend's PID and found no process

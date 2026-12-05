@@ -82,7 +82,8 @@ func (b *HostVolumesBlock[Q, E]) Applies(Cycle[Q, E]) bool {
 // Read measures each directory's volume. A directory that cannot be measured keeps
 // its row, with empty sizes and an error=. With no directories the block has no rows
 // and says why: none named since the agent started, or the role may not read them.
-func (b *HostVolumesBlock[Q, E]) Read(_ context.Context, c Cycle[Q, E], body io.Writer) (SampleHeader, error) {
+// The block runs no statement, so its times are empty.
+func (b *HostVolumesBlock[Q, E]) Read(_ context.Context, _ Cycle[Q, E], body io.Writer) (SampleHeader, error) {
 	header := SampleHeader{Status: StatusOK}
 
 	var rows [][]string
@@ -95,13 +96,9 @@ func (b *HostVolumesBlock[Q, E]) Read(_ context.Context, c Cycle[Q, E], body io.
 		header.Fields = []HeaderField{{Key: "reason", Value: reasonPermissionDenied}}
 
 	default:
-		header.Reads.Start = c.Sample.Now()
-
 		for _, directory := range b.Directories.list {
 			rows = append(rows, b.row(directory))
 		}
-
-		header.Reads.End = c.Sample.Now()
 	}
 
 	header.Rows = len(rows)
