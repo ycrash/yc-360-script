@@ -245,8 +245,8 @@ func TestMetadataBlocksCarryTheirOwnKeys(t *testing.T) {
 	}
 
 	assert.Equal(t, want, keys)
-	assert.Len(t, serverBlockFields(full), 70,
-		"log_access and log_access_reason plus serverFields' sixty-eight, and no connect_error row")
+	assert.Len(t, serverBlockFields(full), 71,
+		"log_access and log_access_reason plus serverFields' sixty-nine, and no connect_error row")
 	assert.Len(t, targetFields(full), 14)
 
 	assert.Equal(t, LogAccessDirect, values["log_access"])

@@ -5200,6 +5200,7 @@ func TestMatrixLogSettingsAtThePrivilegeFloor(t *testing.T) {
 
 			for _, name := range []string{
 				"log_timezone",
+				"lc_messages",
 				"log_min_messages",
 				"log_error_verbosity",
 				"log_min_error_statement",
@@ -5213,6 +5214,43 @@ func TestMatrixLogSettingsAtThePrivilegeFloor(t *testing.T) {
 
 			assert.NotContains(t, splitSettingList(values["settings_unavailable"]), "log_rotation_age",
 				"none of the eight is superuser-only")
+		})
+	}
+}
+
+func TestMatrixLogTailsCountEnglishSetForTheirRoleAsNotEnglish(t *testing.T) {
+	const role = "yc_lang"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), ModuleDeadline)
+			defer cancel()
+
+			loginOnly, err := readLogSettings(ctx, matrixConn(t, matrixTarget(server, matrixRestricted(t))))
+			require.NoError(t, err)
+			assert.Equal(t, "en_US.utf8", loginOnly.lcMessages, "a LOGIN-only role reads the server's language")
+			assert.Equal(t, "configuration file", loginOnly.lcMessagesSource, "and where it was set")
+			assert.True(t, loginOnly.english())
+
+			matrixDDL(t, server, "postgres",
+				"DROP ROLE IF EXISTS "+role,
+				"CREATE ROLE "+role+" LOGIN PASSWORD 'yc-lang-pw'",
+				"ALTER ROLE "+role+" SET lc_messages = 'C'")
+
+			t.Cleanup(func() { matrixDDL(t, server, "postgres", "DROP ROLE IF EXISTS "+role) })
+
+			own, err := readLogSettings(ctx, matrixConn(t,
+				matrixTarget(server, matrixRole{user: role, password: "yc-lang-pw"})))
+			require.NoError(t, err)
+			assert.Equal(t, "C", own.lcMessages, "a role's own setting is what its session reads")
+			assert.Equal(t, "user", own.lcMessagesSource)
+
+			tail := NewErrors().tail
+			tail.settings = own
+
+			rules, ok := tail.readRedaction().(*logRedaction)
+			require.True(t, ok)
+			assert.True(t, rules.translated, "the role's own language says nothing of the other sessions'")
 		})
 	}
 }

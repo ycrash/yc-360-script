@@ -152,7 +152,7 @@ func settingRows(settings map[string]string) [][]any {
 	var rows [][]any
 
 	for _, name := range slices.Sorted(maps.Keys(settings)) {
-		rows = append(rows, []any{ptr(name), ptr(settings[name])})
+		rows = append(rows, []any{ptr(name), ptr(settings[name]), ptr("configuration file")})
 	}
 
 	return rows

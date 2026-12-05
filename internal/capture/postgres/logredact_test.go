@@ -348,6 +348,186 @@ func TestLogRedactionStderrFields(t *testing.T) {
 	}
 }
 
+func TestEnglishLocale(t *testing.T) {
+	for name, want := range map[string]bool{
+		"C":                          true,
+		"C.UTF-8":                    true,
+		"c.utf8":                     true,
+		"POSIX":                      true,
+		"en":                         true,
+		"en_US.UTF-8":                true,
+		"en_GB":                      true,
+		"en-US":                      true,
+		"en_US@euro":                 true,
+		"English_United States.1252": true,
+		"":                           false,
+		"de_DE.UTF-8":                false,
+		"es_ES":                      false,
+		"Cantonese":                  false,
+		"enx_US":                     false,
+	} {
+		assert.Equal(t, want, englishLocale(name), "lc_messages=%q", name)
+	}
+}
+
+func TestLogRedactionStderrFieldsInAnotherLanguage(t *testing.T) {
+	r := &logRedaction{translated: true}
+
+	for _, tt := range []struct {
+		name     string
+		event    string
+		want     string
+		redacted int
+	}{
+		{
+			name: "a verbose entry keeps its code, and its LOCATION goes whole",
+			event: "2026-12-05 10:00:00.000 UTC [7] ERROR:  22P02: invalid input syntax for type integer: \"abc secret\"\n" +
+				"2026-12-05 10:00:00.000 UTC [7] LOCATION:  int4in, numutils.c:617\n" +
+				"2026-12-05 10:00:00.000 UTC [7] STATEMENT:  SELECT 'abc secret'::int\n",
+			want: "2026-12-05 10:00:00.000 UTC [7] ERROR:  22P02: <redacted>\n" +
+				"2026-12-05 10:00:00.000 UTC [7] LOCATION:  <redacted>\n" +
+				"2026-12-05 10:00:00.000 UTC [7] STATEMENT:  SELECT '<redacted>'::int\n",
+			redacted: 3,
+		},
+		{
+			name: "a QUERY over several lines keeps its SQL, and a translated CONTEXT after it goes whole",
+			event: "2026-12-05 10:00:00.000 UTC [7] ERROR:  boom\n" +
+				"2026-12-05 10:00:00.000 UTC [7] QUERY:  SELECT 'query secret'\n" +
+				"\tFROM t WHERE id = 4021\n" +
+				"2026-12-05 10:00:00.000 UTC [7] CONTESTO:  funzione PL/pgSQL f() riga 3 a »context secret«\n",
+			want: "2026-12-05 10:00:00.000 UTC [7] ERROR:  <redacted>\n" +
+				"2026-12-05 10:00:00.000 UTC [7] QUERY:  SELECT '<redacted>'\n" +
+				"\tFROM t WHERE id = <redacted>\n" +
+				"\t<redacted>\n",
+			redacted: 4,
+		},
+		{
+			name: "a QUERY keeps its SQL, and the line of another entry after it goes whole",
+			event: "2026-12-05 10:00:00.000 UTC [7] ERROR:  boom\n" +
+				"2026-12-05 10:00:00.000 UTC [7] QUERY:  SELECT 'query secret'\n" +
+				"2026-12-05 10:00:00.000 UTC [8] ERRORE:  sintassi di input non valida per il tipo integer: \"other secret\"\n",
+			want: "2026-12-05 10:00:00.000 UTC [7] ERROR:  <redacted>\n" +
+				"2026-12-05 10:00:00.000 UTC [7] QUERY:  SELECT '<redacted>'\n" +
+				"\t<redacted>\n",
+			redacted: 3,
+		},
+		{
+			name: "a HINT and a CONTEXT go whole",
+			event: "ERROR:  la sintaxis de entrada no es válida para tipo integer: «hint secret»\n" +
+				"HINT:  try «hint secret»\n" +
+				"CONTEXT:  SQL statement \"INSERT INTO t VALUES ('frame secret')\"\n" +
+				"\tPL/pgSQL function f() line 3 at SQL statement\n",
+			want: "ERROR:  <redacted>\n" +
+				"HINT:  <redacted>\n" +
+				"CONTEXT:  <redacted>\n",
+			redacted: 3,
+		},
+		{
+			name: "a STATEMENT keeps its own lines as SQL, and the lines of other entries after it go whole",
+			event: "2026-12-05 10:00:00.000 UTC [7] ERROR:  division by zero\n" +
+				"2026-12-05 10:00:00.000 UTC [7] STATEMENT:  SELECT 1/0\n" +
+				"\tWHERE 'x' <> ''\n" +
+				"2026-12-05 10:00:00.000 UTC [8] FEHLER:  ungültige Eingabesyntax für Typ integer: »other secret«\n" +
+				"2026-12-05 10:00:00.000 UTC [8] TIPP:  »hint secret«\n",
+			want: "2026-12-05 10:00:00.000 UTC [7] ERROR:  <redacted>\n" +
+				"2026-12-05 10:00:00.000 UTC [7] STATEMENT:  SELECT <redacted>/<redacted>\n" +
+				"\tWHERE '<redacted>' <> '<redacted>'\n" +
+				"\t<redacted>\n",
+			redacted: 6,
+		},
+		{
+			name: "a line from another user's session opens no field, even with a keyword inside it",
+			event: "2026-12-05 10:00:00.000 UTC [7] alice@shop FATAL:  Passwort-Authentifizierung fehlgeschlagen\n" +
+				"2026-12-05 10:00:00.000 UTC [8] bob@shop ANWEISUNG:  INSERT INTO t VALUES ('card secret HINT: call back')\n",
+			want:     "2026-12-05 10:00:00.000 UTC [7] alice@shop FATAL:  <redacted>\n",
+			redacted: 1,
+		},
+		{
+			name:  "an empty message stays",
+			event: "2026-12-05 10:00:00.000 UTC [7] FATAL:  \n",
+			want:  "2026-12-05 10:00:00.000 UTC [7] FATAL:  \n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, redacted := r.event([]byte(tt.event), logFormatStderr)
+
+			assert.Equal(t, tt.want, string(got))
+			assert.Equal(t, tt.redacted, redacted)
+		})
+	}
+}
+
+func TestLogTailsRedactInTheLanguageTheirSettingsGive(t *testing.T) {
+	for _, tail := range []logTail{NewErrors().tail, NewTimeouts().tail, NewDeadlocks().tail} {
+		rules, ok := tail.readRedaction().(*logRedaction)
+		require.True(t, ok, tail.name)
+		assert.True(t, rules.translated, "%s: settings not read say no language", tail.name)
+
+		tail.settings = logSettings{lcMessages: "C", lcMessagesSource: "configuration file", read: true}
+		assert.False(t, tail.readRedaction().(*logRedaction).translated, tail.name)
+
+		tail.settings = logSettings{lcMessages: "fr_FR.UTF-8", read: true}
+		assert.True(t, tail.readRedaction().(*logRedaction).translated, tail.name)
+
+		for _, source := range []string{"default", "configuration file", "command line"} {
+			tail.settings = logSettings{lcMessages: "C", lcMessagesSource: source, read: true}
+			assert.False(t, tail.readRedaction().(*logRedaction).translated,
+				"%s: English set for the whole server at %q", tail.name, source)
+		}
+
+		for _, source := range []string{
+			"user", "database", "database user", "global", "client", "session",
+			"environment variable", "override", "",
+		} {
+			tail.settings = logSettings{lcMessages: "C", lcMessagesSource: source, read: true}
+			assert.True(t, tail.readRedaction().(*logRedaction).translated,
+				"%s: English set at %q says nothing of the other sessions' language", tail.name, source)
+		}
+
+		assert.False(t, tail.redaction.(*logRedaction).translated, "%s: a read's rules are its own copy", tail.name)
+	}
+
+	assert.Equal(t, &errorLineRedaction{}, newM3LogBlock("", &logLanguage{}).tail.readRedaction(),
+		"the M3 block's language comes from its own sample, not from the tail's settings")
+}
+
+func TestLoggedStderrPlanInAnotherLanguageReplacesTheLinesOfOtherEntries(t *testing.T) {
+	plan, _, _ := strings.Cut(measuredAutoExplain, "2026-09-27 04:56:49.971 UTC")
+	log := plan +
+		"2026-09-27 04:56:49.970 UTC [57793] ZUSAMMENHANG:  SQL-Anweisung »SELECT 1 FROM o WHERE note <> 'context secret'«\n" +
+		"2026-09-27 04:56:49.975 UTC [57800] FEHLER:  ungültige Eingabesyntax für Typ integer: »other secret«\n" +
+		"2026-09-27 04:56:49.975 UTC [57800] ANWEISUNG:  SELECT 'statement secret'::int\n" +
+		unrelatedTraffic
+
+	events, _, _, matched := matchEvents([]byte(log), logFormatStderr, explainMatch, &tailRead{})
+	require.Equal(t, 1, matched)
+
+	got, redacted := loggedPlanRedaction.inLanguage(logSettings{lcMessages: "de_DE.UTF-8", read: true}).
+		event(events[0], logFormatStderr)
+
+	english, englishRedacted := loggedPlanRedaction.event([]byte(plan), logFormatStderr)
+
+	assert.Equal(t, string(english)+"\t<redacted>\n", string(got),
+		"the plan is redacted as in English, and the lines after it go as one")
+	assert.Equal(t, englishRedacted+1, redacted)
+	assert.NotContains(t, string(got), "secret")
+}
+
+func TestLoggedPlanKeepsThePlanRulesInAnotherLanguage(t *testing.T) {
+	first, _, _ := strings.Cut(measuredAutoExplainJSON, "\n")
+	entry := strings.Replace(first, `,"application_name"`,
+		`,"context":"SQL-Anweisung »SELECT 'frame secret'«","application_name"`, 1) + "\n"
+
+	got, redacted := loggedPlanRedaction.inLanguage(logSettings{lcMessages: "de_DE.UTF-8", read: true}).
+		event([]byte(entry), logFormatJSON)
+
+	assert.Contains(t, string(got), "Bitmap Heap Scan on public.o", "auto_explain's text is never translated")
+	assert.Contains(t, string(got), `"context":"<redacted>"`)
+	assert.NotContains(t, string(got), "secret")
+	assert.NotContains(t, string(got), "pending")
+	assert.Equal(t, 8, redacted, "the plan's seven values, as in English, and the CONTEXT")
+}
+
 func TestLogRedactionCSVRecord(t *testing.T) {
 	r := &logRedaction{}
 

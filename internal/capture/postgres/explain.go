@@ -1610,7 +1610,8 @@ func (e *Explain) writeCandidate(
 	switch {
 	case c.err != "":
 		// The literal tier's statement carries the log's values, which an error can quote.
-		text, n := redactErrorText(c.err)
+		// The error is in the language of the session that ran it.
+		text, n := redactErrorText(c.err, e.tail.settings.sessionEnglish())
 		redacted += n
 
 		fields = append(fields, headerField{"error", text})
@@ -1702,7 +1703,7 @@ func (e *Explain) redactedPlan(mode string, plan []byte) ([]byte, int) {
 	}
 
 	if mode == planModeLogged {
-		return loggedPlanRedaction.event(plan, e.tail.source.format)
+		return loggedPlanRedaction.inLanguage(e.tail.settings).event(plan, e.tail.source.format)
 	}
 
 	text, redacted := redactPlan(string(plan))

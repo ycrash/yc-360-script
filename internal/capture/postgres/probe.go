@@ -37,6 +37,9 @@ var capturedSettings = []struct {
 	{"log_rotation_age", func(m *Metadata) *string { return &m.LogRotationAge }},
 	{"log_rotation_size", func(m *Metadata) *string { return &m.LogRotationSize }},
 	{"log_timezone", func(m *Metadata) *string { return &m.LogTimezone }},
+	// The language of the log's messages: where it is not English, the log tails
+	// replace every field of an entry but its SQL whole.
+	{"lc_messages", func(m *Metadata) *string { return &m.LcMessages }},
 	{"log_min_messages", func(m *Metadata) *string { return &m.LogMinMessages }},
 	{"log_error_verbosity", func(m *Metadata) *string { return &m.LogErrorVerbosity }},
 	{"log_min_error_statement", func(m *Metadata) *string { return &m.LogMinErrorStatement }},

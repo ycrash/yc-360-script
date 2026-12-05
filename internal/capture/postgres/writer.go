@@ -113,6 +113,7 @@ func serverFields(m Metadata) []field {
 		{"log_rotation_age", m.LogRotationAge},
 		{"log_rotation_size", m.LogRotationSize},
 		{"log_timezone", m.LogTimezone},
+		{"lc_messages", m.LcMessages},
 		{"log_min_messages", m.LogMinMessages},
 		{"log_error_verbosity", m.LogErrorVerbosity},
 		{"log_min_error_statement", m.LogMinErrorStatement},

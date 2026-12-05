@@ -104,6 +104,7 @@ type Metadata struct {
 	LogRotationAge          string
 	LogRotationSize         string
 	LogTimezone             string
+	LcMessages              string
 	LogMinMessages          string
 	LogErrorVerbosity       string
 	LogMinErrorStatement    string

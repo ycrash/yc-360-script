@@ -9,9 +9,9 @@ import (
 	"yc-agent/internal/capture/dbcore"
 )
 
-// m3ServerSettingsSQL reads the settings the server block writes. A setting the role
-// may not read, or the server does not have, has no row.
-const m3ServerSettingsSQL = `SELECT name, setting
+// m3ServerSettingsSQL reads the settings the server block writes, and where each was
+// set. A setting the role may not read, or the server does not have, has no row.
+const m3ServerSettingsSQL = `SELECT name, setting, source
   FROM pg_catalog.pg_settings
  WHERE name IN ('server_version_num', 'max_connections', 'superuser_reserved_connections',
                 'reserved_connections', 'data_directory', 'logging_collector',
@@ -65,14 +65,14 @@ func (b m3ServerBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer)
 	var reads span
 
 	settings, settingsErr := timed(c, &reads, func() ([][]string, error) {
-		return readTable(ctx, c.Querier, m3ServerSettingsSQL, []valueType{textValue, textValue})
+		return readTable(ctx, c.Querier, m3ServerSettingsSQL, []valueType{textValue, textValue, textValue})
 	})
 
 	if settingsErr == nil {
 		b.directories.Set(volumeDirectories(settings))
 
-		if lcMessages, ok := settingValue(settings, "lc_messages"); ok {
-			b.language.set(lcMessages)
+		if row, ok := findSetting(settings, "lc_messages"); ok {
+			b.language.set(row[1], row[2])
 		}
 	}
 
@@ -161,13 +161,23 @@ func m3ServerFields(settings [][]string, state []string, settingsRead bool) []fi
 
 // settingValue returns a setting's value from the settings read, false where it has no row.
 func settingValue(settings [][]string, name string) (string, bool) {
+	row, ok := findSetting(settings, name)
+	if !ok {
+		return "", false
+	}
+
+	return row[1], true
+}
+
+// findSetting returns a setting's row from the settings read: its name, value and source.
+func findSetting(settings [][]string, name string) ([]string, bool) {
 	for _, row := range settings {
 		if row[0] == name {
-			return row[1], true
+			return row, true
 		}
 	}
 
-	return "", false
+	return nil, false
 }
 
 // volumeDirectories are the directories whose volumes host_volumes measures, as the

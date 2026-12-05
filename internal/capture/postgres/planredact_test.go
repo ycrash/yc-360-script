@@ -1231,17 +1231,61 @@ func TestLoggedPlanRedactionKeepsEachPlanFormatsOwnEncoding(t *testing.T) {
 }
 
 func TestRedactErrorText(t *testing.T) {
-	got, redacted := redactErrorText(`ERROR: invalid input syntax for type integer: "abc" (SQLSTATE 22P02)`)
+	got, redacted := redactErrorText(`ERROR: invalid input syntax for type integer: "abc" (SQLSTATE 22P02)`, true)
 	assert.Equal(t, `ERROR: invalid input syntax for type integer: "<redacted>" (SQLSTATE 22P02)`, got)
 	assert.Equal(t, 1, redacted)
 
-	got, redacted = redactErrorText("ERROR: permission denied for table orders")
+	got, redacted = redactErrorText("ERROR: permission denied for table orders", true)
 	assert.Equal(t, "ERROR: permission denied for table orders", got, "a name, and no code in the text")
 	assert.Zero(t, redacted)
 }
 
+func TestRedactErrorTextInAnotherLanguage(t *testing.T) {
+	for _, tt := range []struct {
+		name, text, want string
+		redacted         int
+	}{
+		{
+			name:     "German",
+			text:     "FEHLER: ungültige Eingabesyntax für Typ integer: »bind secret« (SQLSTATE 22P02)",
+			want:     "FEHLER: <redacted> (SQLSTATE 22P02)",
+			redacted: 1,
+		},
+		{
+			name:     "a level word in another script",
+			text:     "ОШИБКА: неверный синтаксис для типа integer: \"bind secret\" (SQLSTATE 22P02)",
+			want:     "ОШИБКА: <redacted> (SQLSTATE 22P02)",
+			redacted: 1,
+		},
+		{
+			name:     "a message over two lines",
+			text:     "FEHLER: ungültige Eingabesyntax: »bind\nsecret« (SQLSTATE 22P02)",
+			want:     "FEHLER: <redacted> (SQLSTATE 22P02)",
+			redacted: 1,
+		},
+		{
+			name: "an English message too, since the language is not known",
+			text: `ERROR: relation "orders" does not exist (SQLSTATE 42P01)`,
+			want: "ERROR: <redacted> (SQLSTATE 42P01)", redacted: 1,
+		},
+		{
+			name: "the client's own error has no code and stays",
+			text: "timeout: context deadline exceeded",
+			want: "timeout: context deadline exceeded",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, redacted := redactErrorText(tt.text, false)
+
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.redacted, redacted)
+		})
+	}
+}
+
 func TestExplainBlocksCountWhatTheyReplaced(t *testing.T) {
 	e := NewExplain(ExplainModeAll, itemsFeed())
+	e.tail.settings = logSettings{lcMessages: "en_US.UTF-8", lcMessagesSource: "configuration file", read: true}
 
 	var out bytes.Buffer
 
@@ -1268,4 +1312,48 @@ func TestExplainBlocksCountWhatTheyReplaced(t *testing.T) {
 		"the literal tier's error quoting a value from the log is redacted too")
 	assert.NotContains(t, written, "4021")
 	assert.NotContains(t, written, "abc")
+}
+
+func TestExplainKeepsItsErrorWhereItsOwnSessionIsEnglish(t *testing.T) {
+	e := NewExplain(ExplainModeAll, itemsFeed())
+	e.tail.settings = logSettings{lcMessages: "C", lcMessagesSource: "user", read: true}
+
+	refused := &explainCandidate{
+		queryid: ptr(int64(5548219003471002234)), firstSeen: 1, mode: planModeNone,
+		err: `ERROR: invalid input syntax for type integer: "abc" (SQLSTATE 22P02)`,
+	}
+
+	s := SampleContext{Index: 1, Total: 2, Database: "orders_db", Engine: Facts{DBID: "16401"}, At: time.Now()}
+
+	var out bytes.Buffer
+	require.NoError(t, e.writeCandidate(&out, s, refused, explainFacts{}))
+
+	assert.Contains(t, out.String(), `error="ERROR: invalid input syntax for type integer: \"<redacted>\" (SQLSTATE 22P02)"`,
+		"the error came to the session that set C for itself, so the English rules read it")
+}
+
+func TestExplainReplacesItsErrorWholeInAnotherLanguage(t *testing.T) {
+	for _, settings := range []logSettings{
+		{lcMessages: "de_DE.UTF-8", read: true},
+		{lcMessages: "", read: true},
+		{},
+	} {
+		t.Run(fmt.Sprintf("lc_messages=%q read=%t", settings.lcMessages, settings.read), func(t *testing.T) {
+			e := NewExplain(ExplainModeAll, itemsFeed())
+			e.tail.settings = settings
+
+			refused := &explainCandidate{
+				queryid: ptr(int64(5548219003471002234)), firstSeen: 1, mode: planModeNone,
+				err: "FEHLER: ungültige Eingabesyntax für Typ integer: »abc« (SQLSTATE 22P02)",
+			}
+
+			s := SampleContext{Index: 1, Total: 2, Database: "orders_db", Engine: Facts{DBID: "16401"}, At: time.Now()}
+
+			var out bytes.Buffer
+			require.NoError(t, e.writeCandidate(&out, s, refused, explainFacts{}))
+
+			assert.Contains(t, out.String(), `error="FEHLER: <redacted> (SQLSTATE 22P02)" redacted=1`)
+			assert.NotContains(t, out.String(), "abc")
+		})
+	}
 }

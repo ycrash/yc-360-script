@@ -512,9 +512,11 @@ The values a message quotes are replaced with `<redacted>`, as in
 `pg_errors.txt` (see [What leaves the database](#what-leaves-the-database)).
 That rests on the messages being in English: where the server's `lc_messages`
 is not `C`, `POSIX` or an English locale, or is empty, which leaves the language
-to the server's environment, each message is replaced whole, and the level and
-error code stay. So is each message until a cycle has read `lc_messages`; the
-last value read holds through an outage.
+to the server's environment, or was set other than for the whole server (for
+roles, a database or a session), each message is replaced whole, and the level
+and error code stay.
+So is each message until a cycle has read `lc_messages`; the last value read
+holds through an outage.
 
 The log is read on while the database is down: a cycle with no connection still
 reads what the log gained, and follows a rotation through the data directory and
@@ -667,8 +669,11 @@ its blocks say `matched_by=severity`: the entry's level decides.
 Like the other log tails it records where the log could not be read with a
 `reason=` and no `matched=`, and stops copying at 32 MB, keeping the window's
 first errors. The levels are matched by their English names, as the other log
-tails match theirs, so a server writing translated stderr messages reads
-`matched=0`.
+tails match theirs. jsonlog always writes them in English; stderr and csvlog
+write them in the server's language, so on a German server an `ERROR`, logged as
+`FEHLER`, is not matched there, and in stderr its lines are read as part of the
+entry before them, where they are replaced whole (see *What leaves the
+database*).
 
 ## Which database to name
 
@@ -1016,11 +1021,36 @@ EXCEPTION` message, `DETAIL` or `HINT`, such as `customer 12345 over limit` — 
 no shape the agent knows, and stays; so does a value an application writes into
 dynamic SQL without quoting it, which reads as a name. A value the server, or an
 extension, quotes elsewhere in a message, in a shape that is not on the agent's
-list, passes as written, and a `HINT` line always does. The
-message shapes are English, as the tails' matching is: a server whose `lc_messages`
-translates them writes values the shapes do not find. In csvlog and jsonlog a
-deadlock's `DETAIL` in another language is replaced whole, and so is a translated
-constraint violation's, by its SQLSTATE; other translated messages pass as written.
+list, passes as written, and in English a `HINT` line always does. The
+message shapes are English, as the tails' matching is. So where the server's
+`lc_messages` is not `C`, `POSIX` or an English locale, or is empty, which leaves
+the language to the server's environment, every field of an entry but its SQL is
+replaced whole: the message (after the error code a verbose stderr log writes
+before it), `DETAIL`, `HINT` and `CONTEXT`, and in stderr `LOCATION` too. The SQL
+keeps its shape, with its values replaced: `STATEMENT` and `QUERY`, csvlog's
+`query` and `internal_query`, jsonlog's `statement` and `internal_query`. In
+stderr a line at a level the tail does not know, such as German's `FEHLER`, is
+read as part of the field before it, and so is a line from another session where
+`log_line_prefix` names the user or the database; after the SQL such a line, with
+every line after it in that field, is replaced by one `<redacted>`. A plan
+`auto_explain` logged keeps the plan rules, since its text is never translated,
+and the lines of other entries after it are replaced the same way. In
+`pg_explain.txt` the error an `EXPLAIN` got is in the language of the agent's own
+session, which it came to; where that is not English, its message is replaced
+whole, after its level and before its code.
+
+Each log tail reads `lc_messages` with the other log settings, as its own session
+sees it, and until it has, it counts the language as not English. Only a value
+set for the whole server counts as English (`pg_settings.source` of `default`,
+`configuration file` or `command line`): one set for roles, `ALTER ROLE ALL`
+included, for a database or for a session says nothing of the language the other
+sessions write in, nor of the server's own, in which it logs what comes before a
+session's settings apply, such as a refused password. So setting
+`lc_messages = 'C'` for the monitoring role does not make a German log English.
+Another role or database with an `lc_messages` of its own logs in that language,
+which the tail does not see, and the settings are read once, so a change of
+`lc_messages` during the window is not seen either. `pg_metadata.txt` carries
+`lc_messages`, not where it was set.
 There is no switch to turn the redaction off, and `-onlyCapture` is still the
 control for a bundle that must not leave your perimeter.
 

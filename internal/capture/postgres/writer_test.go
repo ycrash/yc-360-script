@@ -63,6 +63,7 @@ func fullArtifactMetadata() Metadata {
 		LogRotationAge:          "1440",
 		LogRotationSize:         "10240",
 		LogTimezone:             "Etc/UTC",
+		LcMessages:              "en_US.UTF-8",
 		LogMinMessages:          "warning",
 		LogErrorVerbosity:       "default",
 		LogMinErrorStatement:    "error",

@@ -52,6 +52,11 @@ The goldens:
   is not created in this database*, two causes of the same empty artifact, and
   it agrees with `pg_slow_queries.txt`'s own `library_loaded=` from the other
   side. A reader treating the field as an alarm on its own will now raise one.
+  `lc_messages,en_US.UTF-8` is the language the log tails read by: where it names
+  another language, or none, or was set other than for the whole server (its
+  source, which this file does not carry), every field but the SQL is replaced
+  whole (see `pg_errors_translated_jsonlog.txt`). It was added as a row, so the
+  file stays `v=1`.
 - `pg_metadata_connect_failure.txt` — a run that never reached the server. The
   absence of the server block is the discriminator, and `connect_error=` in the
   closing block's header says why. There is no `log_access` row: with no
@@ -531,9 +536,9 @@ The goldens:
   `<redacted>`; the lock waits, the process and transaction numbers, the relation
   and the tuple stay, because they are the finding. `redacted=3` counts the
   replacements, and every block that reports a read carries it, `0` included,
-  the drain too. A `QUERY:` line is replaced whole as well, and a `CONTEXT:`
-  line loses the SQL, row data or bind values it quotes; the csvlog and jsonlog
-  fixtures show the `CONTEXT` case.
+  the drain too. A `QUERY:` line keeps its SQL with its values replaced, and a
+  `CONTEXT:` line loses the SQL, row data or bind values it quotes; the csvlog and
+  jsonlog fixtures show the `CONTEXT` case.
 - `pg_deadlocks_csvlog.txt` — a deadlock inside a PL/pgSQL function, measured
   from the matrix's postgres:18 container on 2026-09-27, as a CSV *record*
   spanning five physical lines, its `DETAIL` and `CONTEXT` inside quoted fields
@@ -615,6 +620,21 @@ The goldens:
   name — a name, and kept. Values in an error's message are found by a list of
   known English message shapes (`invalid input syntax for type integer: "…"`
   and the like), because PostgreSQL quotes names and values alike.
+- `pg_errors_translated_jsonlog.txt` — `pg_errors_full.txt`'s rules on a server
+  whose `lc_messages` is `de_DE.UTF-8`, in jsonlog, which keeps the English level.
+  The two records are measured from a postgres:17.12 container on 2026-12-05: a
+  unique violation inside a `DO` block, whose `CONTEXT` frame quotes the
+  statement that failed, and a refused password. The message, `DETAIL` and
+  `CONTEXT` are replaced whole, since the English shapes cannot find the values
+  in German text; the statement keeps its shape, its dollar-quoted body a
+  string and so replaced, for `redacted=6` on two records.
+- `pg_errors_translated_stderr.txt` — the same server in stderr, from the same
+  container: a refused password's `FATAL`, then a deadlock, a statement timeout
+  and a missing relation at the German level `FEHLER`. Only the `FATAL` is
+  matched. The `FEHLER` lines open no entry, so they are read as part of its
+  `DETAIL`; the deadlock's own `DETAIL` line, whose keyword German keeps, opens a
+  second `DETAIL`, and everything after it is read as part of that. All three
+  fields are replaced whole, `redacted=3`.
 - `pg_errors_unreadable.txt` — the remote regime, three samples with
   `reason=unreadable` and no `matched=` anywhere, as the other tails.
 - `pg_m3_connect_failed.txt` — an M3 sample, one file per cycle, from a cycle

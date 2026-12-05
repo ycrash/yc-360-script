@@ -1,0 +1,8 @@
+# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid= status=started window=20s schedule=every interval=10s samples_expected=2 ts=2026-08-07T14:32:04.980Z
+# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid=16401 sample=1 log_format=stderr log_formats=stderr log_path=log/postgresql-2026-08-15_100224.log log_resolved_by=current_logfiles log_access=direct matched_by=severity from_offset=0 to_offset=0 matched=0 redacted=0 bytes=0 ts=2026-08-07T14:32:05.020Z
+# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid=16401 sample=2 log_format=stderr log_resolved_by=current_logfiles matched_by=severity from_offset=0 to_offset=1602 matched=1 redacted=3 bytes=161 ts=2026-08-07T14:32:15.020Z
+2026-12-05 13:19:03.035 UTC [439] FATAL:  <redacted>
+2026-12-05 13:19:03.035 UTC [439] DETAIL:  <redacted>
+2026-12-05 13:19:05.111 UTC [452] DETAIL:  <redacted>
+# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid=16401 drain=true log_format=stderr log_resolved_by=current_logfiles from_offset=1602 to_offset=1602 matched=0 redacted=0 bytes=0 ts=2026-08-07T14:32:25.040Z
+# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid=16401 status=complete samples_expected=2 samples_written=2 samples_skipped=0 ts=2026-08-07T14:32:25.052Z

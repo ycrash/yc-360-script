@@ -112,6 +112,12 @@ type logSettings struct {
 	// tails ignore it.
 	logLinePrefix string
 
+	// lcMessages is the language the server writes its messages in, which decides
+	// whether the full capture's message rules apply, and lcMessagesSource where it
+	// was set (pg_settings.source).
+	lcMessages       string
+	lcMessagesSource string
+
 	// serverAddr is host(inet_server_addr()); empty means a unix socket, which is
 	// itself proof the server is this host.
 	serverAddr string
@@ -131,6 +137,18 @@ type logSettings struct {
 // collectorOff reports whether the settings read say the server writes no log file.
 func (s logSettings) collectorOff() bool {
 	return s.read && strings.EqualFold(s.loggingCollector, "off")
+}
+
+// english reports whether these settings say the server writes its messages in
+// English. Settings not read say nothing, so they count as another language.
+func (s logSettings) english() bool {
+	return s.read && englishLanguage(s.lcMessages, s.lcMessagesSource)
+}
+
+// sessionEnglish reports whether the session that read these settings gets its own
+// errors in English, wherever its lc_messages was set.
+func (s logSettings) sessionEnglish() bool {
+	return s.read && englishLocale(s.lcMessages)
 }
 
 // functionDenied is whether the function route's call would be refused: the form
@@ -153,6 +171,8 @@ const logSettingsSQL = `SELECT
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'logging_collector'),
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_destination'),
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_line_prefix'),
+    (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'lc_messages'),
+    (SELECT source FROM pg_catalog.pg_settings WHERE name = 'lc_messages'),
     host(inet_server_addr()),
     has_function_privilege('pg_catalog.pg_current_logfile()', 'EXECUTE'),
     has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')`
@@ -166,13 +186,13 @@ func readLogSettings(ctx context.Context, q Querier) (logSettings, error) {
 	defer cancel()
 
 	var dataDirectory, logDirectory, logFilename, loggingCollector, logDestination,
-		logLinePrefix, serverAddr *string
+		logLinePrefix, lcMessages, lcMessagesSource, serverAddr *string
 
 	var currentLogfile, currentLogfileFormat *bool
 
 	err := q.QueryRow(ctx, logSettingsSQL).Scan(
 		&dataDirectory, &logDirectory, &logFilename, &loggingCollector, &logDestination,
-		&logLinePrefix, &serverAddr, &currentLogfile, &currentLogfileFormat)
+		&logLinePrefix, &lcMessages, &lcMessagesSource, &serverAddr, &currentLogfile, &currentLogfileFormat)
 	if err != nil {
 		return logSettings{}, err
 	}
@@ -184,6 +204,8 @@ func readLogSettings(ctx context.Context, q Querier) (logSettings, error) {
 		loggingCollector:           text(loggingCollector),
 		logDestination:             text(logDestination),
 		logLinePrefix:              text(logLinePrefix),
+		lcMessages:                 text(lcMessages),
+		lcMessagesSource:           text(lcMessagesSource),
 		serverAddr:                 text(serverAddr),
 		currentLogfileDenied:       isFalse(currentLogfile),
 		currentLogfileFormatDenied: isFalse(currentLogfileFormat),
@@ -813,11 +835,21 @@ func (t *logTail) consumed() int64 { return t.offset - int64(len(t.pending)) }
 func (t *logTail) newRead() *tailRead {
 	return &tailRead{
 		from:           t.consumed(),
-		redaction:      t.redaction,
+		redaction:      t.readRedaction(),
 		firstLines:     t.firstLines,
 		monitoringUser: t.monitoringUser,
 		maxLines:       t.maxLines,
 	}
+}
+
+// readRedaction is the tail's redaction for one read: the full capture's rules, in
+// the language the settings last read give.
+func (t *logTail) readRedaction() eventRedaction {
+	if rules, ok := t.redaction.(*logRedaction); ok {
+		return rules.inLanguage(t.settings)
+	}
+
+	return t.redaction
 }
 
 // tailRead is one sample's worth of reading, and every header key that is a

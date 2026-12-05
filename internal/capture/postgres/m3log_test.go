@@ -55,7 +55,7 @@ func newLogBlockHarness(t *testing.T, format logFormat, seed string) *logBlockHa
 	dir.writeCurrentLogfiles(string(format) + " log/" + filepath.Base(dir.path))
 
 	language := &logLanguage{}
-	language.set("en_US.UTF-8")
+	language.set("en_US.UTF-8", "configuration file")
 
 	return &logBlockHarness{
 		t:        t,
@@ -374,7 +374,7 @@ func TestLogBlockReplacesEveryMessageWhereTheLogIsNotInEnglish(t *testing.T) {
 		{
 			name:     "German",
 			format:   logFormatStderr,
-			language: func(l *logLanguage) { l.set("de_DE.UTF-8") },
+			language: func(l *logLanguage) { l.set("de_DE.UTF-8", "configuration file") },
 			written: func(*testing.T) string {
 				return stderrLogLine(48244, "FATAL", "Passwort-Authentifizierung für Benutzer »app_rw« fehlgeschlagen") +
 					stderrLogLine(48245, "FEHLER", "ungültige Eingabesyntax für Typ integer: »4111«")
@@ -384,7 +384,7 @@ func TestLogBlockReplacesEveryMessageWhereTheLogIsNotInEnglish(t *testing.T) {
 		{
 			name:     "a code before the message",
 			format:   logFormatStderr,
-			language: func(l *logLanguage) { l.set("de_DE.UTF-8") },
+			language: func(l *logLanguage) { l.set("de_DE.UTF-8", "configuration file") },
 			written: func(*testing.T) string {
 				return stderrLogLine(48244, "FATAL", "28P01: Passwort-Authentifizierung für Benutzer »app_rw« fehlgeschlagen")
 			},
@@ -393,11 +393,20 @@ func TestLogBlockReplacesEveryMessageWhereTheLogIsNotInEnglish(t *testing.T) {
 		{
 			name:     "left to the environment",
 			format:   logFormatStderr,
-			language: func(l *logLanguage) { l.set("") },
+			language: func(l *logLanguage) { l.set("", "configuration file") },
 			written: func(*testing.T) string {
 				return stderrLogLine(48211, "ERROR", "relation \"orders\" does not exist")
 			},
 			want: stderrLogLine(48211, "ERROR", redactedValue),
+		},
+		{
+			name:     "English set for the monitoring role alone",
+			format:   logFormatStderr,
+			language: func(l *logLanguage) { l.set("C", "user") },
+			written: func(*testing.T) string {
+				return stderrLogLine(48244, "FATAL", "Passwort-Authentifizierung für Benutzer »app_rw« fehlgeschlagen")
+			},
+			want: stderrLogLine(48244, "FATAL", redactedValue),
 		},
 		{
 			name:   "not read in this process",
@@ -410,7 +419,7 @@ func TestLogBlockReplacesEveryMessageWhereTheLogIsNotInEnglish(t *testing.T) {
 		{
 			name:     "csvlog",
 			format:   logFormatCSV,
-			language: func(l *logLanguage) { l.set("es_ES.UTF-8") },
+			language: func(l *logLanguage) { l.set("es_ES.UTF-8", "configuration file") },
 			written: func(*testing.T) string {
 				return csvLogRecord("app_rw", "ERROR", "22P02", "la sintaxis de entrada no es válida para tipo integer: «4111»")
 			},
@@ -419,7 +428,7 @@ func TestLogBlockReplacesEveryMessageWhereTheLogIsNotInEnglish(t *testing.T) {
 		{
 			name:     "jsonlog",
 			format:   logFormatJSON,
-			language: func(l *logLanguage) { l.set("ja_JP.UTF-8") },
+			language: func(l *logLanguage) { l.set("ja_JP.UTF-8", "configuration file") },
 			written: func(t *testing.T) string {
 				return jsonLogRecord(t, "app_rw", "ERROR", "22P02", "型integerに対する無効な入力構文: \"4111\"")
 			},
@@ -446,28 +455,6 @@ func TestLogBlockReplacesEveryMessageWhereTheLogIsNotInEnglish(t *testing.T) {
 			assert.Equal(t, tt.want, read.body)
 			assert.Equal(t, "1", read.fields["redacted"])
 		})
-	}
-}
-
-func TestEnglishLocale(t *testing.T) {
-	for name, want := range map[string]bool{
-		"C":                          true,
-		"C.UTF-8":                    true,
-		"c.utf8":                     true,
-		"POSIX":                      true,
-		"en":                         true,
-		"en_US.UTF-8":                true,
-		"en_GB":                      true,
-		"en-US":                      true,
-		"en_US@euro":                 true,
-		"English_United States.1252": true,
-		"":                           false,
-		"de_DE.UTF-8":                false,
-		"es_ES":                      false,
-		"Cantonese":                  false,
-		"enx_US":                     false,
-	} {
-		assert.Equal(t, want, englishLocale(name), "lc_messages=%q", name)
 	}
 }
 
@@ -584,7 +571,7 @@ func TestLogBlockAfterStartingWhileTheDatabaseIsDown(t *testing.T) {
 	assert.Equal(t, stderrLogLine(48211, "ERROR", redactedValue), h.cycle().body,
 		"until lc_messages is read, the messages count as not in English")
 
-	h.language.set("en_US.UTF-8")
+	h.language.set("en_US.UTF-8", "configuration file")
 	h.dir.append(stderrLogLine(48212, "ERROR", "relation \"orders\" does not exist"))
 
 	assert.Equal(t, stderrLogLine(48212, "ERROR", "relation \"orders\" does not exist"), h.cycle().body)
@@ -944,16 +931,24 @@ func TestSamplerLogBlockReadsMessagesInTheLanguageItsCycleRead(t *testing.T) {
 	conn := newFakeM3Conn()
 	dir := onHostLog(t, conn, logFormatStderr)
 
-	inLanguage := func(lcMessages string) {
+	inLanguage := func(lcMessages, source string) {
 		settings := m3Settings()
 		settings["data_directory"] = dir.dataDirectory
 		settings["lc_messages"] = lcMessages
-		conn.answers[m3ServerSettingsSQL] = fakeAnswer{rows: settingRows(settings)}
+
+		rows := settingRows(settings)
+		for _, row := range rows {
+			if *row[0].(*string) == "lc_messages" {
+				row[2] = ptr(source)
+			}
+		}
+
+		conn.answers[m3ServerSettingsSQL] = fakeAnswer{rows: rows}
 	}
 
 	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), onTheDatabasesHost())
 
-	inLanguage("de_DE.UTF-8")
+	inLanguage("de_DE.UTF-8", "configuration file")
 	sampleCycle(t, sampler, 0, 0)
 
 	dir.append(stderrLogLine(48244, "FATAL", "Passwort-Authentifizierung für Benutzer »app_rw« fehlgeschlagen"))
@@ -962,11 +957,19 @@ func TestSamplerLogBlockReadsMessagesInTheLanguageItsCycleRead(t *testing.T) {
 
 	assert.Contains(t, logBlockOf(t, german), "FATAL:  <redacted>\n")
 
-	inLanguage("en_US.UTF-8")
+	inLanguage("en_US.UTF-8", "configuration file")
 	dir.append(stderrLogLine(48245, "FATAL", `password authentication failed for user "app_rw"`))
 
 	_, english := sampleCycle(t, sampler, 2, 0)
 
 	assert.Contains(t, logBlockOf(t, english), `FATAL:  password authentication failed for user "app_rw"`,
 		"the cycle's own pg_metadata_server is read before the log")
+
+	inLanguage("C", "user")
+	dir.append(stderrLogLine(48246, "FATAL", "Passwort-Authentifizierung für Benutzer »app_rw« fehlgeschlagen"))
+
+	_, roleOwn := sampleCycle(t, sampler, 3, 0)
+
+	assert.Contains(t, logBlockOf(t, roleOwn), "FATAL:  <redacted>\n",
+		"English set for the monitoring role says nothing of the other sessions' language")
 }

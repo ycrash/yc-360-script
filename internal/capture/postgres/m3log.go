@@ -21,37 +21,22 @@ const m3MaxLogLines = 200
 var errorLevelMatch = eventMatch{severity: []string{"ERROR", "FATAL", "PANIC"}}
 
 // logLanguage is the language the server writes its log messages in, as the last
-// lc_messages read in the process says. Until one is read, the log counts as not
-// English.
+// lc_messages read in the process says, with where it was set. Until one is read, the
+// log counts as not English.
 type logLanguage struct {
 	lcMessages string
+	source     string
 	read       bool
 }
 
-// set records the lc_messages a cycle read.
-func (l *logLanguage) set(lcMessages string) {
-	l.lcMessages, l.read = lcMessages, true
+// set records the lc_messages a cycle read and its source.
+func (l *logLanguage) set(lcMessages, source string) {
+	l.lcMessages, l.source, l.read = lcMessages, source, true
 }
 
 // english reports whether the server writes its messages in English.
 func (l *logLanguage) english() bool {
-	return l.read && englishLocale(l.lcMessages)
-}
-
-// englishLocale reports whether lc_messages names a locale whose messages are
-// PostgreSQL's own English: C, POSIX or an English locale, such as en_US.UTF-8 or
-// Windows' English_United States.1252. An empty one leaves the language to the
-// server's environment.
-func englishLocale(lcMessages string) bool {
-	name := strings.ToLower(lcMessages)
-
-	for _, base := range []string{"c", "posix", "en"} {
-		if rest, found := strings.CutPrefix(name, base); found && (rest == "" || strings.ContainsRune("._-@", rune(rest[0]))) {
-			return true
-		}
-	}
-
-	return strings.HasPrefix(name, "english")
+	return l.read && englishLanguage(l.lcMessages, l.source)
 }
 
 // m3LogBlock is the sample's log_error_lines block: the server log's new lines at
@@ -244,41 +229,21 @@ func (r *errorLineRedaction) endedEvent(event []byte, format logFormat, end even
 	return r.stderrLine(event, end)
 }
 
+// rules are the full capture's rules for a message, in the log's language.
+func (r *errorLineRedaction) rules() *logRedaction {
+	return &logRedaction{translated: !r.english}
+}
+
 // message replaces the values in a whole message, or the message where it is not in
 // English.
 func (r *errorLineRedaction) message(text string) (string, int) {
-	if r.english {
-		return redactMessage(text, false)
-	}
-
-	if text == "" {
-		return text, 0
-	}
-
-	return redactedValue, 1
+	return r.rules().field("", fieldMessage, text)
 }
 
 // stderrLine redacts an entry's first line. Where the message is not in English it is
 // replaced after the level and the code a verbose log writes before it.
 func (r *errorLineRedaction) stderrLine(line []byte, end eventEnd) ([]byte, int) {
-	if r.english {
-		return (&logRedaction{}).stderrEvent(line, end)
-	}
-
-	body, eol := cutTerminator(string(line))
-
-	at, _, message := stderrSeverity(body)
-	if at < 0 {
-		return []byte(redactedValue + "\n"), 1
-	}
-
-	if message == "" {
-		return line, 0
-	}
-
-	head := body[:len(body)-len(message)] + verbosePrefix.FindString(message)
-
-	return []byte(head + redactedValue + eol), 1
+	return r.rules().stderrEvent(line, end)
 }
 
 // csvLine writes a record's kept fields as one CSV record, each as the server quoted

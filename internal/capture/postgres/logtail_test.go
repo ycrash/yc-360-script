@@ -82,7 +82,8 @@ func (f *fakeLogQuerier) QueryRow(ctx context.Context, sql string, args ...any) 
 		return fakeRow{values: []any{
 			nullable(s.dataDirectory), nullable(s.logDirectory), nullable(s.logFilename),
 			nullable(s.loggingCollector), nullable(s.logDestination), nullable(s.logLinePrefix),
-			nullable(s.serverAddr), ptr(!s.currentLogfileDenied), ptr(!s.currentLogfileFormatDenied),
+			nullable(s.lcMessages), nullable(s.lcMessagesSource), nullable(s.serverAddr),
+			ptr(!s.currentLogfileDenied), ptr(!s.currentLogfileFormatDenied),
 		}}
 
 	case logLocationSQL:
@@ -329,6 +330,8 @@ func (d *logDir) settings() logSettings {
 		loggingCollector: "on",
 		logDestination:   string(d.format),
 		logLinePrefix:    testLogLinePrefix,
+		lcMessages:       "en_US.UTF-8",
+		lcMessagesSource: "configuration file",
 		read:             true,
 	}
 }
@@ -411,6 +414,15 @@ func runLogGoldenWindow(t *testing.T, collector Collector, format logFormat,
 	seed string, writes []string, duration time.Duration, clock *scriptedClock,
 ) []ArtifactResult {
 	t.Helper()
+
+	return runLogGoldenWindowIn(t, "en_US.UTF-8", collector, format, seed, writes, duration, clock)
+}
+
+// runLogGoldenWindowIn is runLogGoldenWindow against a server whose lc_messages is lcMessages.
+func runLogGoldenWindowIn(t *testing.T, lcMessages string, collector Collector, format logFormat,
+	seed string, writes []string, duration time.Duration, clock *scriptedClock,
+) []ArtifactResult {
+	t.Helper()
 	t.Chdir(t.TempDir())
 
 	require.NoError(t, os.Mkdir("log", 0o755))
@@ -428,6 +440,8 @@ func runLogGoldenWindow(t *testing.T, collector Collector, format logFormat,
 		logFilename:      "postgresql-%Y-%m-%d_%H%M%S.log",
 		loggingCollector: "on",
 		logDestination:   string(format),
+		lcMessages:       lcMessages,
+		lcMessagesSource: "configuration file",
 		read:             true,
 	}
 
@@ -707,7 +721,8 @@ func TestReadLogSettingsReadsTheFunctionPrivileges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			row := fakeRow{values: []any{
 				ptr("/var/lib/postgresql/data"), ptr("log"), ptr("postgresql.log"), ptr("on"),
-				ptr("stderr"), ptr("%m [%p] "), ptr("10.0.4.7"), tc.plain, tc.format,
+				ptr("stderr"), ptr("%m [%p] "), ptr("de_DE.UTF-8"), ptr("configuration file"), ptr("10.0.4.7"),
+				tc.plain, tc.format,
 			}}
 
 			settings, err := readLogSettings(context.Background(), fixedRowQuerier{row: row})
@@ -715,6 +730,8 @@ func TestReadLogSettingsReadsTheFunctionPrivileges(t *testing.T) {
 
 			assert.Equal(t, tc.wantPlain, settings.currentLogfileDenied)
 			assert.Equal(t, tc.wantFmted, settings.currentLogfileFormatDenied)
+			assert.Equal(t, "de_DE.UTF-8", settings.lcMessages)
+			assert.Equal(t, "configuration file", settings.lcMessagesSource)
 		})
 	}
 }

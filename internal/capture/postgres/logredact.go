@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,6 +24,44 @@ type logRedaction struct {
 	// plans reads the message as an auto_explain entry: its first line, then a plan,
 	// whose constants the plan rules replace.
 	plans bool
+
+	// translated replaces every field but the SQL and a logged plan whole, since the
+	// rules that find values in a message know English only.
+	translated bool
+}
+
+// inLanguage returns a copy of the rules for a log whose settings are s.
+func (r *logRedaction) inLanguage(s logSettings) *logRedaction {
+	rules := *r
+	rules.translated = !s.english()
+
+	return &rules
+}
+
+// englishLanguage reports whether lc_messages, set at source, says the server writes
+// its log in English. Only a value set for the whole server says that: one set for
+// roles, a database or a session says nothing of what the other sessions write.
+func englishLanguage(lcMessages, source string) bool {
+	return englishLocale(lcMessages) && slices.Contains(serverSources, source)
+}
+
+// serverSources are the pg_settings sources of a value set for the whole server.
+var serverSources = []string{"default", "configuration file", "command line"}
+
+// englishLocale reports whether lc_messages names a locale whose messages are
+// PostgreSQL's own English: C, POSIX or an English locale, such as en_US.UTF-8 or
+// Windows' English_United States.1252. An empty one leaves the language to the
+// server's environment.
+func englishLocale(lcMessages string) bool {
+	name := strings.ToLower(lcMessages)
+
+	for _, base := range []string{"c", "posix", "en"} {
+		if rest, found := strings.CutPrefix(name, base); found && (rest == "" || strings.ContainsRune("._-@", rune(rest[0]))) {
+			return true
+		}
+	}
+
+	return strings.HasPrefix(name, "english")
 }
 
 // logField is the part of an entry a text belongs to, which decides what is replaced.
@@ -56,15 +95,19 @@ func (r *logRedaction) redactField(sqlstate string, kind logField, text string, 
 		return text, 0
 	}
 
-	switch kind {
-	case fieldStatement, fieldInternalQuery:
+	switch {
+	case kind == fieldStatement || kind == fieldInternalQuery:
 		return redactLiterals(text)
 
-	case fieldMessage:
-		if r.plans {
-			return redactPlanEntry(text)
-		}
+	case kind == fieldMessage && r.plans:
+		return redactPlanEntry(text)
 
+	case r.translated:
+		return wholeField(sqlstate, kind, text)
+	}
+
+	switch kind {
+	case fieldMessage:
 		return redactMessage(text, cut)
 
 	case fieldContext:
@@ -79,6 +122,16 @@ func (r *logRedaction) redactField(sqlstate string, kind logField, text string, 
 	}
 
 	return text, 0
+}
+
+// wholeField replaces a field whole. A message keeps the code a verbose stderr log
+// writes before it.
+func wholeField(sqlstate string, kind logField, text string) (string, int) {
+	if code := sqlstate + ": "; kind == fieldMessage && sqlstate != "" && strings.HasPrefix(text, code) {
+		return code + redactedValue, 1
+	}
+
+	return redactedValue, 1
 }
 
 // redactOpenValue replaces a cut field from where its value opens, at a quote or a
@@ -224,11 +277,26 @@ var (
 )
 
 // pgErrorText is a server error as the driver renders it: level, message and code.
-var pgErrorText = regexp.MustCompile(`^([A-Z]+: )(.*?)( \(SQLSTATE [0-9A-Z]{5}\))?$`)
+// translatedErrorText is one at a level word in any language, told from a client
+// error by its code.
+var (
+	pgErrorText         = regexp.MustCompile(`^([A-Z]+: )(.*?)( \(SQLSTATE [0-9A-Z]{5}\))?$`)
+	translatedErrorText = regexp.MustCompile(`(?s)^([^:]+: )(.*)( \(SQLSTATE [0-9A-Z]{5}\))$`)
+)
 
 // redactErrorText is redactMessage for an error the agent's own statement got, as an
-// error= header carries it.
-func redactErrorText(text string) (string, int) {
+// error= header carries it. Where the server's messages are not English, a server
+// error's message is replaced whole.
+func redactErrorText(text string, english bool) (string, int) {
+	if !english {
+		match := translatedErrorText.FindStringSubmatch(text)
+		if match == nil {
+			return text, 0
+		}
+
+		return match[1] + redactedValue + match[3], 1
+	}
+
 	match := pgErrorText.FindStringSubmatch(text)
 	if match == nil {
 		return text, 0
@@ -678,12 +746,14 @@ var stderrFieldKinds = map[string]logField{
 
 // stderrField is one field of a stderr entry as read: head is its first line up to the
 // text, raw its lines with their terminators, text their text without the TAB the
-// server puts before each line after the first.
+// server puts before each line after the first. otherEntryLine is the first line
+// without that TAB, which belongs to another entry, or 0.
 type stderrField struct {
-	kind logField
-	head string
-	raw  []string
-	text []string
+	kind           logField
+	head           string
+	raw            []string
+	text           []string
+	otherEntryLine int
 }
 
 // stderrEvent splits the entry into its fields the way the matcher bounds it: a TAB
@@ -721,13 +791,17 @@ func (r *logRedaction) stderrEvent(event []byte, end eventEnd) ([]byte, int) {
 	for _, line := range lines[1:] {
 		body, _ := cutTerminator(line)
 
-		if kind, head, text, ok := stderrFieldLine(body, prefix); ok {
+		if kind, head, text, ok := r.fieldLine(body, prefix); ok {
 			redacted += r.writeStderrField(&out, sqlstate, field, false)
 
 			field = stderrField{kind: kind, head: head}
 			field.raw, field.text = []string{line}, []string{text}
 
 			continue
+		}
+
+		if field.otherEntryLine == 0 && !strings.HasPrefix(body, "\t") {
+			field.otherEntryLine = len(field.text)
 		}
 
 		field.raw = append(field.raw, line)
@@ -748,7 +822,7 @@ func (r *logRedaction) stderrEvent(event []byte, end eventEnd) ([]byte, int) {
 }
 
 func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f stderrField, cut bool) int {
-	text, redacted := r.redactField(sqlstate, f.kind, strings.Join(f.text, "\n"), cut)
+	text, redacted := r.redactStderrField(sqlstate, f, cut)
 	if redacted == 0 {
 		for _, line := range f.raw {
 			out.WriteString(line)
@@ -769,6 +843,31 @@ func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f st
 	out.WriteString(last)
 
 	return redacted
+}
+
+// redactStderrField redacts one field of a stderr entry. In another language the matcher
+// reads a line at a level it does not know as part of the field before it, so the
+// lines of other entries in a field kept as SQL or as a plan are replaced as one.
+func (r *logRedaction) redactStderrField(sqlstate string, f stderrField, cut bool) (string, int) {
+	sqlOrPlan := f.kind == fieldStatement || f.kind == fieldInternalQuery || (f.kind == fieldMessage && r.plans)
+
+	if !r.translated || !sqlOrPlan || f.otherEntryLine == 0 {
+		return r.redactField(sqlstate, f.kind, strings.Join(f.text, "\n"), cut)
+	}
+
+	own, redacted := r.redactField(sqlstate, f.kind, strings.Join(f.text[:f.otherEntryLine], "\n"), false)
+
+	return own + "\n" + redactedValue, redacted + 1
+}
+
+// fieldLine is stderrFieldLine, but in another language a line without the entry's
+// prefix opens no field: it is another session's, read as part of this entry.
+func (r *logRedaction) fieldLine(body, prefix string) (logField, string, string, bool) {
+	if r.translated && prefixLength(body, prefix) < 0 {
+		return 0, "", "", false
+	}
+
+	return stderrFieldLine(body, prefix)
 }
 
 // stderrFieldLine reports whether a line opens a secondary field, as openStderrEntry
