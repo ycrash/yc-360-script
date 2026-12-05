@@ -162,7 +162,7 @@ func TestTimeoutsReplaceTheValuesInEveryMeasuredEvent(t *testing.T) {
 		},
 		{fixture: measuredIdleTimeout, want: measuredIdleTimeout},
 	} {
-		event, redacted := redaction.event([]byte(tt.fixture), logFormatStderr)
+		event, redacted := redaction.endedEvent([]byte(tt.fixture), logFormatStderr, endWhole)
 
 		assert.Equal(t, tt.want, string(event), "the CONTEXT line's tuple and relation stay")
 		assert.Equal(t, tt.redacted, redacted)
@@ -174,7 +174,7 @@ func TestTimeoutsReplaceThePasswordsTheirStatementsQuote(t *testing.T) {
 	hidden := func(s string) string { return strings.ReplaceAll(s, "'not-a-real-secret'", "'<redacted>'") }
 
 	t.Run("stderr STATEMENT", func(t *testing.T) {
-		event, redacted := redaction.event([]byte(lockTimeoutOnRoleChange), logFormatStderr)
+		event, redacted := redaction.endedEvent([]byte(lockTimeoutOnRoleChange), logFormatStderr, endWhole)
 
 		assert.Equal(t, hidden(lockTimeoutOnRoleChange), string(event))
 		assert.Equal(t, 1, redacted)
@@ -186,7 +186,7 @@ func TestTimeoutsReplaceThePasswordsTheirStatementsQuote(t *testing.T) {
 			"\tPL/pgSQL function rotate_password() line 3 at EXECUTE\n" +
 			"2026-08-15 10:01:41.910 UTC [26011] STATEMENT:  SELECT rotate_password();\n"
 
-		event, redacted := redaction.event([]byte(in), logFormatStderr)
+		event, redacted := redaction.endedEvent([]byte(in), logFormatStderr, endWhole)
 
 		assert.Equal(t, hidden(in), string(event))
 		assert.Equal(t, 1, redacted)
@@ -198,7 +198,7 @@ func TestTimeoutsReplaceThePasswordsTheirStatementsQuote(t *testing.T) {
 			"SET password = 'not-a-real-secret' WHERE ((id = 7))\n" +
 			"2026-08-15 10:01:41.910 UTC [26011] STATEMENT:  UPDATE app_users_remote SET password = $1 WHERE id = 7;\n"
 
-		event, redacted := redaction.event([]byte(in), logFormatStderr)
+		event, redacted := redaction.endedEvent([]byte(in), logFormatStderr, endWhole)
 
 		assert.Equal(t, strings.ReplaceAll(hidden(in), "id = 7", "id = <redacted>"), string(event),
 			"its other values go too, as the statement's do")
@@ -210,7 +210,7 @@ func TestTimeoutsReplaceThePasswordsTheirStatementsQuote(t *testing.T) {
 			`2026-08-15 10:01:30.000 UTC,3/12,0,ERROR,55P03,"canceling statement due to lock timeout",,,,,,` +
 			`"ALTER ROLE app_writer PASSWORD 'not-a-real-secret';",,,"psql","client backend",,0` + "\n"
 
-		event, redacted := redaction.event([]byte(in), logFormatCSV)
+		event, redacted := redaction.endedEvent([]byte(in), logFormatCSV, endWhole)
 
 		assert.Equal(t, hidden(in), string(event))
 		assert.Equal(t, 1, redacted)
@@ -221,7 +221,7 @@ func TestTimeoutsReplaceThePasswordsTheirStatementsQuote(t *testing.T) {
 			`"message":"canceling statement due to lock timeout",` +
 			`"statement":"ALTER ROLE app_writer PASSWORD 'not-a-real-secret';","backend_type":"client backend"}` + "\n"
 
-		event, redacted := redaction.event([]byte(in), logFormatJSON)
+		event, redacted := redaction.endedEvent([]byte(in), logFormatJSON, endWhole)
 
 		assert.Equal(t, hidden(in), string(event))
 		assert.Equal(t, 1, redacted)
@@ -230,7 +230,7 @@ func TestTimeoutsReplaceThePasswordsTheirStatementsQuote(t *testing.T) {
 	t.Run("an event it cannot split is replaced whole", func(t *testing.T) {
 		in := "ALTER ROLE app_writer PASSWORD 'not-a-real-secret';\n"
 
-		event, redacted := redaction.event([]byte(in), logFormatStderr)
+		event, redacted := redaction.endedEvent([]byte(in), logFormatStderr, endWhole)
 
 		assert.Equal(t, "<redacted>\n", string(event))
 		assert.Equal(t, 1, redacted)

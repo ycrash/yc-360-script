@@ -915,8 +915,8 @@ func TestRedactDetail(t *testing.T) {
 func TestErrorsAndDeadlocksShareTheirRules(t *testing.T) {
 	statement := "ERROR:  boom\nQUERY:  SELECT 'a'\nCONTEXT:  SQL statement \"SELECT 'a'\"\nSTATEMENT:  SELECT 'a'\n"
 
-	errorsGot, errorsRedacted := NewErrors().tail.redaction.event([]byte(statement), logFormatStderr)
-	deadlocksGot, deadlocksRedacted := NewDeadlocks().tail.redaction.event([]byte(statement), logFormatStderr)
+	errorsGot, errorsRedacted := NewErrors().tail.redaction.endedEvent([]byte(statement), logFormatStderr, endWhole)
+	deadlocksGot, deadlocksRedacted := NewDeadlocks().tail.redaction.endedEvent([]byte(statement), logFormatStderr, endWhole)
 
 	assert.Equal(t, string(errorsGot), string(deadlocksGot), "QUERY, CONTEXT and STATEMENT alike in both files")
 	assert.Equal(t, 3, errorsRedacted)

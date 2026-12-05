@@ -28,6 +28,8 @@ runner_load1,0.42
 agent_cpu_pct,1.5
 deep_capture_running,false
 deep_capture_started,
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version= v=1 format=text db=orders_db dbid=
+# sample_id=1 source=log_error_lines start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=settings_unread log_access=unknown bytes=0 ts=2026-11-16T09:12:00.000Z
 # capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
 # sample_id=1 source=health_check start_ts=2026-11-16T09:12:00.000Z end_ts=2026-11-16T09:12:28.012Z duration_ms=28012 status=OK rows=3 truncated=false scope=cluster attempts_made=3 attempts_not_made=0 monitoring_user_sessions= monitoring_user_limit= ts=2026-11-16T09:12:00.000Z
 attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error

@@ -630,7 +630,7 @@ The goldens:
   names the reads it did not make in `blocks_not_read=`, a comma-separated
   list of `source=` names, beside `connection_error=`. Every block of a sample
   has the capture line and the sample line, all with the scheduled start as
-  `ts=`, and the sample is `v=1` throughout. Three blocks need no connection and
+  `ts=`, and the sample is `v=1` throughout. Four blocks need no connection and
   are in every sample. `pg_metadata_target` is `pg_metadata.txt`'s target
   block without `explain_mode` and `explain_literals`, its `agent_ts` the
   agent's clock when the block was written. `agent` is the same-host answer
@@ -657,13 +657,22 @@ The goldens:
   connection and empty without one. The attempts run on a clock of their own
   in the tests, so the closing line's `ts=` comes before the last attempt's
   end here, which it never does in a real cycle: the file closes when the
-  reads and the attempts have both ended. A block that runs no statement has
-  empty `start_ts`, `end_ts` and `duration_ms`.
+  reads and the attempts have both ended. `log_error_lines`, in every sample,
+  is the server log's new lines at `ERROR`, `FATAL` and `PANIC` (`format=text`;
+  see `pg_m3_log_stderr.txt`). It finds the log through the settings it reads
+  over the held connection; with none read yet in the process, as here, it says
+  `reason=settings_unread` and `log_access=unknown`. A block that runs no
+  statement has empty `start_ts`, `end_ts` and `duration_ms`; the log block's
+  times, where it ran one, run from its settings read to the end of its read of
+  the file.
 - `pg_m3_full.txt` — an M3 sample from the database's host, read by a role
-  with `pg_monitor` on a primary with `pg_stat_statements` 1.11. After the
-  three blocks above come the reads of the database, each a block of its own
-  in read order: `pg_metadata_server` (19 keys; `settings_unavailable` lists
-  the asked settings with no row, here none), `pg_stat_database`,
+  with `pg_monitor` on a primary with `pg_stat_statements` 1.11. After
+  `pg_metadata_target` and `agent` come the reads of the database, each a block
+  of its own in read order: `pg_metadata_server` (19 keys;
+  `settings_unavailable` lists the asked settings with no row, here none),
+  `log_error_lines` (the log `pg_current_logfile()` names is not on the test's
+  machine, so it says `reason=unreadable` and `log_access=none`, with how the
+  log was found and its path), `pg_stat_database`,
   `pg_stat_activity_counts`, `pg_locks_waits`, `pg_prepared_xacts`,
   `pg_stat_activity_by_application`, `pg_stat_replication`,
   `pg_replication_slots`, `pg_ls_waldir`, `pg_stat_statements_info` and
@@ -706,8 +715,12 @@ The goldens:
   reason (empty here), so `host_artifacts=captured` and there are no runner
   figures. A carried no keeps its reason, such as `pid_absent`. The answer is
   carried where the check could not run, its statement failed or it ran out of
-  time (`probe_timeout`); a check that answered `unknown` is not. The sample
-  ends with `host_volumes`, measuring the directories the cycle before named.
+  time (`probe_timeout`); a check that answered `unknown` is not.
+  `host_volumes` measures the directories the cycle before named.
+  `log_error_lines` still looks for the log without a connection, by the
+  settings the cycle before read: through the data directory's
+  `current_logfiles`, then `log_directory`; neither is on the test's machine, so
+  it says `reason=unresolved`, with empty times, having run no statement.
   The refused cycle tried a new connection, which starts a run, so it has a
   `capture_id` of its own and is `sample_id=1`.
 - `pg_m3_later.txt` — the off-host reads one cycle later in the same run
@@ -729,8 +742,9 @@ The goldens:
   its `pid` and `application_name`, `pg_ls_waldir` is asked first and says
   `reason=permission_denied` with no rows, and the statement block has no rows
   and counts the ones it could not key in `statements_hidden=`, so no text is
-  pending and there is no text block. Every block is still `status=OK`: nothing
-  was refused.
+  pending and there is no text block. No setting or function tells the role
+  where the log is, so `log_error_lines` says `reason=unresolved`. Every block
+  is still `status=OK`: nothing was refused.
 - `pg_m3_standby.txt` — the reads on a standby. Where `pg_metadata_server`
   read `is_in_recovery=true`, the sample adds `pg_wal_replay` and
   `pg_stat_wal_receiver` after `pg_stat_replication`; a primary's sample, and
@@ -752,7 +766,10 @@ The goldens:
   where that is less, so 45 seconds at `interval=60s`. The test moves the
   deadline's clock, not the statements' times. The read running at the
   deadline is written whole. No read of the database starts after it, the
-  monitoring user's included, so `health_check`'s two keys are empty. The
+  monitoring user's included, so `health_check`'s two keys are empty.
+  `log_error_lines` read its settings before the deadline, right after
+  `pg_metadata_server`; where the deadline falls before it, it reads the log by
+  the settings an earlier cycle read, or says `reason=settings_unread`. The
   closing line says `status=deadline_exceeded` and names the reads that did
   not start in `blocks_not_read=`, in read order and only those that apply, as
   for a lost connection, but with no `connection_error=`: the connection is
@@ -766,6 +783,41 @@ The goldens:
   at any point before its file is written says `status=cancelled`, with
   `blocks_not_read=` empty where every read had run; a refused or lost
   connection keeps `connect_failed` or `connection_lost`.
+- `pg_m3_log_stderr.txt`, `pg_m3_log_csvlog.txt`, `pg_m3_log_jsonlog.txt` —
+  the `log_error_lines` block alone, from a run's second cycle on the
+  database's host, reading a log the test writes in each format (its temporary
+  data directory written as `/var/lib/postgresql/17/main`). The first cycle
+  opened the log at its end, at `from_offset=153` on stderr, after earlier
+  traffic; the second reads what was logged after it. The body is one line per
+  entry at `ERROR`, `FATAL` or `PANIC`, deadlocks and statement timeouts among
+  them, in the order logged, and `bytes=` is its length, the parsing contract
+  as for the log tails (`pg_deadlocks_full.txt`): a stderr line begins with
+  `log_line_prefix`, which may begin with `#`. Of a stderr entry only the
+  first line is written; a `DETAIL`, `STATEMENT` or TAB-indented line after it
+  is not. Of a csvlog record the time, level, code, message, user, database,
+  application and process type are written as one CSV record, each field as
+  the server quoted it; of a jsonlog record the same eight keys as one JSON
+  object, in that order, a key the record lacks left out. The values a message
+  quotes are replaced and counted in `redacted=`; a stderr line whose message
+  goes on in the next line (`malformed array literal: "{1,2`) has lost the end
+  of the value it quotes, so it is replaced from where the value opens. A
+  first line the cycle's read ends right after is written in that cycle, read
+  as cut only where a quote or a parenthesis in it is left open. In
+  csvlog and jsonlog the monitoring user's records are left out before they are
+  counted, and `monitoring_user_lines=` counts them; stderr names no user and
+  has no such key. `matched=` counts every entry, `rows=` the lines written: a
+  cycle writes the first 200 and counts the rest in `lines_dropped=`, with
+  `truncated=true`. Where the log is not in English, or before `lc_messages`
+  has been read in the process, each message is replaced whole
+  (`ERROR:  <redacted>`). A block that followed a rotation adds `rotated=true`,
+  `log_path_previous=` and `previous_to_offset=`, and one that opened the log
+  after the first cycle `resolved_late=true`; the other keys of the log tails'
+  read (`file_truncated=`, `scan_truncated=`, `skipped_bytes=`,
+  `events_truncated=`, `partial_event=`, `carry_dropped=`) are written when
+  they apply. A failed settings statement sets the block's `status=` and
+  `error=`, beside the lines read by the settings the block had before. Once
+  the settings say `logging_collector` is off, the block reads the open file to
+  its end, closes it, and from the next cycle says `reason=collector_off`.
 
 ## Reader requirements
 
@@ -810,7 +862,8 @@ pin the rule below against the driver text that motivates it.
   file: `capture_id` is one UUID for the whole run, the same in every file;
   `target_id` names the target; `engine_version` is the server's
   `server_version_num`, read when the connection is identified, and empty if that
-  read failed. Across files only `v=` and `format=` may differ.
+  read failed. Across files only `v=` and `format=` may differ, and within
+  `pg_m3.txt` only `format=`, which is `text` on the `log_error_lines` block.
 - **Parse each block's body separately**, between its own header and the next.
   Every block that has a body opens it with its own column header, so a block is
   readable without the one before it — and a parser that concatenates the bodies
@@ -982,7 +1035,9 @@ and the four log tails did not change and are `v=1`.
 
 `pg_m3.txt` is `v=1` in its present layout, an opening line, blocks with two
 header lines each, and a closing line. It replaced a layout of one block that
-no release wrote, so the version did not change.
+no release wrote, so the version did not change. `log_error_lines` came later
+as a new `source=`, after `pg_metadata_server`, the other blocks unchanged, so
+it did not change the version either.
 
 `pg_capacity.txt` went to `v=4` when its connection block,
 `source=pg_stat_activity_by_app`, left the file: the server counts connections

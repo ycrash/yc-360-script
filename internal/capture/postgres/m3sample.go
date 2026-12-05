@@ -40,12 +40,15 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 }
 
 // newSampler is NewSampler with connect and inspect replaced, for tests. A cycle also
-// runs currentDatabaseSQL, sameHostFactsSQL and m3ExtensionSQL on the held connection,
-// and the health check runs healthCheckSQL on connections of its own.
+// runs currentDatabaseSQL, sameHostFactsSQL, m3ExtensionSQL, logSettingsSQL and the
+// pg_current_logfile calls on the held connection, and the health check runs
+// healthCheckSQL on connections of its own.
 func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 	inspect func(updateProcessTitle string) processInspector,
 ) *Sampler {
-	check := m3SameHost{target: t, inspect: inspect}
+	language := &logLanguage{}
+	logBlock := newM3LogBlock(t.Username, language)
+	check := m3SameHost{target: t, inspect: inspect, logDirect: logBlock.direct}
 	sameHost := &dbcore.SameHostBlock[RowQuerier, Facts]{
 		Runner:           opts.Runner,
 		DeclaredOnDBHost: opts.DeclaredOnDBHost,
@@ -62,8 +65,11 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 		Blocks: []dbcore.SampleBlock[RowQuerier, Facts]{
 			m3TargetBlock{target: t, yc360Version: opts.YC360Version},
 			sameHost,
-			// The reads of the database, the most expensive last.
-			m3ServerBlock{facts: facts, directories: directories},
+			// The reads of the database, the most expensive last. The log block follows
+			// the server's facts, whose lc_messages it redacts by, so that it reads the
+			// settings naming the log before a deadline can stop the reads.
+			m3ServerBlock{facts: facts, directories: directories, language: language},
+			logBlock,
 			m3DatabaseBlock(),
 			m3ActivityCountsBlock(),
 			m3LockWaitsBlock(),

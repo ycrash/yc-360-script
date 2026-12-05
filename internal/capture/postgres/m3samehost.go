@@ -54,6 +54,10 @@ type m3SameHost struct {
 	// inspect returns the process table to check; newProcessInspector in
 	// production.
 	inspect func(updateProcessTitle string) processInspector
+
+	// logDirect reports whether the log block has the server's log open, as the
+	// cycle before left it; nil when there is none.
+	logDirect func() bool
 }
 
 // check reads the connection's facts and looks for its backend among this
@@ -90,6 +94,7 @@ func (h m3SameHost) check(ctx context.Context, c MonitorCycle) dbcore.SameHostCh
 		serverAddr:      text(row.serverAddr),
 		postmasterStart: timeText(row.postmasterStart),
 		dialedSocket:    strings.HasPrefix(h.target.Host, "/"),
+		logDirect:       h.logDirect != nil && h.logDirect(),
 	}, h.inspect(text(row.updateProcessTitle)))
 
 	return dbcore.SameHostCheck{

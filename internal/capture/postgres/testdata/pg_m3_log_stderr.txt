@@ -1,0 +1,7 @@
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=text db=orders_db dbid=16401
+# sample_id=2 source=log_error_lines start_ts=2026-11-16T09:13:00.016Z end_ts=2026-11-16T09:13:00.018Z duration_ms=2 status=OK rows=5 truncated=false scope=cluster log_format=stderr log_path=/var/lib/postgresql/17/main/log/postgresql-2026-08-15_100224.log log_resolved_by=current_logfiles log_access=direct from_offset=153 to_offset=1606 matched=5 lines_dropped=0 redacted=2 bytes=421 ts=2026-11-16T09:13:00.000Z
+2026-11-16 09:12:41.204 UTC [48211] ERROR:  invalid input syntax for type integer: "<redacted>"
+2026-11-16 09:12:41.204 UTC [48244] FATAL:  password authentication failed for user "app_rw"
+2026-11-16 09:12:41.204 UTC [48250] ERROR:  malformed array literal: "<redacted>
+2026-11-16 09:12:52.310 UTC [48266] ERROR:  deadlock detected
+2026-11-16 09:12:41.204 UTC [48270] ERROR:  canceling statement due to statement timeout

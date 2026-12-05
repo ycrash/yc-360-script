@@ -274,7 +274,7 @@ func parseTablespaceBlock(t *testing.T, artifact string) (header string, rows []
 	return header, records[1:]
 }
 
-func TestEveryShippedGoldenDeclaresOneFormat(t *testing.T) {
+func TestEveryShippedGoldenBlockDeclaresItsFormat(t *testing.T) {
 	entries, err := filepath.Glob(filepath.Join("testdata", "*.txt"))
 	require.NoError(t, err)
 	require.NotEmpty(t, entries)
@@ -291,15 +291,24 @@ func TestEveryShippedGoldenDeclaresOneFormat(t *testing.T) {
 			}
 
 			headers := 0
-			for line := range strings.SplitSeq(golden(t, name), "\n") {
+
+			lines := strings.Split(golden(t, name), "\n")
+			for i, line := range lines {
 				if !strings.HasPrefix(line, "# engine=postgres ") && !strings.HasPrefix(line, "# capture_id=") {
 					continue
 				}
 
 				headers++
-				assert.Contains(t, strings.Fields(line), want,
+
+				blockFormat := want
+				if strings.HasPrefix(line, "# capture_id=") && i+1 < len(lines) &&
+					headerFields(t, lines[i+1])["source"] == m3LogSource {
+					blockFormat = "format=text"
+				}
+
+				assert.Contains(t, strings.Fields(line), blockFormat,
 					"every block of one file declares that file's format, the header-only ones included, "+
-						"on a sample block's capture line")
+						"on a sample block's capture line; in the M3 sample the log block is text")
 			}
 
 			assert.NotZero(t, headers, "a golden with no block header is not a golden")
@@ -716,8 +725,17 @@ func TestGoldensCarryTheSampleHeaderOnPeriodicFilesAlone(t *testing.T) {
 				}
 			}
 
+			withoutFormat := func(capture string) string {
+				fields := slices.DeleteFunc(strings.Fields(capture), func(field string) bool {
+					return strings.HasPrefix(field, "format=")
+				})
+
+				return strings.Join(fields, " ")
+			}
+
 			for _, capture := range captures {
-				assert.Equal(t, captures[0], capture, "the capture line is the same on every sample block of a file")
+				assert.Equal(t, withoutFormat(captures[0]), withoutFormat(capture),
+					"the capture line is the same on every sample block of a file but for its format")
 			}
 
 			for _, version := range versions {

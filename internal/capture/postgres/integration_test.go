@@ -4493,7 +4493,12 @@ func (m *matrixTail) drain() []textBlock {
 func matrixLogConn(t *testing.T, server matrixServer, database string) *pgconn.PgConn {
 	t.Helper()
 
-	target := matrixTargetDB(server, matrixSuperuser(t), database)
+	return matrixPgConn(t, matrixTargetDB(server, matrixSuperuser(t), database))
+}
+
+// matrixPgConn opens a plain connection as target, closed when the test ends.
+func matrixPgConn(t *testing.T, target Target) *pgconn.PgConn {
+	t.Helper()
 
 	config, err := pgconn.ParseConfig(fmt.Sprintf(
 		"host=%s port=%d user=%s password=%s database=%s sslmode=%s",
@@ -6311,12 +6316,13 @@ func TestMatrixSampleHeader(t *testing.T) {
 	}
 }
 
-// matrixM3Block is one block of an M3 sample: its sample line's keys, its columns and
-// its rows.
+// matrixM3Block is one block of an M3 sample: its sample line's keys, and its columns
+// and rows, or a text block's body.
 type matrixM3Block struct {
 	header  map[string]string
 	columns []string
 	rows    [][]string
+	text    string
 }
 
 func (b matrixM3Block) cell(t *testing.T, row []string, column string) string {
@@ -6370,6 +6376,14 @@ func matrixM3Blocks(t *testing.T, file string) ([]string, map[string]matrixM3Blo
 
 	for _, block := range matrixSampleHeaderBlocks(t, file) {
 		header := headerFields(t, block.sample)
+
+		if headerFields(t, block.capture)["format"] == "text" {
+			sources = append(sources, header["source"])
+			blocks[header["source"]] = matrixM3Block{header: header, text: strings.Join(block.body, "\n")}
+
+			continue
+		}
+
 		require.NotEmpty(t, block.body, "%s: every block has its column line", header["source"])
 
 		records, err := csv.NewReader(strings.NewReader(strings.Join(block.body, "\n"))).ReadAll()
@@ -6386,7 +6400,7 @@ func matrixM3Blocks(t *testing.T, file string) ([]string, map[string]matrixM3Blo
 // sample has the text block where the statement block listed a statement.
 func matrixM3Sources(standby, texts bool) []string {
 	sources := []string{
-		"pg_metadata_target", "agent", "pg_metadata_server", "pg_stat_database",
+		"pg_metadata_target", "agent", "pg_metadata_server", m3LogSource, "pg_stat_database",
 		"pg_stat_activity_counts", "pg_locks_waits", "pg_prepared_xacts", "health_check",
 		"pg_stat_activity_by_application", "pg_stat_replication",
 	}
@@ -6486,6 +6500,16 @@ func TestMatrixSamplerReadsEveryBlock(t *testing.T) {
 				assert.Equal(t, databases.header["databases_total"], databases.header["databases_written"])
 				assert.Equal(t, "false", databases.header["truncated"])
 				assert.Equal(t, "0", databases.cell(t, databases.rows[0], "datid"), "the shared objects' row")
+
+				logBlock := blocks[m3LogSource]
+				if role.monitor {
+					assert.Equal(t, LogAccessDirect, logBlock.header["log_access"])
+					assert.Equal(t, "0", logBlock.header["matched"], "the first cycle opens the log at its end")
+					assert.True(t, strings.HasPrefix(logBlock.header["log_path"], matrixLogDir(server)))
+				} else {
+					assert.Equal(t, reasonUnresolved, logBlock.header["reason"], "no setting names the log to this role")
+					assert.NotContains(t, logBlock.header, "matched")
+				}
 			})
 		}
 	}
@@ -6908,5 +6932,127 @@ func TestMatrixSamplerReadsWALSendersAndSlots(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestMatrixSamplerLogErrorLines(t *testing.T) {
+	for _, format := range []logFormat{logFormatStderr, logFormatCSV, logFormatJSON} {
+		for _, server := range matrixServers {
+			requireMatrixLogDir(t, server)
+
+			t.Run(fmt.Sprintf("%s/pg%d", format, server.major), func(t *testing.T) {
+				if format == logFormatJSON && server.major < 15 {
+					t.Skip(`jsonlog is PostgreSQL 15+: 14 answers "log format \"jsonlog\" is not supported"`)
+				}
+
+				matrixDeadlockTable(t, server)
+
+				if format != logFormatStderr {
+					matrixDDL(t, server, "postgres",
+						fmt.Sprintf("ALTER SYSTEM SET log_destination = '%s'", format),
+						"SELECT pg_reload_conf()")
+
+					t.Cleanup(func() {
+						matrixDDL(t, server, "postgres",
+							"ALTER SYSTEM RESET log_destination", "SELECT pg_reload_conf()")
+					})
+
+					time.Sleep(2 * time.Second)
+				}
+
+				monitor := matrixTarget(server, matrixMonitor(t))
+
+				sampler := NewSampler(monitor, SamplerOptions{Interval: time.Minute, Runner: "matrix-runner"})
+				defer sampler.Monitor.Close()
+
+				cycle := func() matrixM3Block {
+					t.Helper()
+
+					var file bytes.Buffer
+
+					result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
+					require.NoError(t, err)
+					sampler.Uploaded(result, true)
+
+					_, blocks := matrixM3Blocks(t, file.String())
+					block := blocks[m3LogSource]
+					require.Equal(t, statusOK, block.header["status"], block.header["error"])
+					require.Equal(t, string(format), block.header["log_format"])
+					require.Equal(t, LogAccessDirect, block.header["log_access"])
+
+					return block
+				}
+
+				assert.Equal(t, "0", cycle().header["matched"], "the first cycle opens the log at its end")
+
+				worker := matrixLogConn(t, server, matrixSecondDB)
+				require.Error(t, matrixLogExec(t, worker, "SELECT 'yc-card-4111'::int"))
+				require.Error(t, matrixLogExec(t, worker, "SET statement_timeout = '300ms'; SELECT pg_sleep(2)"))
+				require.NoError(t, matrixLogExec(t, worker, "RESET statement_timeout"))
+
+				matrixGenerateDeadlock(t, server)
+
+				own := matrixPgConn(t, matrixTargetDB(server, matrixMonitor(t), matrixSecondDB))
+				require.Error(t, matrixLogExec(t, own, "SELECT 'yc-monitor-42'::int"))
+
+				// Last, so its arrival says every entry before it has been read. In a relation's
+				// name, which is kept where a value is not.
+				sentinel := fmt.Sprintf("yc-360 log block %d", time.Now().UnixNano())
+				require.Error(t, matrixLogExec(t, worker, fmt.Sprintf(`SELECT 1 FROM "%s"`, sentinel)))
+
+				var (
+					lines             []string
+					monitoringUser    int
+					redacted, matched int
+				)
+
+				deadline := time.Now().Add(20 * time.Second)
+
+				for !strings.Contains(strings.Join(lines, "\n"), sentinel) {
+					require.False(t, time.Now().After(deadline), "the sentinel never reached the log block:\n%s",
+						strings.Join(lines, "\n"))
+
+					block := cycle()
+
+					if block.text != "" {
+						lines = append(lines, strings.Split(block.text, "\n")...)
+					}
+
+					redacted += matrixInt(t, block.header["redacted"])
+					matched += matrixInt(t, block.header["matched"])
+
+					if format != logFormatStderr {
+						monitoringUser += matrixInt(t, block.header["monitoring_user_lines"])
+					}
+
+					time.Sleep(500 * time.Millisecond)
+				}
+
+				written := strings.Join(lines, "\n")
+				t.Logf("%s/pg%d:\n%s", format, server.major, written)
+
+				assert.Contains(t, written, "invalid input syntax for type integer")
+				assert.Contains(t, written, "canceling statement due to statement timeout")
+				assert.Contains(t, written, "deadlock detected", "every entry at ERROR, the deadlock's included")
+				assert.NotContains(t, written, "yc-card-4111", "no value the workload quoted is written")
+				assert.NotContains(t, written, "pg_sleep", "nor the statement it ran")
+				assert.NotContains(t, written, "Process ", "nor the deadlock's report")
+				assert.Positive(t, redacted)
+
+				if format == logFormatStderr {
+					assert.NotContains(t, written, "STATEMENT:")
+					assert.NotContains(t, written, "DETAIL:")
+					assert.Equal(t, 2, strings.Count(written, "invalid input syntax for type integer"),
+						"a stderr line names no role, so the monitoring role's error is written too")
+				} else {
+					assert.Equal(t, 1, strings.Count(written, "invalid input syntax for type integer"),
+						"the monitoring role's own error is left out")
+					assert.Equal(t, 1, monitoringUser)
+					assert.Contains(t, written, `"yc_second"`, "the database each record names")
+				}
+
+				assert.Len(t, lines, matched, "one line each")
+			})
+		}
 	}
 }

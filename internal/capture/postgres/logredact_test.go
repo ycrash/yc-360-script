@@ -444,7 +444,7 @@ func TestLogRedactionReEncodesOnlyTheFieldsItChanged(t *testing.T) {
 }
 
 // matchWritten is matchBody through a collector's redaction: what its file gets.
-func matchWritten(format logFormat, m eventMatch, redaction *logRedaction, data string) (body string, matched, redacted int) {
+func matchWritten(format logFormat, m eventMatch, redaction eventRedaction, data string) (body string, matched, redacted int) {
 	read := &tailRead{redaction: redaction}
 
 	events, _, _, matched := matchEvents([]byte(data), format, m, read)

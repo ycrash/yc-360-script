@@ -26,6 +26,8 @@ host_artifacts,captured
 host_metrics_available,true
 deep_capture_running,false
 deep_capture_started,
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=text db=orders_db dbid=
+# sample_id=1 source=log_error_lines start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=unresolved log_access=none bytes=0 ts=2026-11-16T09:13:00.000Z
 # capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
 # sample_id=1 source=health_check start_ts=2026-11-16T09:13:00.000Z end_ts=2026-11-16T09:13:28.012Z duration_ms=28012 status=OK rows=3 truncated=false scope=cluster attempts_made=3 attempts_not_made=0 monitoring_user_sessions= monitoring_user_limit= ts=2026-11-16T09:13:00.000Z
 attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error

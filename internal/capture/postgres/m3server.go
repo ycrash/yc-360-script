@@ -46,11 +46,12 @@ const m3ServerStateSQL = `SELECT pg_is_in_recovery()                            
 var m3ServerStateTypes = []valueType{boolValue, timeValue, timeValue, boolValue}
 
 // m3ServerBlock is the sample's pg_metadata_server block, one key a row. It tells the
-// cycle's later reads whether the server is a standby, and names the directories
-// host_volumes measures.
+// cycle's later reads whether the server is a standby, names the directories
+// host_volumes measures, and the language the log block reads messages in.
 type m3ServerBlock struct {
 	facts       *m3CycleFacts
 	directories *dbcore.VolumeDirectories
+	language    *logLanguage
 }
 
 // Info implements dbcore.SampleBlock.
@@ -69,6 +70,10 @@ func (b m3ServerBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer)
 
 	if settingsErr == nil {
 		b.directories.Set(volumeDirectories(settings))
+
+		if lcMessages, ok := settingValue(settings, "lc_messages"); ok {
+			b.language.set(lcMessages)
+		}
 	}
 
 	err := settingsErr
@@ -154,18 +159,28 @@ func m3ServerFields(settings [][]string, state []string, settingsRead bool) []fi
 	}
 }
 
+// settingValue returns a setting's value from the settings read, false where it has no row.
+func settingValue(settings [][]string, name string) (string, bool) {
+	for _, row := range settings {
+		if row[0] == name {
+			return row[1], true
+		}
+	}
+
+	return "", false
+}
+
 // volumeDirectories are the directories whose volumes host_volumes measures, as the
 // settings name them: the data directory and its pg_wal, often a link to a volume of
 // its own. None where the role may not read data_directory.
 func volumeDirectories(settings [][]string) []dbcore.VolumeDirectory {
-	for _, row := range settings {
-		if row[0] == "data_directory" && row[1] != "" {
-			return []dbcore.VolumeDirectory{
-				{Name: "data_directory", Path: row[1]},
-				{Name: "wal", Path: filepath.Join(row[1], "pg_wal")},
-			}
-		}
+	dataDirectory, _ := settingValue(settings, "data_directory")
+	if dataDirectory == "" {
+		return nil
 	}
 
-	return nil
+	return []dbcore.VolumeDirectory{
+		{Name: "data_directory", Path: dataDirectory},
+		{Name: "wal", Path: filepath.Join(dataDirectory, "pg_wal")},
+	}
 }

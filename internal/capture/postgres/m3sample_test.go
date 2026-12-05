@@ -28,6 +28,9 @@ type fakeM3Conn struct {
 
 	extension fakeRow
 
+	// log answers the log block's settings and its pg_current_logfile calls.
+	log *fakeLogQuerier
+
 	// answers holds each row-set statement's rows or error, by its SQL.
 	answers map[string]fakeAnswer
 
@@ -56,6 +59,7 @@ func newFakeM3Conn() *fakeM3Conn {
 		fakeWindowConn: newFakeWindowConn(),
 		sameHostFacts:  fakeRow{values: sameHostFactsValues()},
 		extension:      fakeRow{values: extensionValues("1.11", ptr("stats_since,toplevel"))},
+		log:            remoteLog(),
 		answers:        fullAnswers(),
 		args:           map[string][]any{},
 		deadlines:      map[string]time.Time{},
@@ -73,9 +77,30 @@ func (c *fakeM3Conn) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 
 	case m3ExtensionSQL:
 		return c.extension
+
+	case logSettingsSQL, logLocationSQL, logLocationFormatSQL:
+		return c.log.QueryRow(ctx, sql, args...)
 	}
 
 	return c.fakeWindowConn.QueryRow(ctx, sql, args...)
+}
+
+// remoteLog is the log as a pg_monitor role on another machine finds it: the server
+// names a file under its data directory, which this machine has not.
+func remoteLog() *fakeLogQuerier {
+	return &fakeLogQuerier{
+		settings: logSettings{
+			dataDirectory:    "/var/lib/postgresql/17/main",
+			logDirectory:     "log",
+			logFilename:      "postgresql-%Y-%m-%d_%H%M%S.log",
+			loggingCollector: "on",
+			logDestination:   "stderr",
+			logLinePrefix:    testLogLinePrefix,
+			serverAddr:       "192.0.2.7",
+			read:             true,
+		},
+		logfiles: map[string]string{"stderr": "log/postgresql-2026-11-16_000000.log"},
+	}
 }
 
 func (c *fakeM3Conn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -520,6 +545,22 @@ func loginOnlyAnswers() map[string]fakeAnswer {
 	return answers
 }
 
+// loginOnlyLog is the log as a role with LOGIN alone finds it: the settings that say
+// where it is are not shown to it, and it may not call pg_current_logfile.
+func loginOnlyLog() *fakeLogQuerier {
+	return &fakeLogQuerier{
+		settings: logSettings{
+			loggingCollector:           "on",
+			logDestination:             "stderr",
+			logLinePrefix:              testLogLinePrefix,
+			serverAddr:                 "192.0.2.7",
+			currentLogfileDenied:       true,
+			currentLogfileFormatDenied: true,
+			read:                       true,
+		},
+	}
+}
+
 var testLastReplay = time.Date(2026, 11, 16, 9, 11, 58, 904_000_000, time.UTC)
 
 // standbyAnswers is fullAnswers on a streaming standby with nothing to replay.
@@ -572,6 +613,7 @@ func TestSamplerRunsEveryStatementWithItsTimeLimit(t *testing.T) {
 func TestSamplerLoginOnlyRole(t *testing.T) {
 	conn := newFakeM3Conn()
 	conn.answers = loginOnlyAnswers()
+	conn.log = loginOnlyLog()
 
 	result, file := sampleOnce(t, context.Background(),
 		testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
@@ -637,6 +679,23 @@ func TestSamplerStoppedAtItsDeadline(t *testing.T) {
 	assert.Equal(t, m3LockWaitsSQL, conn.ran[len(conn.ran)-1], "no read starts after the deadline")
 	assert.NotContains(t, conn.ran, m3MonitoringUserSQL, "nor does the monitoring user's read")
 	assert.False(t, conn.closed, "the deadline does not close the connection")
+}
+
+func TestSamplerLogBlockReadsNoSettingsAfterTheDeadline(t *testing.T) {
+	conn := newFakeM3Conn()
+
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+	sampler.Now = reachDeadlineAfter(conn, m3ServerStateSQL, testCycleStart)
+
+	result, file := sampleOnce(t, context.Background(), sampler)
+
+	assert.Equal(t, StatusDeadlineExceeded, result.Status)
+	assert.Zero(t, conn.log.settingsReads, "no read of the database starts after the deadline")
+
+	header, _, ok := sampleBlockOf(t, file, m3LogSource)
+	require.True(t, ok, "the log block is still written")
+	assert.Equal(t, reasonSettingsUnread, header["reason"])
+	assert.NotContains(t, result.BlocksNotRead, m3LogSource, "it reads the file whatever the connection allows")
 }
 
 func TestSamplerCancelledDuringARead(t *testing.T) {

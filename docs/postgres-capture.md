@@ -420,8 +420,9 @@ running `top` then leaves its directory behind.
   `pg_stat_statements` counters of the 500 statements with the most execution
   time, the replication senders and slots
   (on a standby, the receiver and how far replay has got), and the size of the
-  WAL directory. It also carries the target as configured and the same-host
-  answer below, and on the database's host the disk usage of the volumes that
+  WAL directory. It also carries the target as configured, the same-host
+  answer below, the server log's new error lines where the agent can read the
+  log (below), and on the database's host the disk usage of the volumes that
   hold its data directory and WAL. A cycle that could not read the database
   still sends the file, saying why.
 - `top` and `df`, on the database's host only, sent beside the reads (below).
@@ -486,6 +487,44 @@ database last named, which is when they matter most. A check that answered
 measured a yes or a no; from then on the last measured answer decides, and
 `host_volumes` says `reason=no_connection` while no cycle has read the
 directories.
+
+**The server log's errors, where the agent can read the log.** Each sample has a
+`log_error_lines` block with the entries the server logged at `ERROR`, `FATAL`
+or `PANIC` since the cycle before, deadlocks and statement timeouts among them.
+It reads the log file the server names, as a one-shot capture's log artifacts
+do, so it needs `log_access=direct` (see [`log_access` is a permission, not a
+location](#log_access-is-a-permission-not-a-location)); where the agent cannot
+read the log, the block says why in `reason=`, with no lines and no `matched=`.
+A role with `LOGIN` alone is not told where the log is, and reads
+`reason=unresolved`. The cycle that first opens the log starts at its end, so
+nothing logged before is sent. Of a stderr entry only its first line is sent,
+prefix included; the `DETAIL`, `HINT`, `CONTEXT` and `STATEMENT` lines after it
+are not. Of a csvlog or jsonlog record eight fields are sent: the time, level,
+error code, message, role, database, application name and process type. A
+cycle sends the first 200 lines and counts the rest in `lines_dropped=`. In
+csvlog and jsonlog the monitoring role's own entries are left out and counted in
+`monitoring_user_lines=`; a stderr line names no role, so there they are sent
+with the rest. The levels are matched by their English names, as the one-shot
+capture's log artifacts match theirs, so a translated level, such as German's
+`FEHLER`, is not matched.
+
+The values a message quotes are replaced with `<redacted>`, as in
+`pg_errors.txt` (see [What leaves the database](#what-leaves-the-database)).
+That rests on the messages being in English: where the server's `lc_messages`
+is not `C`, `POSIX` or an English locale, or is empty, which leaves the language
+to the server's environment, each message is replaced whole, and the level and
+error code stay. So is each message until a cycle has read `lc_messages`; the
+last value read holds through an outage.
+
+The log is read on while the database is down: a cycle with no connection still
+reads what the log gained, and follows a rotation through the data directory and
+log settings the database last named, so the `FATAL` and `PANIC` lines of a
+crash or a restart are sent. The log settings are read again in every cycle that
+connects, so a log the server starts writing while the agent runs is found; the
+block that first reads it says `resolved_late=true`, since what the log held
+before is not sent. Once the settings say `logging_collector` is off, the log the
+agent has open is read to its end and closed, and the blocks after it say
+`reason=collector_off`.
 
 **A role only the agent signs in with.** The samples leave the monitoring role's
 own sessions out of every session count, and its statements out of the
