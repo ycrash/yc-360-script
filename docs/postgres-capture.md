@@ -407,7 +407,10 @@ the database and exits. It
 waits for the cycle at most the cycle's margin, 15 seconds at `1m` and 10 at
 `40s`, and abandons it after that; a second signal exits at once. A stop after
 the cycle sent its sample, or between cycles, exits at once; a cycle still
-running `top` then leaves its directory behind.
+running `top` then leaves its directory behind. A stop while a full capture the
+server asked for runs (below) ends it early, as it ends a one-shot capture: its
+files close `status=cancelled` and are sent, and the agent exits once they are,
+which can leave the cycle's directory behind.
 
 **What each cycle sends:**
 
@@ -556,6 +559,18 @@ a server holding so many locks that reading `pg_locks` takes longer, in the
 order of a million, that read is cancelled in every cycle: the sample's lock
 block says `status=TIMEOUT`, and the server logs one
 `ERROR: canceling statement due to statement timeout` a cycle.
+
+**A full capture when the server asks for one.** The server can answer a
+cycle's closing call with `capture-db <id>`, naming the target's `id`. The agent
+then runs the one-shot capture `./yc -c db.yaml` would, over the block's
+`captureDuration` and `frequency`, and uploads it. Its uploads carry the time
+the server gave for the incident, so that the server files them with it, or the
+time the request arrived where the server gave none the agent could read. No
+sample is taken while it runs: the cycles that fall due are skipped, and the
+next sample counts them in `cycles_skipped=`. Every other action is ignored,
+with a console line: a `capture-db` naming another `id`, and `capture <pid>`,
+since a process is captured by its application's own installation (see [A
+database capture is its own run](#a-database-capture-is-its-own-run)).
 
 **`-onlyCapture` is ignored under `-m3`.** It is cleared at startup, with a
 warning that says so, and every cycle uploads. A database capture that has to

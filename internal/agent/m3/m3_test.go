@@ -103,6 +103,7 @@ func TestParseM3FinResponseReturnsOnlyNumericPIDs(t *testing.T) {
 		{"capture db", `{"actions":["capture db"]}`, []int{}},
 		{"capture db beside a PID capture", `{"actions":["capture 2116","capture db"]}`, []int{2116}},
 		{"an argument that is not a PID", `{"actions":["capture nope"]}`, []int{}},
+		{"another action with a number", `{"actions":["restart 5"]}`, []int{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			pids, _, _, err := ParseM3FinResponse([]byte(tt.resp))

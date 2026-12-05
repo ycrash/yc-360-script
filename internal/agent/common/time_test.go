@@ -38,3 +38,34 @@ func TestInAgentTimeZoneKeepsTheInstant(t *testing.T) {
 	assert.True(t, local.Equal(at), "the same instant: %s", local)
 	assert.Equal(t, "2026-12-04T23-12-00", local.Format("2006-01-02T15-04-05"), "written in the zone it names")
 }
+
+func TestParseAgentTimestampReadsTheZoneTheRequestsName(t *testing.T) {
+	t.Setenv("TZ", "Pacific/Kiritimati")
+
+	at, err := ParseAgentTimestamp("2026-12-04T23-12-00")
+	require.NoError(t, err)
+
+	assert.True(t, at.Equal(time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC)), "read in the zone timezoneID names: %s", at)
+}
+
+func TestParseAgentTimestampReadsWhatInAgentTimeZoneWrites(t *testing.T) {
+	for _, tz := range []string{"Pacific/Kiritimati", ":/etc/localtime"} {
+		t.Run(tz, func(t *testing.T) {
+			t.Setenv("TZ", tz)
+
+			now, _ := GetAgentCurrentTime()
+
+			at, err := ParseAgentTimestamp(now.Format(TimestampLayout))
+			require.NoError(t, err)
+
+			assert.True(t, at.Equal(now.Truncate(time.Second)), "%s read back as %s", now, at)
+		})
+	}
+}
+
+func TestParseAgentTimestampRefusesAnotherForm(t *testing.T) {
+	for _, value := range []string{"", "2026-12-04 23:12:00", "2026-12-04T23:12:00Z", "2026-12-04T23-12"} {
+		_, err := ParseAgentTimestamp(value)
+		assert.Error(t, err, value)
+	}
+}

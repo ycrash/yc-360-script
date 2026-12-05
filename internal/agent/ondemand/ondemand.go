@@ -157,17 +157,18 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 	return
 }
 
-// ProcessDatabase runs the database capture for the configured target. There is no
-// pid to pass: one run monitors one database, so the target is the configuration
-// itself, and PID 0 is the same no-process capture a one-shot database run takes.
-func ProcessDatabase(hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
+// ProcessDatabase runs the configured database's capture, with incident as its ts=:
+// the no-process capture, PID 0, that a one-shot database run takes.
+func ProcessDatabase(incident time.Time, hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
 	if !config.GlobalConfig.DBTargetConfigured() {
 		logger.Log("No postgres: or mysql: block is configured, no action needed.")
 
 		return
 	}
 
-	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, "", opts...)
+	local, _ := common.InAgentTimeZone(incident)
+
+	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, local.Format(common.TimestampLayout), opts...)
 }
 
 func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, opts ...CaptureOptions) (rUrl string) {
@@ -198,7 +199,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 		// A.1 Define yc-server endpoint and parameters
 		{
 			now, timezone := common.GetAgentCurrentTime()
-			timestamp = now.Format("2006-01-02T15-04-05")
+			timestamp = now.Format(common.TimestampLayout)
 
 			if tsParam == "" {
 				tsParam = timestamp
@@ -395,7 +396,7 @@ Ignored errors: %v
 		boomi := config.GlobalConfig.Boomi
 		if boomi {
 			now, _ := common.GetAgentCurrentTime()
-			timestamp := now.Format("2006-01-02T15-04-05")
+			timestamp := now.Format(common.TimestampLayout)
 			logger.Log("CAPTURING BOOMI DETAILS..%s->", config.GlobalConfig.BoomiUrl)
 			capture.CaptureBoomiDetails(cctx, endpoint, timestamp, pid)
 		}
@@ -1450,7 +1451,7 @@ func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (m
 	}
 
 	now, timezoneIANA := common.GetAgentCurrentTime()
-	timestamp := now.Format("2006-01-02T15-04-05")
+	timestamp := now.Format(common.TimestampLayout)
 	timezone, _ := now.Zone()
 	cpuCount := runtime.NumCPU()
 	allTags := mergeTags(tags, computeSystemTags(appRuntime, config.GlobalConfig.NodejsCaptureMode,

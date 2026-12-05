@@ -126,7 +126,7 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 	}
 
 	at, timezone := common.InAgentTimeZone(at)
-	timestamp := at.Format("2006-01-02T15-04-05")
+	timestamp := at.Format(common.TimestampLayout)
 
 	// Database monitoring: no application target, so no process found is expected.
 	// Only postgres: is sampled; mysql: with -m3 is refused before the loop.
@@ -830,20 +830,17 @@ Resp: %s
 }
 
 func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name map[int]string) (err error) {
+	if m3.database != nil {
+		return m3.database.processFinResponse(captureDir, resp, time.Now())
+	}
+
 	pids, tags, timestamps, err := ParseM3FinResponse(resp)
 	if err != nil {
 		logger.Log("WARNING: Get PID from ParseJsonResp failed, %s", err)
 		return
 	}
-	t := strings.Join(tags, ",")
 
-	tmp := config.GlobalConfig.Tags
-	if len(tmp) > 0 {
-		ts := strings.Trim(tmp, ",")
-		tmp = strings.Trim(ts+","+t, ",")
-	} else {
-		tmp = strings.Trim(t, ",")
-	}
+	allTags := withConfiguredTags(tags)
 
 	// The incident capture writes into this cycle's directory.
 	opts := ondemand.CaptureOptions{Dir: captureDir}
@@ -862,8 +859,20 @@ func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name m
 		}
 	}
 
-	_, err = ondemand.ProcessPids(pids, pid2Name, config.GlobalConfig.HeapDump, tmp, timestamps, opts)
+	_, err = ondemand.ProcessPids(pids, pid2Name, config.GlobalConfig.HeapDump, allTags, timestamps, opts)
 	return
+}
+
+// withConfiguredTags joins the tags of an m3-fin reply to the configured ones.
+func withConfiguredTags(tags []string) string {
+	joined := strings.Join(tags, ",")
+
+	configured := config.GlobalConfig.Tags
+	if len(configured) == 0 {
+		return strings.Trim(joined, ",")
+	}
+
+	return strings.Trim(strings.Trim(configured, ",")+","+joined, ",")
 }
 
 type M3FinResponse struct {
@@ -873,39 +882,40 @@ type M3FinResponse struct {
 	Timestamps []string
 }
 
+// readM3FinResponse decodes an m3-fin reply. Its Timestamps hold the legacy
+// "timestamp" alone where the reply has no "timestamps".
+func readM3FinResponse(resp []byte) (*M3FinResponse, error) {
+	r := &M3FinResponse{}
+	if err := json.Unmarshal(resp, r); err != nil {
+		return nil, err
+	}
+
+	if len(r.Timestamps) == 0 && r.Timestamp != "" {
+		r.Timestamps = []string{r.Timestamp}
+	}
+
+	return r, nil
+}
+
 func ParseM3FinResponse(resp []byte) (pids []int, tags []string, timestamps []string, err error) {
 	// Init empty slice instead of []int(nil)
 	pids = []int{}
 	tags = []string{}
 	timestamps = []string{}
 
-	r := &M3FinResponse{}
-	err = json.Unmarshal(resp, r)
+	r, err := readM3FinResponse(resp)
 	if err != nil {
 		return
 	}
 
 	tags = r.Tags
 	if len(r.Timestamps) > 0 {
-		// If the new "timestamps" field is present
 		timestamps = r.Timestamps
-	} else if r.Timestamp != "" {
-		// If the new "timestamps" is not present,
-		// Use the legacy "timestamp" field
-		timestamps = append(timestamps, r.Timestamp)
 	}
 
 	for _, s := range r.Actions {
-		if strings.HasPrefix(s, "capture ") {
-			ss := strings.Split(s, " ")
-			if len(ss) == 2 {
-				id := ss[1]
-				pid, err := strconv.Atoi(id)
-				if err != nil {
-					continue
-				}
-				pids = append(pids, pid)
-			}
+		if pid, ok := parsePIDCapture(s); ok {
+			pids = append(pids, pid)
 		}
 	}
 	return

@@ -124,21 +124,151 @@ func TestAnM3CycleReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 	}
 }
 
-func TestAnM3CycleIgnoresCaptureDB(t *testing.T) {
+func TestAnM3DatabaseCycleStartsNothingForAnotherAction(t *testing.T) {
+	for _, action := range []string{"capture 4242", "capture-db orders-replica", "capture db", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			srv := fakeserver.Start(t, fakeserver.Options{
+				FinReplies: []fakeserver.FinReply{{Actions: []string{action}, Timestamps: []string{"2026-12-06T15-58-00"}}},
+				Secrets:    []string{cyclePassword},
+				TargetID:   cycleTargetID,
+			})
+			monitorUnreachableDatabase(t, srv)
+			logs := captureLogEntries(t)
+
+			require.NoError(t, newDatabaseApp(t).RunSingle())
+
+			assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
+			assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
+			assert.Empty(t, uploadsTo(srv, fakeserver.Receiver), "no full capture runs")
+			assert.Empty(t, uploadsTo(srv, fakeserver.Fin))
+			assert.Empty(t, srv.Violations())
+			assert.Len(t, messagesContaining(logs(), fmt.Sprintf("Ignored the server's action %q", action)), 1)
+		})
+	}
+}
+
+func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{
-		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture db"}}},
-		Secrets:    []string{cyclePassword},
-		TargetID:   cycleTargetID,
+		FinReplies: []fakeserver.FinReply{{
+			Actions:    []string{"capture 4242", "capture-db " + cycleTargetID},
+			Timestamps: []string{"2026-12-06T16-00-00", "2026-12-06T15-58-00"},
+		}},
+		Secrets:  []string{cyclePassword},
+		TargetID: cycleTargetID,
 	})
-	monitorUnreachableDatabase(t, srv)
+	monitorFullCaptureOfUnreachableDatabase(t, srv)
+
+	t.Setenv("TZ", farFromUTC)
+	logs := captureLogEntries(t)
 
 	require.NoError(t, newDatabaseApp(t).RunSingle())
 
 	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
-	assert.Empty(t, uploadsTo(srv, fakeserver.Receiver), "no full capture runs")
-	assert.Empty(t, uploadsTo(srv, fakeserver.Fin))
-	assert.Empty(t, srv.Violations())
+
+	fullCapture := uploadsTo(srv, fakeserver.Receiver)
+	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks", "pgErrors"} {
+		assert.Equal(t, 1, fullCapture[dt], "the full capture uploads %s once", dt)
+	}
+
+	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "one capture: the database's, not the process's")
+
+	incident := time.Date(2026, 12, 6, 15, 58, 0, 0, loadLocation(t, farFromUTC))
+
+	for _, r := range fullCaptureRequests(srv) {
+		assert.Equal(t, "2026-12-06T15-58-00", r.Query.Get("ts"), "%s %s is dated by the incident", r.Path, r.DT)
+		assert.True(t, fullCaptureTS(t, r.Query).Equal(incident), "%s %s names the agent's zone", r.Path, r.DT)
+	}
+
+	assertOnlyMissingTargetIDs(t, srv)
+
+	entries := logs()
+	assert.Equal(t, []string{"info: The server asked for a full capture of the database orders-primary, for the " +
+		"incident at 2026-12-06T15-58-00. Starting it; the next sample is taken once it ends."},
+		messagesContaining(entries, "asked for a full capture"))
+	assert.Len(t, messagesContaining(entries, `Ignored the server's action "capture 4242"`), 1)
+}
+
+func TestAnM3DatabaseCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{
+		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture-db " + cycleTargetID}}},
+		Secrets:    []string{cyclePassword},
+		TargetID:   cycleTargetID,
+	})
+	monitorFullCaptureOfUnreachableDatabase(t, srv)
+
+	t.Setenv("TZ", farFromUTC)
+
+	before := time.Now().Truncate(time.Second)
+	require.NoError(t, newDatabaseApp(t).RunSingle())
+	after := time.Now()
+
+	requests := fullCaptureRequests(srv)
+	require.NotEmpty(t, requests)
+
+	for _, r := range requests {
+		ts := fullCaptureTS(t, r.Query)
+		assert.False(t, ts.Before(before) || ts.After(after),
+			"%s %s is dated while the cycle ran, in the zone it names: %s", r.Path, r.DT, r.Query.Get("ts"))
+	}
+
+	assertOnlyMissingTargetIDs(t, srv)
+}
+
+// monitorFullCaptureOfUnreachableDatabase is monitorUnreachableDatabase with a full
+// capture of one second, and without ping, which the full capture runs whatever its target.
+func monitorFullCaptureOfUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
+	t.Helper()
+
+	monitorUnreachableDatabase(t, srv)
+
+	window := config.Duration(time.Second)
+	config.GlobalConfig.Postgres.CaptureDuration = &window
+
+	previous := executils.Ping
+	executils.Ping = nil
+	t.Cleanup(func() { executils.Ping = previous })
+}
+
+// fullCaptureRequests are the requests of the full capture: its uploads and its yc-fin.
+func fullCaptureRequests(srv *fakeserver.Server) []fakeserver.Request {
+	var requests []fakeserver.Request
+
+	for _, r := range srv.Requests() {
+		if r.Path == string(fakeserver.Receiver) || r.Path == string(fakeserver.Fin) {
+			requests = append(requests, r)
+		}
+	}
+
+	return requests
+}
+
+// assertOnlyMissingTargetIDs checks that the server found nothing wrong but the full
+// capture's requests carrying no target_id=.
+func assertOnlyMissingTargetIDs(t *testing.T, srv *fakeserver.Server) {
+	t.Helper()
+
+	for _, v := range srv.Violations() {
+		assert.Equal(t, fakeserver.RuleTargetID, v.Rule, "the password reaches the server nowhere: %s", v)
+		assert.Equal(t, "missing target_id", v.Detail, "the full capture's requests carry no target_id=: %s", v)
+		assert.Contains(t, []string{string(fakeserver.Receiver), string(fakeserver.Fin)}, v.Path, v.String())
+	}
+}
+
+func loadLocation(t *testing.T, name string) *time.Location {
+	t.Helper()
+
+	location, err := time.LoadLocation(name)
+	require.NoError(t, err)
+
+	return location
+}
+
+// fullCaptureTS reads a full capture's ts= in the time zone its timezoneId names.
+func fullCaptureTS(t *testing.T, query url.Values) time.Time {
+	t.Helper()
+
+	return tsInZone(t, query.Get("ts"), query.Get("timezoneId"))
 }
 
 func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
@@ -296,16 +426,20 @@ func TestAnApplicationM3CycleSendsNoTargetID(t *testing.T) {
 func urlTS(t *testing.T, query url.Values) time.Time {
 	t.Helper()
 
-	zone, err := base64.StdEncoding.DecodeString(query.Get("timezoneID"))
+	return tsInZone(t, query.Get("ts"), query.Get("timezoneID"))
+}
+
+// tsInZone reads ts in the time zone whose name zoneBase64 encodes.
+func tsInZone(t *testing.T, ts, zoneBase64 string) time.Time {
+	t.Helper()
+
+	name, err := base64.StdEncoding.DecodeString(zoneBase64)
 	require.NoError(t, err)
 
-	location, err := time.LoadLocation(string(zone))
+	at, err := time.ParseInLocation("2006-01-02T15-04-05", ts, loadLocation(t, string(name)))
 	require.NoError(t, err)
 
-	start, err := time.ParseInLocation("2006-01-02T15-04-05", query.Get("ts"), location)
-	require.NoError(t, err)
-
-	return start
+	return at
 }
 
 // openingTS reads ts= on a sample's opening line.
