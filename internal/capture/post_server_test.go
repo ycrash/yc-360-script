@@ -84,8 +84,6 @@ func TestAnUploadWithARefusedKeyIsNotOk(t *testing.T) {
 	}
 }
 
-// Each upload helper sets up TLS on its own, so each is tried against the same
-// three servers.
 func TestUploadsOverTLS(t *testing.T) {
 	helpers := map[string]func(srv *fakeserver.Server) (string, bool){
 		"PostData": func(srv *fakeserver.Server) (string, bool) {
@@ -168,13 +166,7 @@ func TestAnUploadPastTheClientTimeoutIsNotOk(t *testing.T) {
 	assert.Empty(t, srv.Violations())
 }
 
-// Each upload helper writes its TLS settings into http.DefaultTransport, which races
-// under -race; without it, the test shows parallel uploads each arrive whole.
 func TestParallelUploadsEachArriveWhole(t *testing.T) {
-	if raceEnabled {
-		t.Skip("each upload helper writes its TLS settings into http.DefaultTransport, which races with an upload beside it")
-	}
-
 	srv := fakeserver.Start(t, fakeserver.Options{})
 	useFakeServer(t, srv)
 
@@ -207,4 +199,73 @@ func TestParallelUploadsEachArriveWhole(t *testing.T) {
 	}
 
 	assert.Empty(t, srv.Violations())
+}
+
+func TestUploadsLeaveTheDefaultTransportAlone(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TLS: true})
+	useFakeServer(t, srv)
+
+	// Clone sets up the default transport's HTTP/2 once, which gives it a TLS config.
+	_ = http.DefaultTransport.(*http.Transport).Clone()
+	before := http.DefaultTransport.(*http.Transport).TLSClientConfig
+
+	for _, verifySSL := range []bool{true, false} {
+		config.GlobalConfig.VerifySSL = verifySSL
+
+		msg, ok := PostData(srv.URLFor(fakeserver.Receiver), "td", artifactFile(t, "x"))
+		require.True(t, ok, msg)
+
+		msg, ok = GetData(srv.URLFor(fakeserver.Attendance))
+		require.True(t, ok, msg)
+	}
+
+	assert.Same(t, before, http.DefaultTransport.(*http.Transport).TLSClientConfig,
+		"other users of http.DefaultTransport keep their own TLS settings")
+}
+
+func TestAReplacedCAIsPickedUp(t *testing.T) {
+	first := fakeserver.Start(t, fakeserver.Options{TLS: true})
+	second := fakeserver.Start(t, fakeserver.Options{TLS: true})
+	useFakeServer(t, first)
+
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	config.GlobalConfig.CACertPath = caPath
+
+	copyCA := func(srv *fakeserver.Server) {
+		ca, err := os.ReadFile(srv.CACertPath())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(caPath, ca, 0o600))
+	}
+
+	copyCA(first)
+	msg, ok := PostData(first.URLFor(fakeserver.Receiver), "td", artifactFile(t, "x"))
+	require.True(t, ok, msg)
+
+	copyCA(second)
+	msg, ok = PostData(second.URLFor(fakeserver.Receiver), "td", artifactFile(t, "x"))
+	require.True(t, ok, "the CA replaced on disk is read at the next request: %s", msg)
+
+	_, ok = GetData(first.URLFor(fakeserver.Attendance))
+	assert.False(t, ok, "the replaced CA is no longer trusted")
+}
+
+func TestRequestsToTheServerStayOnHTTP1WhereItOffersHTTP2(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TLS: true, HTTP2: true})
+	useFakeServer(t, srv)
+
+	msg, ok := PostData(srv.URLFor(fakeserver.Receiver), "td", artifactFile(t, "x"))
+	require.True(t, ok, msg)
+
+	msg, ok = PostReaderWithTimeout(srv.URLFor(fakeserver.Receiver), "td", strings.NewReader("x"), 10*time.Second)
+	require.True(t, ok, msg)
+
+	msg, ok = GetData(srv.URLFor(fakeserver.Attendance))
+	require.True(t, ok, msg)
+
+	requests := srv.Requests()
+	require.Len(t, requests, 3)
+
+	for _, r := range requests {
+		assert.Equal(t, "HTTP/1.1", r.Proto, "%s %s", r.Path, r.DT)
+	}
 }

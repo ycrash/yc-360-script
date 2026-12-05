@@ -127,3 +127,15 @@ func TestRequestFinOverTLS(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestFinStaysOnHTTP1WhereTheServerOffersHTTP2(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TLS: true, HTTP2: true})
+	useFakeServer(t, srv)
+
+	_, err := RequestFin(srv.URLFor(fakeserver.Fin))
+	require.NoError(t, err)
+
+	requests := srv.Requests()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "HTTP/1.1", requests[0].Proto)
+}

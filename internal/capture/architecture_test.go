@@ -25,7 +25,7 @@ import (
 
 const (
 	// Non-comment lines reading config.GlobalConfig in internal/capture/*.go (non-test files).
-	budgetCaptureConfigReads = 46
+	budgetCaptureConfigReads = 41
 	// Files in internal/capture/ (non-test, excluding post.go) that call an upload helper.
 	budgetCaptureUploadFiles = 30
 	// os.Chdir references in non-test Go files under internal/ and cmd/.

@@ -108,6 +108,8 @@ type Options struct {
 	CustomParams []string
 	// TLS serves HTTPS with a certificate from a CA written to CACertPath.
 	TLS bool
+	// HTTP2 offers HTTP/2 beside HTTP/1.1 over TLS, so a test can see which the client chose.
+	HTTP2 bool
 	// TLSHosts are names or addresses the certificate covers besides localhost.
 	TLSHosts []string
 	// Dir receives one file per request body, grouped by the request's ts. A fake
@@ -219,6 +221,7 @@ func Start(t testing.TB, opts Options) *Server {
 	hs := httptest.NewUnstartedServer(s.Handler())
 	if s.tlsConf != nil {
 		hs.TLS = s.tlsConf
+		hs.EnableHTTP2 = opts.HTTP2
 		hs.StartTLS()
 	} else {
 		hs.Start()

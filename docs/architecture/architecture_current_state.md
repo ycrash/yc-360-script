@@ -61,7 +61,7 @@ func (d *DMesg) UploadCapturedFile(file *os.File) Result {
 
 28 files in `internal/capture` call an upload helper (`PostData`, `PostDataWithTimeout`, `PostCustomData*`, `PostReaderWithTimeout`, `GetData`). `nodejs_capture.go` alone has seven call sites.
 
-The HTTP code lives in `internal/capture/post.go`, inside the Capture package. It has two request builders: `postCustomReaderWithTimeout` (`post.go:40-96`) for a reader body, and `PostCustomDataWithPositionFuncWithTimeout` (`post.go:226-297`) for a file. Both append the params to the endpoint (`endpoint&dt=…`), set the TLS options and add the API key:
+The HTTP code lives in `internal/capture/post.go`, inside the Capture package. It has two request builders: `postCustomReaderWithTimeout` (`post.go:40-96`) for a reader body, and `PostCustomDataWithPositionFuncWithTimeout` (`post.go:226-297`) for a file. Both append the params to the endpoint (`endpoint&dt=…`), take their client from `NewServerClient` (a transport shared per TLS setting) and add the API key:
 
 ```go
 // internal/capture/post.go:70-76
@@ -194,10 +194,10 @@ The Agent never sees an upload happen and never sees the files that were uploade
 | --- | --- | --- |
 | Meta info | `ondemand.go:1265` (`writeMetaInfo`) | `capture.PostData(endpoint, "meta", …)` |
 | Agent log (`yc360Logs.out`) | `ondemand.go:1006` | `capture.PostData(endpoint, "agentlog", …)` |
-| `/yc-fin` | `ondemand.go:1331` (`RequestFin`, also called from `m3.go:153`) | its own `http.Client` (`:1351`) |
+| `/yc-fin` | `ondemand.go` (`RequestFin`, also called from `m3.go`) | `capture.NewServerClient` |
 | Attendance | `agent/common/attendance.go:55` | `capture.GetData` |
 | M3 GC log | `m3.go:430` | `capture.PostCustomDataWithPositionFunc` + `PositionLast5000Lines` |
-| `ycrash-forward` proxy (API mode) | `api/action_api.go:164-200` | its own `http.Client` (`:178`) |
+| `ycrash-forward` proxy (API mode) | `api/action_api.go` (`handleYcrashForward`) | `capture.NewServerClient` |
 | Outbound IP | `attendance.go:28`, `:49`; `m3.go`; `ondemand.go:1024` | `capture.GetOutboundIP` |
 
 So server I/O is split three ways: inside capture modules, in the Agent through capture's helpers, and in the Agent's own HTTP clients.
@@ -312,7 +312,7 @@ Ten capture modules have **no test of their own**: `accesslogm3` (only touched b
 
 1. **`FullCapture` has no usable seam to stub captures.** `goCapture` and `getOutboundIP` are package variables (`ondemand.go:1024-1025`), but no test replaces them. A stub would receive only the opaque closure `WrapRun` returns, so it couldn't tell which capture it replaced. Tasks are built inline from `config.GlobalConfig`. The one stubbed variable today is `readAttachCmdline` (`attach_check.go`).
 2. **`m3.RunSingle` calls `os.Chdir` directly** (`m3.go:129`). M3 orchestration tests are serialized by default, and parallel ones are unsafe.
-3. **Direct network calls from the Agent.** `RequestFin` builds its own `http.Client` (`ondemand.go:1351`); meta info, the agent log and attendance go through capture's helpers. Orchestration tests either hit a real endpoint or run `httptest.NewServer` and rewrite URLs.
+3. **Direct network calls from the Agent.** `RequestFin` sends its own request, on capture's `NewServerClient`; meta info, the agent log and attendance go through capture's helpers. Orchestration tests either hit a real endpoint or run `httptest.NewServer` and rewrite URLs.
 4. **Goroutine + channel plumbing with no test hook.** Section B of `FullCapture` (`ondemand.go:246-974`) starts every task through `goCapture`, kills `top` and `vmstat` (`:643-649`), then drains each result channel in a fixed order (`:651-974`). A test can't observe intermediate state without racing the goroutines.
 5. **No cancellation.** On SIGINT or SIGTERM, `runToCompletionOrSigterm` stops waiting (`cli.go:63-84`), and `agent.Shutdown` (`agent.go:77-87`) stops M3, waits for the directory cleanup and removes the temp copy of `yc`. Captures in flight are not cancelled, so there is nothing for a cancellation test to assert.
 

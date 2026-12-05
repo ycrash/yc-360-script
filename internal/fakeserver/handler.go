@@ -60,6 +60,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		Seq:    seq,
 		Time:   start,
 		Method: r.Method,
+		Proto:  r.Proto,
 		Path:   s.masker.mask(r.URL.Path),
 		DT:     s.masker.mask(query.Get("dt")),
 		Query:  s.masker.maskValues(query),

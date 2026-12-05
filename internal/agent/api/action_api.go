@@ -175,8 +175,11 @@ func (s *Server) handleYcrashForward(writer http.ResponseWriter, request *http.R
 	fr.RequestURI = ""
 	fr.Header.Del("ycrash-forward")
 	fr.Close = true
-	client := http.Client{
-		Timeout: config.GlobalConfig.HttpClientTimeout.Duration(),
+	client, err := capture.NewServerClient(config.GlobalConfig.HttpClientTimeout.Duration())
+	if err != nil {
+		resp.Code = -1
+		resp.Msg = err.Error()
+		return
 	}
 	r, err := client.Do(fr)
 	if err != nil {
