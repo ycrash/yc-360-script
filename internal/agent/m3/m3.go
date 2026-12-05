@@ -145,7 +145,12 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 
 	// Init directory
 	// TODO: This has a similar functionality with ondemand. It might be good to extract this to a common reusable function.
-	var cctx capture.CaptureContext
+	var (
+		cctx capture.CaptureContext
+
+		// keepDir leaves the directory in place for host data still writing into it.
+		keepDir bool
+	)
 	{
 		captureDir := "yc-" + timestamp
 		if len(config.GlobalConfig.StoragePath) > 0 {
@@ -168,6 +173,10 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 			// Cleanup directory
 			if config.GlobalConfig.DeferDelete {
 				defer func() {
+					if keepDir {
+						return
+					}
+
 					err := ondemand.RemoveDirWithRetry(captureDir)
 					if err != nil {
 						logger.Log("WARNING: Can not remove the current directory: %s", err)
@@ -203,22 +212,37 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 
 		endpoint := GetM3ReceiverEndpoint(timestamp, timezone)
 
-		// The database's sample comes first: its same-host answer decides whether host
-		// data is sent. Its opening line's ts= is the instant the cycle's ts= names.
-		hostAllowed := true
-		if m3.database != nil {
-			hostAllowed = m3.database.sample(cctx.Dir, endpoint, at, skipped)
+		logger.Log("yc-360 script version: %s", executils.SCRIPT_VERSION)
+		logger.Log("yc-360 script starting in m3 mode...")
 
-			// A stopped cycle sends its sample as it stands, and nothing after it.
+		if m3.database != nil {
+			// The sample's same-host answer decides whether host data is sent, which then
+			// runs concurrently with the rest of the sample. The opening line's ts= is the
+			// instant the cycle's ts= names.
+			var host hostCaptures
+
+			m3.database.sample(cctx.Dir, endpoint, at, skipped, func() { host = startHostCaptures(cctx, endpoint) })
+
+			// A stopped cycle sends its sample as it stands, and nothing after it. Host data
+			// started with the sample is not waited for, and the directory it writes into is kept.
 			if m3.database.stopped() {
+				if host.started() {
+					keepDir = true
+
+					go host.wait()
+				}
+
 				return nil
 			}
-		} else if dbMonitoring {
-			// Not established as the database's host.
-			hostAllowed = false
-		}
 
-		m3.captureAndTransmit(cctx, pids, endpoint, hostAllowed)
+			if !host.started() {
+				logger.Log("Skipping collection of top and disk data: this machine is not confirmed to run the database.")
+			}
+
+			host.wait()
+		} else {
+			m3.captureAndTransmit(cctx, pids, endpoint)
+		}
 	}
 
 	// Finish
@@ -318,23 +342,10 @@ func GetM3CommonEndpointParameters(timestamp string, timezone string) string {
 }
 
 //nolint:unparam // error return kept for future error handling
-func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]string, endpoint string, hostAllowed bool) {
-	logger.Log("yc-360 script version: %s", executils.SCRIPT_VERSION)
-	logger.Log("yc-360 script starting in m3 mode...")
-
-	// top describes the runner, so a database monitoring run ships it only where the
-	// runner is confirmed to be the database host. On a shared jump box top -bc also
-	// carries other users' command lines.
-	var top chan capture.Result
-
-	if hostAllowed {
-		logger.Log("Starting collection of top data...")
-		capTop := &capture.Top4M3{}
-		top = capture.GoCapture(endpoint, capture.WrapRun(cctx, capTop))
-		logger.Log("Collection of top data started.")
-	} else {
-		logger.Log("Skipping collection of top data: this machine is not confirmed to run the database.")
-	}
+func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]string, endpoint string) {
+	logger.Log("Starting collection of top data...")
+	top := capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Top4M3{}))
+	logger.Log("Collection of top data started.")
 
 	// lp is a process listing keyed by PID, so a run with no application target has
 	// nothing to list. LPM3 already declines an empty map before it uploads, which is
@@ -348,16 +359,9 @@ func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]st
 		logger.Log("Collection of lp data started.")
 	}
 
-	// df describes the runner's disks too, so it follows the same rule as top.
-	var diskChan chan capture.Result
-
-	if hostAllowed {
-		logger.Log("Starting collection of disk data...")
-		diskChan = capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Disk{}))
-		logger.Log("Collection of disk data started.")
-	} else {
-		logger.Log("Skipping collection of disk data: this machine is not confirmed to run the database.")
-	}
+	logger.Log("Starting collection of disk data...")
+	diskChan := capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Disk{}))
+	logger.Log("Collection of disk data started.")
 
 	if len(pids) > 0 {
 		dotnetPIDs := make(map[int]string)
@@ -453,16 +457,8 @@ func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]st
 		}
 	}
 
-	if top != nil {
-		topResult := <-top
-		logger.Log(
-			`TOP DATA
-Is transmission completed: %t
-Resp: %s
-
---------------------------------
-`, topResult.Ok, topResult.Msg)
-	}
+	topResult := <-top
+	logTransmission("TOP DATA", topResult.Ok, topResult.Msg)
 
 	if lpM3Chan != nil {
 		lpM3Result := <-lpM3Chan
@@ -475,16 +471,8 @@ Resp: %s
 `, lpM3Result.Ok, lpM3Result.Msg)
 	}
 
-	if diskChan != nil {
-		diskResult := <-diskChan
-		logger.Log(
-			`DISK USAGE DATA
-Is transmission completed: %t
-Resp: %s
-
---------------------------------
-`, diskResult.Ok, diskResult.Msg)
-	}
+	diskResult := <-diskChan
+	logTransmission("DISK USAGE DATA", diskResult.Ok, diskResult.Msg)
 }
 
 // uploadGCLogM3 uploads the last 5000 lines of the GC log, captured to

@@ -341,7 +341,21 @@ func testSamplerWith(opts SamplerOptions, dial connectFunc, sys processInspector
 		}
 	}
 
+	measureVolumesWith(sampler, func(string) (dbcore.VolumeUsage, error) { return testVolume, nil })
+
 	return sampler
+}
+
+// testVolume is a 1 TiB volume with 402,653,184,000 bytes used.
+var testVolume = dbcore.VolumeUsage{Total: 1099511627776, Available: 696858443776}
+
+// measureVolumesWith makes sampler's host_volumes block measure each directory with usage.
+func measureVolumesWith(sampler *Sampler, usage func(path string) (dbcore.VolumeUsage, error)) {
+	for _, block := range sampler.Blocks {
+		if volumes, ok := block.(*dbcore.HostVolumesBlock[RowQuerier, Facts]); ok {
+			volumes.Usage = usage
+		}
+	}
 }
 
 func refusedForWantOfASlot(context.Context, Target) (windowConn, error) {
@@ -354,7 +368,7 @@ func sampleOnce(t *testing.T, ctx context.Context, sampler *Sampler) (dbcore.Sam
 
 	var file bytes.Buffer
 
-	result, err := sampler.Sample(ctx, testCycleStart, 0, &file)
+	result, err := sampler.Sample(ctx, testCycleStart, 0, &file, nil)
 	require.NoError(t, err)
 
 	return result, file.String()
@@ -774,16 +788,102 @@ func TestSamplerStandbyReadsFollowEachCycle(t *testing.T) {
 
 	var first, second bytes.Buffer
 
-	_, err := sampler.Sample(context.Background(), testCycleStart, 0, &first)
+	_, err := sampler.Sample(context.Background(), testCycleStart, 0, &first, nil)
 	require.NoError(t, err)
 
 	conn.answers[m3ServerStateSQL] = fakeAnswer{err: statementTimedOut()}
 
-	_, err = sampler.Sample(context.Background(), testCycleStart.Add(time.Minute), 0, &second)
+	_, err = sampler.Sample(context.Background(), testCycleStart.Add(time.Minute), 0, &second, nil)
 	require.NoError(t, err)
 
 	assert.Contains(t, first.String(), " source=pg_wal_replay ")
 	assert.NotContains(t, second.String(), " source=pg_wal_replay ",
 		"a cycle that did not read whether the server is a standby does not use the last cycle's answer")
 	assert.NotContains(t, second.String(), " source=pg_stat_wal_receiver ")
+}
+
+// dialInOrder opens each cycle's connection through the next of dials; the last repeats.
+func dialInOrder(dials ...connectFunc) connectFunc {
+	return func(ctx context.Context, t Target) (windowConn, error) {
+		dial := dials[0]
+		if len(dials) > 1 {
+			dials = dials[1:]
+		}
+
+		return dial(ctx, t)
+	}
+}
+
+// onTheDatabasesHost is a process table that holds the test connection's backend.
+func onTheDatabasesHost() fakeInspector {
+	sys := baseInspector()
+	sys.byPID[48211] = testBackendTitle
+
+	return sys
+}
+
+// outageCaptureID names the run of a refused cycle after testCaptureID's.
+const outageCaptureID = "9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88"
+
+func TestSamplerOnTheDatabasesHostThroughAnOutage(t *testing.T) {
+	conn := newFakeM3Conn()
+	_, refused := refusedForWantOfASlot(context.Background(), testTarget())
+
+	sampler := testSamplerWith(testSamplerOptions(), dialInOrder(connectTo(conn), refusedForWantOfASlot),
+		onTheDatabasesHost())
+
+	first, _ := sampleCycle(t, sampler, 0, 0)
+	require.True(t, first.OnDBHost())
+
+	conn.lost = true
+
+	sampler.Monitor.NewCaptureID = func() string { return outageCaptureID }
+	attemptTo(sampler, &testAttempts{refusals: []error{refused, refused, refused}})
+
+	result, file := sampleCycle(t, sampler, 1, 0)
+
+	assert.Equal(t, golden(t, "pg_m3_outage_on_host.txt"), file)
+	assert.Equal(t, StatusConnectFailed, result.Status)
+	assert.True(t, result.OnDBHost(), "the yes measured before the outage is carried, so host data is still sent")
+}
+
+func TestSamplerMeasuresTheDirectoriesLastNamedWhenTheSettingsReadFails(t *testing.T) {
+	conn := newFakeM3Conn()
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), onTheDatabasesHost())
+
+	sampleCycle(t, sampler, 0, 0)
+
+	conn.answers[m3ServerSettingsSQL] = fakeAnswer{err: statementTimedOut()}
+
+	_, file := sampleCycle(t, sampler, 1, 0)
+
+	header, body, ok := sampleBlockOf(t, file, "host_volumes")
+	require.True(t, ok)
+	assert.NotContains(t, header, "reason")
+	assert.Equal(t, []string{
+		"directory,path,used_bytes,total_bytes,error",
+		"data_directory,/var/lib/postgresql/17/main,402653184000,1099511627776,",
+		"wal,/var/lib/postgresql/17/main/pg_wal,402653184000,1099511627776,",
+	}, body)
+}
+
+func TestSamplerOnTheDatabasesHostAsARoleThatMayNotReadTheDataDirectory(t *testing.T) {
+	conn := newFakeM3Conn()
+	conn.answers = loginOnlyAnswers()
+
+	_, file := sampleOnce(t, context.Background(), testSamplerWith(testSamplerOptions(), connectTo(conn), onTheDatabasesHost()))
+
+	header, body, ok := sampleBlockOf(t, file, "host_volumes")
+	require.True(t, ok)
+	assert.Equal(t, "permission_denied", header["reason"])
+	assert.Equal(t, "0", header["rows"])
+	assert.Equal(t, []string{"directory,path,used_bytes,total_bytes,error"}, body)
+}
+
+func TestSamplerOffTheDatabasesHostHasNoHostVolumes(t *testing.T) {
+	_, file := sampleOnce(t, context.Background(),
+		testSamplerWith(testSamplerOptions(), connectTo(newFakeM3Conn()), baseInspector()))
+
+	_, _, ok := sampleBlockOf(t, file, "host_volumes")
+	assert.False(t, ok, "the volumes of the agent's own machine are not the database's")
 }

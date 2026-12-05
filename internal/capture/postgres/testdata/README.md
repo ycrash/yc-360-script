@@ -635,8 +635,9 @@ The goldens:
   block without `explain_mode` and `explain_literals`, its `agent_ts` the
   agent's clock when the block was written. `agent` is the same-host answer
   under `pg_metadata.txt`'s four keys, with `host_artifacts` and
-  `host_metrics_available`; with no connection to check over it is `unknown`
-  with `reason=no_connection`. Where host data is not sent, `runner_load1` and
+  `host_metrics_available`; with no connection to check over, and no yes or no
+  measured before in the process, it is `unknown` with `reason=no_connection`.
+  Where host data is not sent, `runner_load1` and
   `agent_cpu_pct` say whether the agent's own machine was busy.
   No deep capture is running: `deep_capture_running=false`, with
   `deep_capture_started` empty. `health_check` has one row per attempt of the
@@ -684,12 +685,31 @@ The goldens:
   text, by the statement's whole key (`toplevel` empty at 1.8), each text cut
   at 1,000 characters (`queries_truncated=` counts the cut ones, written only
   above 0) and every value in it replaced by `<redacted>`, counted in
-  `redacted=`. The cycle closes `complete` with `samples_written=1`.
+  `redacted=`. On the database's host the sample ends with `host_volumes`,
+  which needs no connection: one row per directory `pg_metadata_server` named,
+  `data_directory` and its `pg_wal` as `wal`, with `used_bytes`, the volume's
+  size less the space a process without privileges may still use, and
+  `total_bytes`. A directory that cannot be measured has empty sizes and
+  `error` set to `permission_denied`, `not_found` or `other`; a role that may
+  not read `data_directory` gives no rows and `reason=permission_denied`. Its
+  times are the measurements'. The cycle closes `complete` with
+  `samples_written=1`.
 - `pg_m3_off_host.txt` — the same reads from a machine that is not the
   database's: the same-host check read the backend's PID and found no process
   with it (`agent_on_db_host=no`, `reason=pid_absent`), so the `agent` block
-  carries the runner's two figures. The check's statement is timed on the
-  block's sample line.
+  carries the runner's two figures and there is no `host_volumes`. The check's
+  statement is timed on the block's sample line.
+- `pg_m3_outage_on_host.txt` — a cycle refused for want of a slot, after a
+  cycle of the same process measured a yes on the database's host, over a
+  connection since lost. The yes is kept:
+  `agent_on_db_host_by=carried`, with no evidence and the measured answer's
+  reason (empty here), so `host_artifacts=captured` and there are no runner
+  figures. A carried no keeps its reason, such as `pid_absent`. The answer is
+  carried where the check could not run, its statement failed or it ran out of
+  time (`probe_timeout`); a check that answered `unknown` is not. The sample
+  ends with `host_volumes`, measuring the directories the cycle before named.
+  The refused cycle tried a new connection, which starts a run, so it has a
+  `capture_id` of its own and is `sample_id=1`.
 - `pg_m3_later.txt` — the off-host reads one cycle later in the same run
   (`sample_id=2`), after the server answered the first sample's upload with
   200. Every listed statement's text has been acknowledged, so the sample has

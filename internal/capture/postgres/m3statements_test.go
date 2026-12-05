@@ -219,7 +219,7 @@ func TestSamplerChecksTheExtensionOnceACycle(t *testing.T) {
 	sampleOnce(t, context.Background(), sampler)
 	assert.Equal(t, 1, conn.checks)
 
-	_, err := sampler.Sample(context.Background(), testCycleStart.Add(sampler.Interval), 0, io.Discard)
+	_, err := sampler.Sample(context.Background(), testCycleStart.Add(sampler.Interval), 0, io.Discard, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, conn.checks, "and again the next cycle")
 }

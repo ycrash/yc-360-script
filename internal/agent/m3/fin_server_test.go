@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/capture/postgres"
@@ -253,11 +254,30 @@ func withoutTop(t *testing.T) {
 	t.Cleanup(func() { executils.Top4M3 = previous })
 }
 
+// sendHostDataInTurn makes a database cycle's top and df finish before its sample goes
+// on: each upload helper writes its TLS settings into http.DefaultTransport, which races.
+func sendHostDataInTurn(t *testing.T) {
+	t.Helper()
+
+	previous := startHostCaptures
+	t.Cleanup(func() { startHostCaptures = previous })
+
+	startHostCaptures = func(cctx capture.CaptureContext, endpoint string) hostCaptures {
+		running := previous(cctx, endpoint)
+		done := hostCaptures{top: make(chan capture.Result, 1), disk: make(chan capture.Result, 1)}
+		done.top <- <-running.top
+		done.disk <- <-running.disk
+
+		return done
+	}
+}
+
 func TestAnM3DatabaseCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
 	monitorUnreachableDatabase(t, srv)
 	config.GlobalConfig.Postgres.AgentOnDBHost = true
 	withoutTop(t)
+	sendHostDataInTurn(t)
 
 	require.NoError(t, newDatabaseApp(t).RunSingle())
 

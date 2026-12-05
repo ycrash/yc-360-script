@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
@@ -25,13 +27,14 @@ import (
 )
 
 // fakeSampler returns its results in turn, one per cycle, writing file each time, and
-// records the answers it is given. onSample, unless nil, runs first with the cycle's
-// context.
+// records the answers it is given. Each sample passes its result's same-host answer
+// on, as the agent block does; onSample, unless nil, runs first with the cycle's
+// context and decides when, calling answer.
 type fakeSampler struct {
 	results  []dbcore.SampleResult
 	file     string
 	err      error
-	onSample func(ctx context.Context)
+	onSample func(ctx context.Context, answer func())
 
 	cycles   []time.Time
 	skipped  []int
@@ -39,12 +42,18 @@ type fakeSampler struct {
 	closed   int
 }
 
-func (s *fakeSampler) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (dbcore.SampleResult, error) {
+func (s *fakeSampler) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer,
+	onSameHostAnswer func(dbcore.SameHostAnswer),
+) (dbcore.SampleResult, error) {
+	result := s.results[len(s.cycles)]
+	answer := func() { onSameHostAnswer(result.SameHost) }
+
 	if s.onSample != nil {
-		s.onSample(ctx)
+		s.onSample(ctx, answer)
+	} else {
+		answer()
 	}
 
-	result := s.results[len(s.cycles)]
 	s.cycles = append(s.cycles, at)
 	s.skipped = append(s.skipped, skipped)
 
@@ -121,8 +130,8 @@ func TestDatabaseSampleTellsTheSamplerHowItsUploadWasAnswered(t *testing.T) {
 	dir := t.TempDir()
 
 	at := time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC)
-	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at, 0)
-	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at.Add(2*time.Minute), 1)
+	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at, 0, nil)
+	db.sample(dir, srv.URLFor(fakeserver.M3Receiver), at.Add(2*time.Minute), 1, nil)
 
 	assert.Equal(t, []bool{false, true}, sampler.uploaded, "a 500, then a 200")
 	assert.Equal(t, []time.Time{at, at.Add(2 * time.Minute)}, sampler.cycles)
@@ -154,9 +163,10 @@ func TestDatabaseSampleThatCouldNotBeWrittenIsNotSent(t *testing.T) {
 
 	logs := captureLogEntries(t)
 
-	onHost := testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	onHost := false
+	testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, func() { onHost = true })
 
-	assert.True(t, onHost, "the same-host answer is still returned")
+	assert.True(t, onHost, "host data still starts once the same-host answer is known")
 	assert.Equal(t, []bool{false}, sampler.uploaded)
 	assert.Empty(t, srv.Requests())
 	assert.Equal(t, []string{"warn: The PostgreSQL sample was not sent, because it could not be written: short write"},
@@ -171,7 +181,7 @@ func TestDatabaseSampleIntoADirectoryThatIsGoneIsNotSent(t *testing.T) {
 
 	logs := captureLogEntries(t)
 
-	testDatabase(sampler).sample(filepath.Join(t.TempDir(), "gone"), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	testDatabase(sampler).sample(filepath.Join(t.TempDir(), "gone"), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 
 	assert.Equal(t, []bool{false}, sampler.uploaded)
 	assert.Empty(t, srv.Requests())
@@ -263,7 +273,7 @@ func TestDatabaseSampleDescribesTheSameHostAnswerWhenItChanges(t *testing.T) {
 	db := testDatabase(sampler)
 	logs := captureLogEntries(t)
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	first := logs()
 
 	assert.Equal(t, []string{
@@ -276,14 +286,14 @@ func TestDatabaseSampleDescribesTheSameHostAnswerWhenItChanges(t *testing.T) {
 	assert.Equal(t, []string{"info: pg_m3.txt: target_id=orders-primary status=complete agent_on_db_host=no reason=pid_absent sent=true"},
 		messagesContaining(first, "pg_m3.txt:"))
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	second := logs()
 
 	assert.Empty(t, messagesContaining(second, "agentOnDbHost"), "the same answer is not described again")
 	assert.Empty(t, messagesContaining(second, "Host"))
 	assert.Len(t, messagesContaining(second, "pg_m3.txt:"), 1, "each cycle says how its sample went")
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	third := logs()
 
 	assert.Equal(t, []string{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
@@ -307,7 +317,7 @@ func TestDatabaseSampleReportsARefusedConnectionTheSamplerPassesOn(t *testing.T)
 	sampler := &fakeSampler{results: []dbcore.SampleResult{refused}, file: "x\n"}
 	logs := captureLogEntries(t)
 
-	testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	testDatabase(sampler).sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 
 	assert.Equal(t, []string{
 		"error: PostgreSQL connection failed: nothing is accepting connections at db:5433. Each cycle tries again; " +
@@ -329,12 +339,12 @@ func TestDatabaseSampleSaysWhenAMeasurementReplacesAgentOnDbHost(t *testing.T) {
 	db := testDatabase(sampler)
 	logs := captureLogEntries(t)
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	assert.Equal(t, []string{
 		"info: Sending host data each cycle: agentOnDbHost is set, and no check has yet measured which machine runs the database.",
 	}, messagesContaining(logs(), "host data"), "agentOnDbHost answered: nothing was confirmed")
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	assert.Equal(t, []string{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
 		messagesContaining(logs(), "host data"))
 }
@@ -354,7 +364,7 @@ func TestDatabaseSampleReportsEveryLostConnection(t *testing.T) {
 	logs := captureLogEntries(t)
 
 	for range 3 {
-		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	}
 
 	lostLine := "warn: PostgreSQL connection lost: FATAL: terminating connection due to administrator command " +
@@ -373,7 +383,7 @@ func TestDatabaseSampleReportsACycleThatReachedItsDeadline(t *testing.T) {
 	db := testDatabase(&fakeSampler{results: []dbcore.SampleResult{stopped}, file: "x\n"})
 	logs := captureLogEntries(t)
 
-	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 
 	assert.Equal(t, []string{"warn: The PostgreSQL cycle reached its deadline before these reads could start: " +
 		"pg_stat_statements, pg_stat_statements_text. If this repeats, the database is answering slowly, and a " +
@@ -422,7 +432,8 @@ func returnsInTime(t *testing.T, f func()) {
 func sampleUntilCancelled(sampler *fakeSampler) (started chan struct{}) {
 	begun := make(chan struct{})
 
-	sampler.onSample = func(ctx context.Context) {
+	sampler.onSample = func(ctx context.Context, answer func()) {
+		answer()
 		close(begun)
 		<-ctx.Done()
 	}
@@ -454,11 +465,11 @@ func cycleDirectories(t *testing.T) []string {
 	return dirs
 }
 
-func TestAnM3CycleStoppedDuringItsSampleSendsTheSampleAndNothingAfterIt(t *testing.T) {
+func TestAnM3CycleStoppedDuringItsSampleSendsTheSampleAndNoFin(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
 
 	sampler := &fakeSampler{
-		results: []dbcore.SampleResult{sampleResult(dbcore.StatusCancelled, onHostAnswer)},
+		results: []dbcore.SampleResult{sampleResult(dbcore.StatusCancelled, offHostAnswer)},
 		file:    "# engine=postgres source=pg_m3 status=cancelled\n",
 	}
 	started := sampleUntilCancelled(sampler)
@@ -482,9 +493,40 @@ func TestAnM3CycleStoppedDuringItsSampleSendsTheSampleAndNothingAfterIt(t *testi
 
 	require.NoError(t, waitFor(t, cycle))
 
-	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver),
-		"no top or df, though this machine runs the database")
 	assert.Empty(t, uploadsTo(srv, fakeserver.M3Fin), "no closing call")
+	assert.Empty(t, srv.Violations())
+}
+
+func TestAnM3CycleStoppedAfterStartingItsHostDataLeavesItsDirectoryToIt(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{sampleResult(dbcore.StatusCancelled, onHostAnswer)},
+		file:    "# engine=postgres source=pg_m3 status=cancelled\n",
+	}
+	started := sampleUntilCancelled(sampler)
+
+	app := stoppableDatabaseApp(t, srv, sampler)
+	host := holdHostCaptures(t)
+	logs := captureLogEntries(t)
+
+	cycle := make(chan error, 1)
+
+	go func() { cycle <- app.RunSingle() }()
+
+	waitFor(t, started)
+	returnsInTime(t, app.Shutdown)
+	require.NoError(t, waitFor(t, cycle), "top and df are not waited for")
+
+	assert.Equal(t, 1, host.starts(), "host data started once the sample found this machine runs the database")
+	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver))
+	assert.Len(t, cycleDirectories(t), 1, "top and df may still be writing into the cycle's directory")
+	assert.Equal(t, 1, sampler.closed)
+	assert.Empty(t, uploadsTo(srv, fakeserver.M3Fin), "no closing call")
+
+	host.release()
+	require.Eventually(t, func() bool { return len(messagesContaining(logs(), "DISK USAGE DATA")) == 1 },
+		10*time.Second, 10*time.Millisecond, "their results are still read")
 	assert.Empty(t, srv.Violations())
 }
 
@@ -497,7 +539,8 @@ func TestAnM3CycleStoppedIsWaitedForAtMostItsStopWait(t *testing.T) {
 	sampler := &fakeSampler{
 		results: []dbcore.SampleResult{sampleResult(dbcore.StatusCancelled, offHostAnswer)},
 		file:    "x\n",
-		onSample: func(context.Context) {
+		onSample: func(_ context.Context, answer func()) {
+			answer()
 			close(started)
 			<-release
 		},
@@ -549,7 +592,8 @@ func TestDatabaseTakesNoSampleOnceStopped(t *testing.T) {
 	db := testDatabase(sampler)
 	db.shutdown()
 
-	onHost := db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0)
+	onHost := false
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, func() { onHost = true })
 
 	assert.False(t, onHost, "no sample, so no host data")
 	assert.Empty(t, sampler.cycles)
@@ -617,4 +661,158 @@ func TestRunLoopOfAStoppedDatabaseInstallationRunsNoCycle(t *testing.T) {
 	returnsInTime(t, app.RunLoop)
 
 	assert.Empty(t, srv.Requests())
+}
+
+// heldHostCaptures stands in for a cycle's top and df: it starts nothing, and its
+// captures end only when release is called.
+type heldHostCaptures struct {
+	started   atomic.Int32
+	top, disk chan capture.Result
+}
+
+func holdHostCaptures(t *testing.T) *heldHostCaptures {
+	t.Helper()
+
+	held := &heldHostCaptures{top: make(chan capture.Result, 1), disk: make(chan capture.Result, 1)}
+
+	previous := startHostCaptures
+	t.Cleanup(func() { startHostCaptures = previous })
+
+	startHostCaptures = func(capture.CaptureContext, string) hostCaptures {
+		held.started.Add(1)
+
+		return hostCaptures{top: held.top, disk: held.disk}
+	}
+
+	return held
+}
+
+func (h *heldHostCaptures) starts() int { return int(h.started.Load()) }
+
+func (h *heldHostCaptures) release() {
+	h.top <- capture.Result{Ok: true, Msg: "top"}
+	h.disk <- capture.Result{Ok: true, Msg: "df"}
+}
+
+func TestAnM3DatabaseCycleSendsItsFinOnceItsHostDataIsSent(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, onHostAnswer)}, file: "x\n"}
+	app := stoppableDatabaseApp(t, srv, sampler)
+	host := holdHostCaptures(t)
+
+	cycle := make(chan error, 1)
+
+	go func() { cycle <- app.RunSingle() }()
+
+	require.Eventually(t, func() bool { return uploadsTo(srv, fakeserver.M3Receiver)["pgM3"] == 1 },
+		10*time.Second, 10*time.Millisecond)
+
+	select {
+	case <-cycle:
+		t.Fatal("the cycle ended before its host data")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	assert.Empty(t, uploadsTo(srv, fakeserver.M3Fin), "the m3-fin request waits for top and df")
+
+	host.release()
+	require.NoError(t, waitFor(t, cycle))
+
+	assert.Equal(t, 1, host.starts())
+	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
+	assert.Empty(t, srv.Violations())
+}
+
+func TestAnM3DatabaseCycleOffTheDatabasesHostStartsNoHostData(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, offHostAnswer)}, file: "x\n"}
+	app := stoppableDatabaseApp(t, srv, sampler)
+	host := holdHostCaptures(t)
+	logs := captureLogEntries(t)
+
+	returnsInTime(t, func() { require.NoError(t, app.RunSingle()) })
+
+	assert.Zero(t, host.starts())
+	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
+	assert.Equal(t, []string{"info: Skipping collection of top and disk data: this machine is not confirmed to run the database."},
+		messagesContaining(logs(), "Skipping collection"))
+}
+
+func TestAnM3DatabaseCycleStartsHostDataBeforeItsSampleEnds(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, onHostAnswer)}, file: "x\n"}
+	app := stoppableDatabaseApp(t, srv, sampler)
+	host := holdHostCaptures(t)
+
+	var startsAtAnswer, startsAtEnd int
+
+	sampler.onSample = func(_ context.Context, answer func()) {
+		startsAtAnswer = host.starts()
+		answer()
+		startsAtEnd = host.starts()
+	}
+
+	host.release()
+	require.NoError(t, app.RunSingle())
+
+	assert.Zero(t, startsAtAnswer)
+	assert.Equal(t, 1, startsAtEnd, "top and df start once the same-host answer is known, while the sample goes on")
+	assert.Equal(t, 1, host.starts(), "once a cycle")
+}
+
+func TestDatabaseStartsNoHostDataOnceStopped(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusCancelled, onHostAnswer)}, file: "x\n"}
+	db := testDatabase(sampler)
+	sampler.onSample = func(_ context.Context, answer func()) {
+		db.cancel()
+		answer()
+	}
+
+	onHost := false
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, func() { onHost = true })
+
+	assert.False(t, onHost, "the stop came before the same-host answer")
+	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the sample is still sent")
+}
+
+func TestDatabaseSampleDescribesACarriedAnswer(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	carriedYes := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostYes, By: dbcore.OnDBHostByCarried}
+	carriedNo := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, By: dbcore.OnDBHostByCarried, Reason: "pid_absent"}
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{
+			sampleResult(dbcore.StatusComplete, onHostAnswer),
+			sampleResult(dbcore.StatusConnectFailed, carriedYes),
+			sampleResult(dbcore.StatusConnectFailed, carriedYes),
+			sampleResult(dbcore.StatusComplete, offHostAnswer),
+			sampleResult(dbcore.StatusConnectFailed, carriedNo),
+		},
+		file: "x\n",
+	}
+	db := testDatabase(sampler)
+	logs := captureLogEntries(t)
+
+	var described [][]string
+
+	for range sampler.results {
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+		described = append(described, messagesContaining(logs(), "runs the database"))
+	}
+
+	assert.Equal(t, [][]string{
+		{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
+		{"info: This cycle could not check which machine runs the database; host data is still sent, since the last check found it is this one."},
+		nil,
+		{"info: Host data is not sent: this cycle could not establish that this machine runs the database (agent_on_db_host=no, reason=pid_absent)."},
+		{"info: This cycle could not check which machine runs the database; host data is still not sent, since the last check found it runs on another machine (reason=pid_absent)."},
+	}, described)
 }

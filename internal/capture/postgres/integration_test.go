@@ -475,7 +475,7 @@ func TestMatrixSamplerHealthCheckRefusedAtTheRolesLimit(t *testing.T) {
 
 			var file bytes.Buffer
 
-			result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+			result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
 			require.NoError(t, err)
 
 			t.Logf("pg%d:\n%s", server.major, file.String())
@@ -516,7 +516,7 @@ func TestMatrixSamplerCancelledKeepsItsConnection(t *testing.T) {
 
 			var file bytes.Buffer
 
-			first, err := sampler.Sample(cancelled, time.Now(), 0, &file)
+			first, err := sampler.Sample(cancelled, time.Now(), 0, &file, nil)
 			require.NoError(t, err)
 
 			t.Logf("pg%d:\n%s", server.major, file.String())
@@ -531,7 +531,7 @@ func TestMatrixSamplerCancelledKeepsItsConnection(t *testing.T) {
 
 			file.Reset()
 
-			second, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+			second, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
 			require.NoError(t, err)
 
 			assert.Equal(t, StatusComplete, second.Status)
@@ -579,7 +579,7 @@ func TestMatrixSamplerChecksSameHostOverTheHeldConnection(t *testing.T) {
 
 				var file bytes.Buffer
 
-				result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+				result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
 				require.NoError(t, err)
 
 				t.Logf("pg%d/%s:\n%s", server.major, role.user, file.String())
@@ -2647,7 +2647,7 @@ func TestMatrixRefusedReadsLeaveNoErrorInTheServerLog(t *testing.T) {
 				assert.Empty(t, m.CurrentLogfileError, "no call was refused")
 
 				sampler := NewSampler(target, SamplerOptions{Interval: time.Minute, Runner: "matrix-runner"})
-				_, err = sampler.Sample(ctx, time.Now(), 0, io.Discard)
+				_, err = sampler.Sample(ctx, time.Now(), 0, io.Discard, nil)
 				sampler.Monitor.Close()
 				require.NoError(t, err)
 
@@ -6047,7 +6047,7 @@ func TestSameHostSamplerAnswersYesAndSendsHostData(t *testing.T) {
 
 	var file bytes.Buffer
 
-	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
 	require.NoError(t, err)
 
 	t.Logf("same host:\n%s", file.String())
@@ -6066,6 +6066,23 @@ func TestSameHostSamplerAnswersYesAndSendsHostData(t *testing.T) {
 
 	assert.NotContains(t, rows, "runner_load1", "top describes this machine where host data is sent")
 	assert.NotContains(t, rows, "agent_cpu_pct")
+
+	_, blocks := matrixM3Blocks(t, file.String())
+	volumes, ok := blocks["host_volumes"]
+	require.True(t, ok, "the sample measures the database's volumes on its host")
+	require.Len(t, volumes.rows, 2)
+
+	for i, name := range []string{"data_directory", "wal"} {
+		row := volumes.rows[i]
+		assert.Equal(t, name, volumes.cell(t, row, "directory"))
+		assert.Empty(t, volumes.cell(t, row, "error"), "%s: the agent runs as root in the container", name)
+
+		total := matrixInt(t, volumes.cell(t, row, "total_bytes"))
+		assert.Positive(t, total, name)
+		assert.LessOrEqual(t, matrixInt(t, volumes.cell(t, row, "used_bytes")), total, name)
+	}
+
+	assert.Equal(t, volumes.cell(t, volumes.rows[0], "path")+"/pg_wal", volumes.cell(t, volumes.rows[1], "path"))
 }
 
 func TestSameHostSamplerAgreesWithTheFullCapture(t *testing.T) {
@@ -6076,7 +6093,7 @@ func TestSameHostSamplerAgreesWithTheFullCapture(t *testing.T) {
 	sampler := NewSampler(target, SamplerOptions{Interval: time.Minute, Runner: "same-host-runner"})
 	t.Cleanup(sampler.Monitor.Close)
 
-	result, err := sampler.Sample(context.Background(), time.Now(), 0, io.Discard)
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, io.Discard, nil)
 	require.NoError(t, err)
 
 	assert.Equal(t, OnDBHostYes, fullCapture.AgentOnDBHost)
@@ -6335,7 +6352,7 @@ func matrixM3Sample(t *testing.T, target Target) (dbcore.SampleResult, []string,
 
 	var file bytes.Buffer
 
-	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file)
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
 	require.NoError(t, err)
 
 	sources, blocks := matrixM3Blocks(t, file.String())
@@ -6636,7 +6653,7 @@ func TestMatrixSamplerSendsEachTextUntilTheServerHasIt(t *testing.T) {
 
 			var first bytes.Buffer
 
-			result, err := sampler.Sample(context.Background(), time.Now(), 0, &first)
+			result, err := sampler.Sample(context.Background(), time.Now(), 0, &first, nil)
 			require.NoError(t, err)
 			require.Equal(t, StatusComplete, result.Status)
 
@@ -6668,7 +6685,7 @@ func TestMatrixSamplerSendsEachTextUntilTheServerHasIt(t *testing.T) {
 
 			var second bytes.Buffer
 
-			_, err = sampler.Sample(context.Background(), time.Now(), 0, &second)
+			_, err = sampler.Sample(context.Background(), time.Now(), 0, &second, nil)
 			require.NoError(t, err)
 
 			_, blocks = matrixM3Blocks(t, second.String())

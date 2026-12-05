@@ -116,7 +116,7 @@ func sampleIn(t *testing.T, ctx context.Context, sampler *Sampler[*fakeQuerier, 
 
 	var file bytes.Buffer
 
-	result, err := sampler.Sample(ctx, at, skipped, &file)
+	result, err := sampler.Sample(ctx, at, skipped, &file, nil)
 	require.NoError(t, err)
 
 	return result, file.String()
@@ -334,7 +334,7 @@ func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("read-onl
 
 func TestSamplerReturnsTheFilesWriteError(t *testing.T) {
 	result, err := newTestSampler(newTestMonitor(), readBlock("counters")).
-		Sample(context.Background(), cycleStart(1), 0, failingWriter{})
+		Sample(context.Background(), cycleStart(1), 0, failingWriter{}, nil)
 
 	require.EqualError(t, err, "read-only file system")
 	assert.Equal(t, StatusComplete, result.Status)

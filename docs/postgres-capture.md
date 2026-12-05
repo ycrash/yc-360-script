@@ -367,7 +367,8 @@ that pass while the machine is paused or when its clock moves forward. The
 console warns, and the next sample counts the skipped cycles in
 `cycles_skipped=`. A slow database or yCrash server lengthens a cycle: each
 upload and the cycle's closing call may take up to `httpClientTimeout`, 60
-seconds by default. On the database's host `top` alone takes 40 seconds, so at
+seconds by default. On the database's host `top` runs beside the reads, but
+alone takes 40 seconds, and the cycle ends only once it has been sent, so at
 `40s` every other cycle is skipped there; `1m` leaves room. When the clock moves
 back, the agent waits until it reaches the next scheduled start, so no sample is
 dated before one already sent, and warns when that is more than a period away.
@@ -398,8 +399,11 @@ runs. The sample is then sent as it stands: its last line says
 passed when a read was kept from starting, it says `status=deadline_exceeded`
 instead, and a cycle that could not connect, or whose connection was lost,
 says that. The cycle
-sends nothing after the sample, no `top`, `df` or closing call; it removes its
-directory, and the agent closes its connection to the database and exits. It
+sends no closing call after the sample, and does not wait for `top` and `df`
+where it had started them beside the reads: what they have not sent when the
+agent exits is not sent. It removes its directory, unless it had started them,
+since they may still be writing into it, and the agent closes its connection to
+the database and exits. It
 waits for the cycle at most the cycle's margin, 15 seconds at `1m` and 10 at
 `40s`, and abandons it after that; a second signal exits at once. A stop after
 the cycle sent its sample, or between cycles, exits at once; a cycle still
@@ -417,9 +421,10 @@ running `top` then leaves its directory behind.
   time, the replication senders and slots
   (on a standby, the receiver and how far replay has got), and the size of the
   WAL directory. It also carries the target as configured and the same-host
-  answer below. A cycle that could not read the database still sends the file,
-  saying why.
-- `top` and `df`, on the database's host only (below).
+  answer below, and on the database's host the disk usage of the volumes that
+  hold its data directory and WAL. A cycle that could not read the database
+  still sends the file, saying why.
+- `top` and `df`, on the database's host only, sent beside the reads (below).
 - The cycle's closing call to the server, which names the target's `id`.
 
 **One connection, held from cycle to cycle.** Every read goes over one
@@ -458,12 +463,29 @@ both under any `CONNECTION LIMIT`, or the health check is refused every cycle.
 
 **Host data only on the database's host.** Each cycle checks whether this
 machine runs the database, as a one-shot capture does and with the same
-10-second limit (see [Where to run it](#where-to-run-it)). `top` and `df` are
-sent only where it does. Elsewhere they are left out, the sample's
+10-second limit (see [Where to run it](#where-to-run-it)). Where it does, `top`
+and `df` start as soon as the check has answered and run beside the reads, each
+sent on its own; the cycle's closing call waits for them. The sample then also
+has a `host_volumes` block, one row per directory, the data directory and its
+`pg_wal`, with the size of the volume that holds it and the bytes used on it.
+Space the volume keeps for the superuser counts as used, so a volume with only
+that space left reads as full. A directory that cannot be measured keeps its
+row, with `error` set to `permission_denied`, `not_found` or `other`. Elsewhere
+`top`, `df` and `host_volumes` are left out, the sample's
 `agent_on_db_host_reason` says why, and the console says so whenever the answer
-changes. `agentOnDbHost: true` counts only until a cycle has measured a yes or
-a no. From then on the measured answer decides, so while the database is down
-after that, host data is not sent.
+changes.
+
+**The last answer holds through an outage.** A cycle that cannot check, because
+it has no connection, the check's statement failed or the check ran out of
+time, keeps the last yes or no a cycle measured: the sample says
+`agent_on_db_host_by=carried`, with that answer's reason and no evidence, and
+the console says so. So while the database is down on this machine, `top`, `df`
+and `host_volumes` are still sent, the volumes those of the directories the
+database last named, which is when they matter most. A check that answered
+`unknown` is not kept. `agentOnDbHost: true` counts only until a cycle has
+measured a yes or a no; from then on the last measured answer decides, and
+`host_volumes` says `reason=no_connection` while no cycle has read the
+directories.
 
 **A role only the agent signs in with.** The samples leave the monitoring role's
 own sessions out of every session count, and its statements out of the
@@ -475,7 +497,9 @@ The sample then says `has_pg_read_all_stats=false`, the session counts and the
 statement list say how many rows they could not see (`hidden`,
 `statements_hidden`), the sessions grouped by application come back empty,
 other roles' replication rows hold only their `pid` and `application_name`, and
-the WAL directory's block says `reason=permission_denied`.
+the WAL directory's block says `reason=permission_denied`, as does
+`host_volumes` on the database's host, since such a role may not read where the
+data directory is.
 
 **Statement texts are sent once each, and redacted.** A listed statement's
 counters go in every sample. Its text goes in each sample until the server

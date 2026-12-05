@@ -1,0 +1,40 @@
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid= status=started schedule=periodic interval=60s samples_expected=1 ts=2026-11-16T09:13:00.000Z
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
+# sample_id=1 source=pg_metadata_target start_ts= end_ts= duration_ms= status=OK rows=12 truncated=false scope=cluster ts=2026-11-16T09:13:00.000Z
+key,value
+agent_ts,2026-11-16T09:13:00.002Z
+yc360_version,3.6.1
+target_id,orders-primary
+target_host,db-prod-01.internal
+target_port,5432
+target_database,orders_db
+target_username,ycrash_monitor
+target_sslmode,require
+target_tls_enabled,true
+target_tls_verify,false
+target_tls_ca_file,
+target_tls_server_name,
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
+# sample_id=1 source=agent start_ts= end_ts= duration_ms= status=OK rows=9 truncated=false scope=cluster ts=2026-11-16T09:13:00.000Z
+key,value
+runner,runner-01
+agent_on_db_host,yes
+agent_on_db_host_by,carried
+agent_on_db_host_evidence,
+agent_on_db_host_reason,
+host_artifacts,captured
+host_metrics_available,true
+deep_capture_running,false
+deep_capture_started,
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
+# sample_id=1 source=health_check start_ts=2026-11-16T09:13:00.000Z end_ts=2026-11-16T09:13:28.012Z duration_ms=28012 status=OK rows=3 truncated=false scope=cluster attempts_made=3 attempts_not_made=0 monitoring_user_sessions= monitoring_user_limit= ts=2026-11-16T09:13:00.000Z
+attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error
+1,2026-11-16T09:13:00.000Z,4.1,,too_many_connections,"FATAL: too many connections for role ""ycrash_monitor"" (SQLSTATE 53300)",
+2,2026-11-16T09:13:14.004Z,4.1,,too_many_connections,"FATAL: too many connections for role ""ycrash_monitor"" (SQLSTATE 53300)",
+3,2026-11-16T09:13:28.008Z,4.1,,too_many_connections,"FATAL: too many connections for role ""ycrash_monitor"" (SQLSTATE 53300)",
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
+# sample_id=1 source=host_volumes start_ts=2026-11-16T09:13:00.004Z end_ts=2026-11-16T09:13:00.006Z duration_ms=2 status=OK rows=2 truncated=false scope=cluster ts=2026-11-16T09:13:00.000Z
+directory,path,used_bytes,total_bytes,error
+data_directory,/var/lib/postgresql/17/main,402653184000,1099511627776,
+wal,/var/lib/postgresql/17/main/pg_wal,402653184000,1099511627776,
+# engine=postgres source=pg_m3 v=1 format=csv scope=cluster db=orders_db dbid= status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=too_many_connections connect_message="FATAL: too many connections for role \"ycrash_monitor\" (SQLSTATE 53300)" ts=2026-11-16T09:13:00.008Z

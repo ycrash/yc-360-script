@@ -26,7 +26,7 @@ func sampleCycle(t *testing.T, sampler *Sampler, minute, skipped int) (dbcore.Sa
 	var file bytes.Buffer
 
 	result, err := sampler.Sample(context.Background(), testCycleStart.Add(time.Duration(minute)*time.Minute),
-		skipped, &file)
+		skipped, &file, nil)
 	require.NoError(t, err)
 
 	return result, file.String()

@@ -45,8 +45,14 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 	inspect func(updateProcessTitle string) processInspector,
 ) *Sampler {
-	sameHost := m3SameHost{target: t, inspect: inspect}
+	check := m3SameHost{target: t, inspect: inspect}
+	sameHost := &dbcore.SameHostBlock[RowQuerier, Facts]{
+		Runner:           opts.Runner,
+		DeclaredOnDBHost: opts.DeclaredOnDBHost,
+		CheckSameHost:    check.check,
+	}
 	facts := &m3CycleFacts{}
+	directories := &dbcore.VolumeDirectories{}
 
 	return &Sampler{
 		Monitor:  newMonitor(t, connect),
@@ -55,13 +61,9 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 		Interval: opts.Interval,
 		Blocks: []dbcore.SampleBlock[RowQuerier, Facts]{
 			m3TargetBlock{target: t, yc360Version: opts.YC360Version},
-			&dbcore.SameHostBlock[RowQuerier, Facts]{
-				Runner:           opts.Runner,
-				DeclaredOnDBHost: opts.DeclaredOnDBHost,
-				CheckSameHost:    sameHost.check,
-			},
+			sameHost,
 			// The reads of the database, the most expensive last.
-			m3ServerBlock{facts: facts},
+			m3ServerBlock{facts: facts, directories: directories},
 			m3DatabaseBlock(),
 			m3ActivityCountsBlock(),
 			m3LockWaitsBlock(),
@@ -76,6 +78,7 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 			m3StatementInfoBlock{facts: facts},
 			m3StatementsBlock{facts: facts},
 			&m3TextsBlock{facts: facts},
+			&dbcore.HostVolumesBlock[RowQuerier, Facts]{SameHost: sameHost, Directories: directories},
 		},
 	}
 }

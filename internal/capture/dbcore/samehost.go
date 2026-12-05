@@ -20,9 +20,17 @@ const agentSource = "agent"
 // to check against.
 const HostReasonNoConnection = "no_connection"
 
+// HostReasonProbeTimeout is agent_on_db_host_reason= where the check did not finish
+// within its time limit.
+const HostReasonProbeTimeout = "probe_timeout"
+
 // OnDBHostByConfigured is agent_on_db_host_by= where agentOnDbHost, not a reading,
 // answered yes.
 const OnDBHostByConfigured = "configured"
+
+// OnDBHostByCarried is agent_on_db_host_by= where the cycle's check reached no answer
+// and the sample writes the yes or no last measured in this process.
+const OnDBHostByCarried = "carried"
 
 // agentCPUInterval is the window agent_cpu_pct is measured over. A figure since the
 // process started would flatten to nothing on an agent that runs for weeks.
@@ -34,7 +42,8 @@ type SameHostAnswer struct {
 	// OnDBHost is OnDBHostYes, OnDBHostNo or OnDBHostUnknown.
 	OnDBHost string
 
-	// By is the test that answered yes; empty otherwise.
+	// By is the test that answered yes, OnDBHostByConfigured, or OnDBHostByCarried for
+	// a carried yes or no; empty otherwise.
 	By string
 
 	// Evidence lists the supporting signals seen, comma-separated.
@@ -46,6 +55,12 @@ type SameHostAnswer struct {
 
 func (a SameHostAnswer) measured() bool {
 	return a.OnDBHost == OnDBHostYes || a.OnDBHost == OnDBHostNo
+}
+
+// carried returns the answer a cycle writes when its check reached none: a's yes or
+// no and reason, by=carried, and no evidence, since the cycle saw none.
+func (a SameHostAnswer) carried() SameHostAnswer {
+	return SameHostAnswer{OnDBHost: a.OnDBHost, By: OnDBHostByCarried, Reason: a.Reason}
 }
 
 // SameHostCheck is one cycle's same-host check over the held connection.
@@ -63,6 +78,9 @@ type SameHostCheck struct {
 
 // SameHostBlock is the sample's agent block: the runner, whether it is the database's
 // host, and the deep capture. It needs no connection; its answer decides host data.
+// Where the cycle's check reached no answer, because there was no connection to check
+// over, its statement failed or it ran out of time, the last yes or no measured in
+// this process is carried.
 type SameHostBlock[Q, E any] struct {
 	// Runner names the machine the agent runs on.
 	Runner string
@@ -81,10 +99,12 @@ type SameHostBlock[Q, E any] struct {
 	// machine. Replaced in tests.
 	RunnerHealth func() (load1, agentCPUPercent string)
 
-	measured bool
+	// lastMeasured is the last yes or no measured in this process; its OnDBHost is
+	// empty until one has been.
+	lastMeasured SameHostAnswer
 
-	// answer is the last Read's answer, and contradicted whether a measured no
-	// overrode DeclaredOnDBHost in it.
+	// answer is the last Read's answer, and contradicted whether a no measured in
+	// that cycle overrode DeclaredOnDBHost.
 	answer       SameHostAnswer
 	contradicted bool
 }
@@ -97,10 +117,12 @@ func (b *SameHostBlock[Q, E]) Info() BlockInfo { return BlockInfo{Source: agentS
 func (b *SameHostBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], body io.Writer) (SampleHeader, error) {
 	header := SampleHeader{Status: StatusOK}
 	answer := SameHostAnswer{OnDBHost: OnDBHostUnknown, Reason: HostReasonNoConnection}
+	checkAnswered := false
 
 	if c.Connected() && !c.Lost() {
 		check := b.CheckSameHost(ctx, c)
 		answer, header.Reads = check.Answer, check.Reads
+		checkAnswered = check.Err == nil && answer.Reason != HostReasonProbeTimeout
 
 		if check.Err != nil {
 			header.Status = cmp.Or(check.Status, StatusError)
@@ -108,14 +130,17 @@ func (b *SameHostBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], body io.W
 		}
 	}
 
-	if answer.measured() {
-		b.measured = true
-	} else if b.DeclaredOnDBHost && !b.measured {
+	switch {
+	case answer.measured():
+		b.lastMeasured = answer
+	case !checkAnswered && b.lastMeasured.measured():
+		answer = b.lastMeasured.carried()
+	case b.DeclaredOnDBHost && !b.lastMeasured.measured():
 		answer.OnDBHost, answer.By, answer.Reason = OnDBHostYes, OnDBHostByConfigured, ""
 	}
 
 	b.answer = answer
-	b.contradicted = b.DeclaredOnDBHost && answer.OnDBHost == OnDBHostNo
+	b.contradicted = b.DeclaredOnDBHost && answer.OnDBHost == OnDBHostNo && answer.By != OnDBHostByCarried
 
 	fields := b.fields(answer)
 	header.Rows = len(fields)

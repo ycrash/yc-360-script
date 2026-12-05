@@ -18,7 +18,7 @@ func TestNewPostgresSamplerSamplesTheConfiguredTarget(t *testing.T) {
 	var file bytes.Buffer
 
 	_, err := NewPostgresSampler(unreachablePostgres(t), time.Minute).
-		Sample(context.Background(), time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC), 0, &file)
+		Sample(context.Background(), time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC), 0, &file, nil)
 	require.NoError(t, err)
 
 	hostname, err := os.Hostname()
@@ -38,7 +38,7 @@ func TestNewPostgresSamplerTakesAgentOnDbHost(t *testing.T) {
 	target.AgentOnDBHost = true
 
 	result, err := NewPostgresSampler(target, time.Minute).
-		Sample(context.Background(), time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC), 0, &bytes.Buffer{})
+		Sample(context.Background(), time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC), 0, &bytes.Buffer{}, nil)
 	require.NoError(t, err)
 
 	assert.True(t, result.OnDBHost(), "the database could not be reached, so agentOnDbHost answers")

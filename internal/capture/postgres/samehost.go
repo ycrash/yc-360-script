@@ -45,7 +45,7 @@ const (
 	hostReasonPlatformNoTitles = "platform_no_titles"
 	hostReasonPIDAbsent        = "pid_absent"
 	hostReasonTitleMismatch    = "title_mismatch"
-	hostReasonProbeTimeout     = "probe_timeout"
+	hostReasonProbeTimeout     = dbcore.HostReasonProbeTimeout
 )
 
 // Supporting signals. A tunnel or a pooler produces any of them from a machine

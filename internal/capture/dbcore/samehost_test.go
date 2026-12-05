@@ -3,6 +3,7 @@ package dbcore
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -151,7 +152,8 @@ func TestSameHostBlockDoesNotCheckOverALostConnection(t *testing.T) {
 	result, file := sample(t, sampler, cycleStart(2), 0)
 
 	assert.Equal(t, 1, sameHost.checks, "the second cycle found the connection lost before the block")
-	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host_reason,no_connection\n")
+	assert.Contains(t, sameHostBlockOf(t, file),
+		"\nagent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,pid_absent\n")
 	assert.Equal(t, StatusConnectionLost, result.Status)
 }
 
@@ -185,12 +187,12 @@ func TestSameHostBlockDeclarationAnswersOnlyUntilSomethingIsMeasured(t *testing.
 	tm.conns[0].lost = true
 
 	refusedAgain, file := sample(t, sampler, cycleStart(4), 0)
-	assert.False(t, refusedAgain.OnDBHost(), "once a no was measured, the declaration no longer answers")
+	assert.False(t, refusedAgain.OnDBHost(), "once a no was measured, the declaration no longer answers: the no is carried")
 	assert.False(t, refusedAgain.DeclarationContradicted, "nothing was measured in this cycle")
-	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host,unknown\nagent_on_db_host_by,\nagent_on_db_host_evidence,\nagent_on_db_host_reason,no_connection\n")
+	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,pid_absent\n")
 }
 
-func TestSameHostBlockMeasuredYesAlsoEndsTheDeclaration(t *testing.T) {
+func TestSameHostBlockCarriesAMeasuredYesOverTheDeclaration(t *testing.T) {
 	tm := newTestMonitor(nil, errors.New("refused"))
 	sameHost := newTestSameHostBlock(checked(OnDBHostYes, "backend_pid", "", ""))
 	sameHost.DeclaredOnDBHost = true
@@ -202,8 +204,81 @@ func TestSameHostBlockMeasuredYesAlsoEndsTheDeclaration(t *testing.T) {
 
 	result, file := sample(t, sampler, cycleStart(2), 0)
 
-	assert.False(t, result.OnDBHost(), "the declaration counts only while nothing has been measured")
-	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host_reason,no_connection\n")
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostYes, By: OnDBHostByCarried}, result.SameHost,
+		"the declaration counts only while nothing has been measured")
+	assert.Contains(t, sameHostBlockOf(t, file), "\nagent_on_db_host,yes\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,\nhost_artifacts,captured\n")
+}
+
+func TestSameHostBlockCarriesTheLastMeasuredAnswerThroughAnOutage(t *testing.T) {
+	refused := errors.New("refused")
+	tm := newTestMonitor(nil, refused, refused, nil, refused)
+	sameHost := newTestSameHostBlock(
+		checked(OnDBHostYes, "backend_pid", "log_file,server_addr_match", ""),
+		checked(OnDBHostNo, "", "server_addr_match", "pid_absent"),
+	)
+	sampler := samplerWithSameHostBlock(tm, sameHost)
+
+	measuredYes, _ := sample(t, sampler, cycleStart(1), 0)
+	require.True(t, measuredYes.OnDBHost())
+
+	tm.conns[0].lost = true
+
+	for cycle := 2; cycle <= 3; cycle++ {
+		carried, file := sample(t, sampler, cycleStart(cycle), 0)
+
+		assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostYes, By: OnDBHostByCarried}, carried.SameHost,
+			"cycle %d: the yes is carried, without the evidence the cycle did not see", cycle)
+		assert.True(t, carried.OnDBHost(), "cycle %d: host data is still sent", cycle)
+		assert.Contains(t, sameHostBlockOf(t, file), "\nhost_artifacts,captured\nhost_metrics_available,true\ndeep_capture_running,false\n")
+	}
+
+	measuredNo, _ := sample(t, sampler, cycleStart(4), 0)
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostNo, Evidence: "server_addr_match", Reason: "pid_absent"}, measuredNo.SameHost,
+		"the next measured answer replaces the carried one")
+
+	tm.conns[1].lost = true
+
+	carriedNo, file := sample(t, sampler, cycleStart(5), 0)
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostNo, By: OnDBHostByCarried, Reason: "pid_absent"}, carriedNo.SameHost)
+	assert.Contains(t, sameHostBlockOf(t, file), "\nhost_artifacts,skipped\nhost_metrics_available,false\nrunner_load1,0.42\n")
+	assert.Equal(t, 2, sameHost.checks, "a refused cycle has nothing to check over")
+}
+
+func TestSameHostBlockCarriesTheAnswerWhereTheCheckReachedNone(t *testing.T) {
+	failed := checked(OnDBHostUnknown, "", "", "backend_pid_unread")
+	failed.Err, failed.Status = errors.New("canceling statement due to statement timeout"), StatusTimeout
+
+	sameHost := newTestSameHostBlock(
+		checked(OnDBHostYes, "backend_pid", "", ""),
+		failed,
+		checked(OnDBHostUnknown, "", "server_addr_match", HostReasonProbeTimeout),
+		checked(OnDBHostUnknown, "", "", "container"),
+	)
+	sampler := samplerWithSameHostBlock(newTestMonitor(), sameHost)
+
+	sample(t, sampler, cycleStart(1), 0)
+
+	statementFailed, file := sample(t, sampler, cycleStart(2), 0)
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostYes, By: OnDBHostByCarried}, statementFailed.SameHost,
+		"a check whose statement failed has no backend to look for")
+	assert.Contains(t, sameHostBlockOf(t, file), " status=TIMEOUT ", "the block still says its statement failed")
+
+	timedOut, _ := sample(t, sampler, cycleStart(3), 0)
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostYes, By: OnDBHostByCarried}, timedOut.SameHost,
+		"a check that ran out of time reached no answer")
+
+	undecided, _ := sample(t, sampler, cycleStart(4), 0)
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostUnknown, Reason: "container"}, undecided.SameHost,
+		"a check that answered unknown is not carried over")
+}
+
+func TestSameHostBlockDeclarationAnswersACheckThatRanOutOfTimeBeforeAnythingWasMeasured(t *testing.T) {
+	sameHost := newTestSameHostBlock(checked(OnDBHostUnknown, "", "server_addr_match", HostReasonProbeTimeout))
+	sameHost.DeclaredOnDBHost = true
+
+	result, _ := sample(t, samplerWithSameHostBlock(newTestMonitor(), sameHost), cycleStart(1), 0)
+
+	assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostYes, By: OnDBHostByConfigured, Evidence: "server_addr_match"}, result.SameHost)
 }
 
 func TestRunnerHealthReadsThisMachine(t *testing.T) {
@@ -213,5 +288,53 @@ func TestRunnerHealthReadsThisMachine(t *testing.T) {
 
 	if load1 == "" {
 		t.Logf("no load average on this platform")
+	}
+}
+
+func TestSamplerPassesTheSameHostAnswerOnBeforeTheReadsAfterIt(t *testing.T) {
+	tm := newTestMonitor(nil, errors.New("refused"))
+	counters := readBlock("counters")
+	sampler := samplerWithSameHostBlock(tm, newTestSameHostBlock(checked(OnDBHostYes, "backend_pid", "", "")))
+	sampler.Blocks = append(sampler.Blocks, counters)
+
+	var (
+		answers       []SameHostAnswer
+		readsAtAnswer []int
+	)
+
+	onAnswer := func(answer SameHostAnswer) {
+		answers = append(answers, answer)
+		readsAtAnswer = append(readsAtAnswer, len(counters.cycles))
+	}
+
+	_, err := sampler.Sample(context.Background(), cycleStart(1), 0, io.Discard, onAnswer)
+	require.NoError(t, err)
+
+	tm.conns[0].lost = true
+
+	_, err = sampler.Sample(context.Background(), cycleStart(2), 0, io.Discard, onAnswer)
+	require.NoError(t, err)
+
+	assert.Equal(t, []SameHostAnswer{
+		{OnDBHost: OnDBHostYes, By: "backend_pid"},
+		{OnDBHost: OnDBHostYes, By: OnDBHostByCarried},
+	}, answers, "once a cycle, a refused one included")
+	assert.Equal(t, []int{0, 1}, readsAtAnswer, "before the cycle's read after the block")
+}
+
+func TestSameHostBlockDeclarationDoesNotAnswerAnUnknownOnceSomethingWasMeasured(t *testing.T) {
+	for _, first := range []SameHostCheck{
+		checked(OnDBHostYes, "backend_pid", "", ""),
+		checked(OnDBHostNo, "", "", "pid_absent"),
+	} {
+		sameHost := newTestSameHostBlock(first, checked(OnDBHostUnknown, "", "", "container"))
+		sameHost.DeclaredOnDBHost = true
+		sampler := samplerWithSameHostBlock(newTestMonitor(), sameHost)
+
+		sample(t, sampler, cycleStart(1), 0)
+		undecided, _ := sample(t, sampler, cycleStart(2), 0)
+
+		assert.Equal(t, SameHostAnswer{OnDBHost: OnDBHostUnknown, Reason: "container"}, undecided.SameHost,
+			"after a measured %s", first.Answer.OnDBHost)
 	}
 }

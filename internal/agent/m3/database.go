@@ -22,7 +22,8 @@ import (
 // was answered, and closes the connection it holds. Each engine's dbcore.Sampler is
 // one.
 type databaseSampler interface {
-	Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (dbcore.SampleResult, error)
+	Sample(ctx context.Context, at time.Time, skipped int, w io.Writer,
+		onSameHostAnswer func(dbcore.SameHostAnswer)) (dbcore.SampleResult, error)
 	Uploaded(result dbcore.SampleResult, ok bool)
 	Close()
 }
@@ -154,19 +155,24 @@ func (d *database) clearInFlight() {
 }
 
 // sample takes the cycle's sample, scheduled for at with skipped cycles since the one
-// before, writes it into dir and uploads it to endpoint. It reports whether this
-// machine is the database's host, which decides whether the cycle sends host data.
-// Once monitoring has stopped it takes no sample and reports false; when it stops
-// during the sample, the sample closes cancelled and is still uploaded.
-func (d *database) sample(dir, endpoint string, at time.Time, skipped int) bool {
+// before, writes it into dir and uploads it to endpoint. onDBHost, unless nil, is
+// called as soon as the sample has found that this machine is the database's host,
+// so that the cycle's host data is collected concurrently with the reads; not once
+// monitoring has stopped. Once monitoring has stopped it takes no sample; when it
+// stops during the sample, the sample closes cancelled and is still uploaded.
+func (d *database) sample(dir, endpoint string, at time.Time, skipped int, onDBHost func()) {
 	if d.stopped() {
-		return false
+		return
 	}
 	defer d.sampleSent()
 
 	var file bytes.Buffer
 
-	result, err := d.sampler.Sample(d.stopping, at, skipped, &file)
+	result, err := d.sampler.Sample(d.stopping, at, skipped, &file, func(answer dbcore.SameHostAnswer) {
+		if answer.OnDBHost == dbcore.OnDBHostYes && onDBHost != nil && !d.stopped() {
+			onDBHost()
+		}
+	})
 
 	d.describeIncompleteCycle(result)
 	d.describeSameHost(result)
@@ -189,15 +195,7 @@ func (d *database) sample(dir, endpoint string, at time.Time, skipped int) bool 
 
 	logger.Log("%s: target_id=%s status=%s agent_on_db_host=%s%s sent=%t",
 		d.fileName, d.targetID, result.Status, result.SameHost.OnDBHost, reasonText(result.SameHost.Reason), ok)
-	logger.Log(
-		`%s DATA
-Is transmission completed: %t
-Resp: %s
-
---------------------------------
-`, strings.ToUpper(d.engine), ok, msg)
-
-	return result.OnDBHost()
+	logTransmission(strings.ToUpper(d.engine)+" DATA", ok, msg)
 }
 
 // upload writes the sample to its file in dir and posts the file under the sample's
@@ -264,6 +262,14 @@ func (d *database) describeSameHost(result dbcore.SampleResult) {
 		logger.Log("Sending host data each cycle: agentOnDbHost is set, and no check has yet measured " +
 			"which machine runs the database.")
 
+	case answer.By == dbcore.OnDBHostByCarried && result.OnDBHost():
+		logger.Log("This cycle could not check which machine runs the database; host data is still sent, " +
+			"since the last check found it is this one.")
+
+	case answer.By == dbcore.OnDBHostByCarried:
+		logger.Log("This cycle could not check which machine runs the database; host data is still not sent, "+
+			"since the last check found it runs on another machine (reason=%s).", answer.Reason)
+
 	case result.OnDBHost():
 		logger.Log("Confirmed this machine runs the database (%s); sending host data each cycle.", answer.By)
 
@@ -284,4 +290,48 @@ func reasonText(reason string) string {
 	}
 
 	return " reason=" + reason
+}
+
+// hostCaptures are a database cycle's host data, top and df, started once its sample
+// has found that this machine is the database's host. A nil channel was not started.
+type hostCaptures struct {
+	top, disk chan capture.Result
+}
+
+// startHostCaptures starts top and df, each writing into cctx.Dir and uploading to
+// endpoint. Replaced in tests.
+var startHostCaptures = func(cctx capture.CaptureContext, endpoint string) hostCaptures {
+	logger.Log("Starting collection of top and disk data, concurrently with the database's sample...")
+
+	return hostCaptures{
+		top:  capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Top4M3{})),
+		disk: capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Disk{})),
+	}
+}
+
+// started reports whether top and df were started.
+func (h hostCaptures) started() bool { return h.top != nil }
+
+// wait waits for the captures started, and logs how each upload was answered.
+func (h hostCaptures) wait() {
+	if h.top != nil {
+		result := <-h.top
+		logTransmission("TOP DATA", result.Ok, result.Msg)
+	}
+
+	if h.disk != nil {
+		result := <-h.disk
+		logTransmission("DISK USAGE DATA", result.Ok, result.Msg)
+	}
+}
+
+// logTransmission logs how an upload was answered.
+func logTransmission(title string, ok bool, msg string) {
+	logger.Log(
+		`%s
+Is transmission completed: %t
+Resp: %s
+
+--------------------------------
+`, title, ok, msg)
 }

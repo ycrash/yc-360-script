@@ -145,8 +145,8 @@ type SampleResult struct {
 	// SameHost is the same-host block's answer, as the sample writes it.
 	SameHost SameHostAnswer
 
-	// DeclarationContradicted reports that agentOnDbHost is set and the same-host
-	// check measured no.
+	// DeclarationContradicted reports that agentOnDbHost is set and the cycle's
+	// same-host check measured no.
 	DeclarationContradicted bool
 
 	// listeners are the blocks read into the sample that are told how its upload
@@ -203,10 +203,15 @@ type blockOutput struct {
 // statement already running is not stopped: statements run on a context that ctx's
 // end does not reach, since a driver may close a connection whose statement's context
 // ends.
+// onSameHostAnswer, unless nil, is called with the same-host block's answer as soon
+// as the block has it, before the reads after it, so that host data can be collected
+// concurrently with them.
 // The file is written once the reads and the work running concurrently with them
 // have ended. It is rendered in memory and written to w in one call. An error means
 // it could not be written, and w may hold part of it.
-func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer) (SampleResult, error) {
+func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w io.Writer,
+	onSameHostAnswer func(SameHostAnswer),
+) (SampleResult, error) {
 	skipped = max(skipped, 0)
 	deadline := s.deadline(at)
 	statementCtx := context.WithoutCancel(ctx)
@@ -222,7 +227,7 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 	cycle := s.Monitor.Begin(statementCtx, at, skipped, func() { close(dialed) })
 	cycle.deadline, cycle.now, cycle.cancelled = deadline, s.now, ctx.Done()
 
-	read := s.readBlocks(statementCtx, cycle)
+	read := s.readBlocks(statementCtx, cycle, onSameHostAnswer)
 
 	cycleResult := s.Monitor.End(cycle, read.readSucceeded)
 
@@ -334,10 +339,13 @@ func (s *Sampler[Q, E]) now() time.Time {
 	return time.Now()
 }
 
-// readBlocks reads the blocks in order. A block that needs the connection is left out
-// when the cycle could not connect, and listed in notRead once the connection is lost,
-// the deadline reached or the cycle cancelled.
-func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E]) blocksRead {
+// readBlocks reads the blocks in order, and passes the same-host block's answer to
+// onSameHostAnswer, unless nil. A block that needs the connection is left out when the cycle
+// could not connect, and listed in notRead once the connection is lost, the deadline
+// reached or the cycle cancelled.
+func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E],
+	onSameHostAnswer func(SameHostAnswer),
+) blocksRead {
 	read := blocksRead{outputs: make([]*blockOutput, len(s.Blocks))}
 
 	for i, block := range s.Blocks {
@@ -385,6 +393,10 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E]) block
 
 		if sameHost, ok := block.(*SameHostBlock[Q, E]); ok {
 			read.sameHost, read.contradicted = sameHost.answer, sameHost.contradicted
+
+			if onSameHostAnswer != nil {
+				onSameHostAnswer(sameHost.answer)
+			}
 		}
 
 		// A block whose body was dropped sent nothing, so it is not told of the upload.
