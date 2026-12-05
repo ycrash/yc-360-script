@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -62,13 +63,14 @@ func monitorUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
 }
 
 // newDatabaseApp returns the M3 app for the configured database, whose health check
-// retries at once: three refusals from a port nothing listens on would otherwise take
-// 28 seconds.
+// retries at once (three refusals would otherwise take 28 seconds); the test waits at
+// its end for any full capture the app started.
 func newDatabaseApp(t *testing.T) *M3App {
 	t.Helper()
 
 	app := NewM3App()
 	require.NotNil(t, app.database)
+	t.Cleanup(func() { waitForFullCaptureToEnd(t, app.database) })
 
 	sampler, ok := app.database.sampler.(*postgres.Sampler)
 	require.True(t, ok)
@@ -161,7 +163,9 @@ func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testi
 	t.Setenv("TZ", farFromUTC)
 	logs := captureLogEntries(t)
 
-	require.NoError(t, newDatabaseApp(t).RunSingle())
+	app := newDatabaseApp(t)
+	require.NoError(t, app.RunSingle())
+	waitForFullCaptureToEnd(t, app.database)
 
 	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
@@ -180,12 +184,13 @@ func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testi
 		assert.True(t, fullCaptureTS(t, r.Query).Equal(incident), "%s %s names the agent's zone", r.Path, r.DT)
 	}
 
-	assertOnlyMissingTargetIDs(t, srv)
+	assert.Empty(t, srv.Violations(), "every request of the full capture names the target, and the password reaches the server nowhere")
 
 	entries := logs()
-	assert.Equal(t, []string{"info: The server asked for a full capture of the database orders-primary, for the " +
-		"incident at 2026-12-06T15-58-00. Starting it; the next sample is taken once it ends."},
-		messagesContaining(entries, "asked for a full capture"))
+	asked := messagesContaining(entries, "asked for a full capture")
+	require.Len(t, asked, 1)
+	assert.True(t, strings.HasPrefix(asked[0], "info: The server asked for a full capture of the database orders-primary, "+
+		"for the incident at 2026-12-06T15-58-00. Starting it in "), asked[0])
 	assert.Len(t, messagesContaining(entries, `Ignored the server's action "capture 4242"`), 1)
 }
 
@@ -199,9 +204,13 @@ func TestAnM3DatabaseCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t
 
 	t.Setenv("TZ", farFromUTC)
 
+	app := newDatabaseApp(t)
+
 	before := time.Now().Truncate(time.Second)
-	require.NoError(t, newDatabaseApp(t).RunSingle())
+	require.NoError(t, app.RunSingle())
 	after := time.Now()
+
+	waitForFullCaptureToEnd(t, app.database)
 
 	requests := fullCaptureRequests(srv)
 	require.NotEmpty(t, requests)
@@ -212,7 +221,149 @@ func TestAnM3DatabaseCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t
 			"%s %s is dated while the cycle ran, in the zone it names: %s", r.Path, r.DT, r.Query.Get("ts"))
 	}
 
-	assertOnlyMissingTargetIDs(t, srv)
+	assert.Empty(t, srv.Violations())
+}
+
+func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t *testing.T) {
+	for _, deleteDirs := range []bool{true, false} {
+		t.Run(fmt.Sprintf("-d %t", deleteDirs), func(t *testing.T) {
+			srv := fakeserver.Start(t, fakeserver.Options{
+				FinReplies: []fakeserver.FinReply{{Actions: []string{"capture-db " + cycleTargetID}}},
+				Replies:    map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Receiver: {{Delay: 300 * time.Millisecond}}},
+				Secrets:    []string{cyclePassword},
+				TargetID:   cycleTargetID,
+			})
+			monitorFullCaptureOfUnreachableDatabase(t, srv)
+			config.GlobalConfig.DeferDelete = deleteDirs
+
+			app := newDatabaseApp(t)
+			require.NoError(t, app.RunSingle())
+
+			assert.False(t, app.database.fullCaptureStartedAt().IsZero(), "the full capture still runs once the cycle has ended")
+
+			cycleDirs := cycleDirectories(t)
+			if deleteDirs {
+				assert.Empty(t, cycleDirs, "the cycle's directory is removed when the cycle ends")
+			} else {
+				require.Len(t, cycleDirs, 1)
+				assert.Equal(t, []string{"pg_m3.txt"}, fileNames(t, cycleDirs[0]))
+			}
+
+			waitForFullCaptureToEnd(t, app.database)
+
+			fullCapture := uploadsTo(srv, fakeserver.Receiver)
+			for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks", "pgErrors"} {
+				assert.Equal(t, 1, fullCapture[dt], "the full capture uploads %s once", dt)
+			}
+
+			assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin))
+
+			for _, r := range fullCaptureRequests(srv) {
+				assert.Equal(t, []string{cycleTargetID}, r.Query["target_id"], "%s %s names the target", r.Path, r.DT)
+			}
+
+			assert.Empty(t, srv.Violations())
+
+			fullCaptureDirs := fullCaptureDirectories(t)
+			if deleteDirs {
+				assert.Empty(t, fullCaptureDirs, "the full capture removes its directory after its last upload")
+				assert.Empty(t, cycleDirectories(t))
+
+				return
+			}
+
+			require.Len(t, fullCaptureDirs, 1)
+			assert.True(t, strings.HasSuffix(fullCaptureDirs[0], "-"+cycleTargetID), fullCaptureDirs[0])
+			assert.Subset(t, fileNames(t, fullCaptureDirs[0]), []string{"meta-info.txt", "pg_metadata.txt", "pg_sessions.txt"})
+			assert.Equal(t, []string{"pg_m3.txt"}, fileNames(t, cycleDirectories(t)[0]), "the full capture writes nothing into the cycle's directory")
+		})
+	}
+}
+
+func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
+	askForFullCapture := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
+
+	srv := fakeserver.Start(t, fakeserver.Options{
+		FinReplies: []fakeserver.FinReply{askForFullCapture, askForFullCapture, {}},
+		Secrets:    []string{cyclePassword},
+		TargetID:   cycleTargetID,
+	})
+	monitorUnreachableDatabase(t, srv)
+	config.GlobalConfig.DeferDelete = true
+
+	app := newDatabaseApp(t)
+	held := holdFullCaptures(t, app.database)
+	logs := captureLogEntries(t)
+
+	before := time.Now()
+	require.NoError(t, app.RunSingle())
+	waitFor(t, held.started)
+	after := time.Now()
+
+	require.NoError(t, app.RunSingle())
+
+	held.release()
+	waitForFullCaptureToEnd(t, app.database)
+
+	require.NoError(t, app.RunSingle())
+
+	var samples []string
+
+	for _, r := range srv.Requests() {
+		if r.DT == "pgM3" {
+			body, err := r.Body()
+			require.NoError(t, err)
+			samples = append(samples, string(body))
+		}
+	}
+
+	require.Len(t, samples, 3)
+
+	assert.Equal(t, "false", sampleRow(t, samples[0], "deep_capture_running"), "asked for at the end of the first cycle")
+	assert.Empty(t, sampleRow(t, samples[0], "deep_capture_started"))
+
+	assert.Equal(t, "true", sampleRow(t, samples[1], "deep_capture_running"))
+
+	started, err := time.Parse(time.RFC3339Nano, sampleRow(t, samples[1], "deep_capture_started"))
+	require.NoError(t, err)
+	assert.False(t, started.Before(before.Truncate(time.Millisecond)) || started.After(after),
+		"deep_capture_started is when the first cycle started it: %s", started)
+
+	assert.Equal(t, "false", sampleRow(t, samples[2], "deep_capture_running"), "the full capture has ended")
+	assert.Empty(t, sampleRow(t, samples[2], "deep_capture_started"))
+
+	assert.Len(t, messagesContaining(logs(), `Ignored the server's action "capture-db orders-primary": a full capture `+
+		`of this database has been running since`), 1, "the second cycle's request")
+	assert.Empty(t, held.started, "one full capture")
+	assert.Equal(t, map[string]int{"": 3}, uploadsTo(srv, fakeserver.M3Fin), "every cycle sends its closing call")
+	assert.Empty(t, srv.Violations())
+}
+
+// sampleRow returns the value of key's row in a sample's key,value blocks.
+func sampleRow(t *testing.T, sample, key string) string {
+	t.Helper()
+
+	_, rest, found := strings.Cut(sample, "\n"+key+",")
+	require.True(t, found, "no %s row:\n%s", key, sample)
+
+	value, _, _ := strings.Cut(rest, "\n")
+
+	return value
+}
+
+// fileNames returns the names of the files in dir.
+func fileNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	return names
 }
 
 // monitorFullCaptureOfUnreachableDatabase is monitorUnreachableDatabase with a full
@@ -241,18 +392,6 @@ func fullCaptureRequests(srv *fakeserver.Server) []fakeserver.Request {
 	}
 
 	return requests
-}
-
-// assertOnlyMissingTargetIDs checks that the server found nothing wrong but the full
-// capture's requests carrying no target_id=.
-func assertOnlyMissingTargetIDs(t *testing.T, srv *fakeserver.Server) {
-	t.Helper()
-
-	for _, v := range srv.Violations() {
-		assert.Equal(t, fakeserver.RuleTargetID, v.Rule, "the password reaches the server nowhere: %s", v)
-		assert.Equal(t, "missing target_id", v.Detail, "the full capture's requests carry no target_id=: %s", v)
-		assert.Contains(t, []string{string(fakeserver.Receiver), string(fakeserver.Fin)}, v.Path, v.String())
-	}
 }
 
 func loadLocation(t *testing.T, name string) *time.Location {
@@ -306,6 +445,8 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 	files, err := filepath.Glob("yc-*/pg_m3.txt")
 	require.NoError(t, err)
 	require.Len(t, files, 1, "the sample is written into the cycle's directory")
+	assert.Equal(t, "yc-"+upload.Query.Get("ts")+"-"+cycleTargetID, filepath.Dir(files[0]),
+		"the directory is named by the cycle's ts= and the target's id")
 
 	written, err := os.ReadFile(files[0])
 	require.NoError(t, err)
@@ -420,6 +561,48 @@ func TestAnApplicationM3CycleSendsNoTargetID(t *testing.T) {
 	}
 
 	assert.Empty(t, srv.Violations())
+}
+
+func TestAnApplicationM3CycleRunsItsCommandsInItsDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("df is not run as a command on Windows")
+	}
+
+	srv := fakeserver.Start(t, fakeserver.Options{})
+	monitorUnreachableDatabase(t, srv)
+	config.GlobalConfig.Postgres = nil
+	withoutTop(t)
+
+	previous := executils.Disk
+	executils.Disk = executils.Command{"pwd"}
+	t.Cleanup(func() { executils.Disk = previous })
+
+	start, err := os.Getwd()
+	require.NoError(t, err)
+
+	require.NoError(t, NewM3App().RunSingle())
+
+	var uploads []fakeserver.Request
+
+	for _, r := range srv.Requests() {
+		if r.Path == string(fakeserver.M3Receiver) && r.DT == "df" {
+			uploads = append(uploads, r)
+		}
+	}
+
+	require.Len(t, uploads, 1)
+
+	body, err := uploads[0].Body()
+	require.NoError(t, err)
+
+	want, err := filepath.EvalSymlinks(filepath.Join(start, "yc-"+uploads[0].Query.Get("ts")))
+	require.NoError(t, err)
+
+	assert.Equal(t, want, strings.TrimSpace(string(body)), "relative input paths resolve against the cycle's directory")
+
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, start, cwd, "the cycle changes back once it has ended")
 }
 
 // urlTS reads a request's ts= in the time zone its timezoneID names.

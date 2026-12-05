@@ -1,9 +1,13 @@
 package m3
 
 import (
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"yc-agent/internal/agent/common"
+	"yc-agent/internal/agent/ondemand"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
 
@@ -132,8 +136,9 @@ func TestProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T) {
 	d := testDatabase(&fakeSampler{})
 	d.cancel()
 
-	require.NoError(t, d.processFinResponse(t.TempDir(), []byte(`{"actions":["capture-db orders-primary"]}`), time.Now()))
+	require.NoError(t, d.processFinResponse([]byte(`{"actions":["capture-db orders-primary"]}`), time.Now()))
 
+	assert.Zero(t, d.fullCaptureStartedAt())
 	assert.Empty(t, srv.Requests())
 	assert.Equal(t, []string{"info: The server asked for a full capture of the database orders-primary; it is not " +
 		"started, since the agent is stopping."}, messagesContaining(logs(), "asked for a full capture"))
@@ -144,8 +149,11 @@ func TestProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t 
 	monitorFullCaptureOfUnreachableDatabase(t, srv)
 	config.GlobalConfig.Tags = "team-db"
 
+	d := testDatabase(&fakeSampler{})
+
 	resp := `{"actions":["capture-db orders-primary"],"tags":["incident-42"]}`
-	require.NoError(t, testDatabase(&fakeSampler{}).processFinResponse(t.TempDir(), []byte(resp), time.Now()))
+	require.NoError(t, d.processFinResponse([]byte(resp), time.Now()))
+	waitForFullCaptureToEnd(t, d)
 
 	var metas int
 
@@ -165,7 +173,124 @@ func TestProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t 
 }
 
 func TestProcessFinResponseOfADatabaseInstallationRefusesAReplyItCannotRead(t *testing.T) {
-	err := testDatabase(&fakeSampler{}).processFinResponse(t.TempDir(), []byte(`{"actions":"capture-db"}`), time.Now())
+	err := testDatabase(&fakeSampler{}).processFinResponse([]byte(`{"actions":"capture-db"}`), time.Now())
 
 	assert.ErrorContains(t, err, "reading the m3-fin reply")
+}
+
+// waitForFullCaptureToEnd waits up to a minute for d's full capture to end, so that
+// nothing it runs is still running after the test.
+func waitForFullCaptureToEnd(t *testing.T, d *database) {
+	t.Helper()
+
+	require.Eventually(t, func() bool { return d.fullCaptureStartedAt().IsZero() }, time.Minute, 10*time.Millisecond,
+		"the full capture ends")
+}
+
+// heldFullCaptures stands in for d's full capture: each records the options it was
+// given, and returns once release is called, at the latest when the test ends.
+type heldFullCaptures struct {
+	started  chan ondemand.CaptureOptions
+	released chan struct{}
+	once     sync.Once
+}
+
+func holdFullCaptures(t *testing.T, d *database) *heldFullCaptures {
+	t.Helper()
+
+	held := &heldFullCaptures{started: make(chan ondemand.CaptureOptions, 10), released: make(chan struct{})}
+
+	previous := processDatabase
+	t.Cleanup(func() { processDatabase = previous })
+	t.Cleanup(func() {
+		held.release()
+		waitForFullCaptureToEnd(t, d)
+	})
+
+	processDatabase = func(_ time.Time, _ bool, _ string, opts ...ondemand.CaptureOptions) string {
+		held.started <- opts[0]
+		<-held.released
+
+		return ""
+	}
+
+	return held
+}
+
+func (h *heldFullCaptures) release() { h.once.Do(func() { close(h.released) }) }
+
+// useStoragePath gives the test a configuration of its own, empty but for storagePath
+// set to dir.
+func useStoragePath(t *testing.T, dir string) {
+	t.Helper()
+
+	previous := config.GlobalConfig
+	t.Cleanup(func() { config.GlobalConfig = previous })
+
+	config.GlobalConfig = config.Config{}
+	config.GlobalConfig.StoragePath = dir
+}
+
+func TestProcessFinResponseStartsTheFullCaptureInADirectoryOfItsOwnAndReturns(t *testing.T) {
+	t.Setenv("TZ", farFromUTC)
+
+	storage := t.TempDir()
+	useStoragePath(t, storage)
+
+	d := testDatabase(&fakeSampler{})
+	held := holdFullCaptures(t, d)
+	logs := captureLogEntries(t)
+
+	require.NoError(t, d.processFinResponse([]byte(`{"actions":["capture-db orders-primary"]}`), time.Now()))
+
+	opts := waitFor(t, held.started)
+	started := d.fullCaptureStartedAt()
+
+	require.False(t, started.IsZero(), "the full capture runs after processFinResponse has returned")
+	assert.Equal(t, filepath.Join(storage, "yc-db-"+common.FormatAgentTimestamp(started)+"-orders-primary"), opts.Dir)
+	assert.True(t, opts.CreateDir, "the full capture creates its directory, and removes it with -d")
+	assert.Len(t, messagesContaining(logs(), "Starting it in "+opts.Dir+"; the samples continue while it runs."), 1)
+
+	held.release()
+	waitForFullCaptureToEnd(t, d)
+
+	assert.Equal(t, []string{"info: The full capture of the database orders-primary has ended."},
+		messagesContaining(logs(), "has ended"))
+}
+
+func TestProcessFinResponseIgnoresACaptureDBWhileTheFullCaptureRuns(t *testing.T) {
+	useStoragePath(t, t.TempDir())
+
+	d := testDatabase(&fakeSampler{})
+	held := holdFullCaptures(t, d)
+	logs := captureLogEntries(t)
+
+	resp := []byte(`{"actions":["capture-db orders-primary"]}`)
+
+	require.NoError(t, d.processFinResponse(resp, time.Now()))
+	waitFor(t, held.started)
+
+	started := d.fullCaptureStartedAt()
+
+	require.NoError(t, d.processFinResponse(resp, time.Now()))
+
+	assert.Equal(t, []string{`warn: Ignored the server's action "capture-db orders-primary": a full capture of ` +
+		`this database has been running since ` + common.FormatAgentTimestamp(started) + `.`}, messagesContaining(logs(), "Ignored"))
+	assert.Equal(t, started, d.fullCaptureStartedAt())
+
+	held.release()
+	waitForFullCaptureToEnd(t, d)
+
+	require.NoError(t, d.processFinResponse(resp, time.Now()))
+	waitFor(t, held.started)
+	waitForFullCaptureToEnd(t, d)
+
+	assert.Empty(t, held.started, "one full capture for each request made while none ran")
+}
+
+func TestFullCaptureDirNameWritesTheStartInTheAgentsZoneAndTheTargetsID(t *testing.T) {
+	t.Setenv("TZ", farFromUTC)
+
+	assert.Equal(t, "yc-db-2026-12-06T16-00-05-orders-primary",
+		fullCaptureDirName(time.Date(2026, 12, 6, 2, 0, 5, 0, time.UTC), "orders-primary"))
 }

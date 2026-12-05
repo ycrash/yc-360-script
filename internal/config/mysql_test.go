@@ -206,6 +206,12 @@ func TestOneDatabaseTargetPerRun(t *testing.T) {
 	assert.False(t, (&Options{}).DBTargetConfigured())
 }
 
+func TestDBTargetIDIsTheConfiguredBlocksID(t *testing.T) {
+	assert.Equal(t, "orders-primary", (&Options{Postgres: &Postgres{DBTarget: DBTarget{ID: "orders-primary"}}}).DBTargetID())
+	assert.Equal(t, "orders-mysql", (&Options{MySQL: &MySQL{DBTarget: DBTarget{ID: "orders-mysql"}}}).DBTargetID())
+	assert.Empty(t, (&Options{}).DBTargetID(), "an application capture has no target id")
+}
+
 func TestMySQLNeverPrintsItsPassword(t *testing.T) {
 	m := validMySQL()
 	m.Password = "s3cret"

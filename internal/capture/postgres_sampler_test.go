@@ -17,7 +17,7 @@ import (
 func TestNewPostgresSamplerSamplesTheConfiguredTarget(t *testing.T) {
 	var file bytes.Buffer
 
-	_, err := NewPostgresSampler(unreachablePostgres(t), time.Minute).
+	_, err := NewPostgresSampler(unreachablePostgres(t), time.Minute, nil).
 		Sample(context.Background(), time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC), 0, &file, nil)
 	require.NoError(t, err)
 
@@ -37,11 +37,23 @@ func TestNewPostgresSamplerTakesAgentOnDbHost(t *testing.T) {
 	target := unreachablePostgres(t)
 	target.AgentOnDBHost = true
 
-	result, err := NewPostgresSampler(target, time.Minute).
+	result, err := NewPostgresSampler(target, time.Minute, nil).
 		Sample(context.Background(), time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC), 0, &bytes.Buffer{}, nil)
 	require.NoError(t, err)
 
 	assert.True(t, result.OnDBHost(), "the database could not be reached, so agentOnDbHost answers")
+}
+
+func TestNewPostgresSamplerSaysWhenTheFullCaptureStarted(t *testing.T) {
+	var file bytes.Buffer
+
+	started := time.Date(2026, 12, 4, 9, 10, 30, 0, time.UTC)
+
+	_, err := NewPostgresSampler(unreachablePostgres(t), time.Minute, func() time.Time { return started }).
+		Sample(context.Background(), time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC), 0, &file, nil)
+	require.NoError(t, err)
+
+	assert.Contains(t, file.String(), "\ndeep_capture_running,true\ndeep_capture_started,2026-12-04T09:10:30.000Z\n")
 }
 
 func TestRunnerName(t *testing.T) {

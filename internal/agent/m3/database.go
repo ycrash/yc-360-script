@@ -64,13 +64,17 @@ type database struct {
 	// closed once shutdown need not wait for the cycle in flight; nil while none is.
 	cycleMu  sync.Mutex
 	inFlight chan struct{}
+
+	// fullCaptureMu guards fullCaptureStarted: when the full capture running
+	// concurrently with the cycles started, zero while none runs.
+	fullCaptureMu      sync.Mutex
+	fullCaptureStarted time.Time
 }
 
 func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database {
 	stopping, cancel := context.WithCancel(context.Background())
 
-	return &database{
-		sampler:         capture.NewPostgresSampler(pg, interval),
+	d := &database{
 		targetID:        pg.ID,
 		engine:          "PostgreSQL",
 		fileName:        postgres.M3FileName,
@@ -80,6 +84,9 @@ func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database 
 		cancel:          cancel,
 		stopWait:        dbcore.DeadlineMargin(interval),
 	}
+	d.sampler = capture.NewPostgresSampler(pg, interval, d.fullCaptureStartedAt)
+
+	return d
 }
 
 // stopped reports whether monitoring has stopped.

@@ -10,12 +10,15 @@ import (
 )
 
 // NewPostgresSampler returns the M3 sampler for pg, whose cycles run every interval.
-func NewPostgresSampler(pg *config.Postgres, interval time.Duration) *postgres.Sampler {
+// fullCaptureStarted returns when the full capture running concurrently with the
+// cycles started, zero while none runs.
+func NewPostgresSampler(pg *config.Postgres, interval time.Duration, fullCaptureStarted func() time.Time) *postgres.Sampler {
 	return postgres.NewSampler(postgresTarget(pg), postgres.SamplerOptions{
-		Interval:         interval,
-		YC360Version:     executils.SCRIPT_VERSION,
-		Runner:           runnerName(),
-		DeclaredOnDBHost: pg.AgentOnDBHost,
+		Interval:           interval,
+		YC360Version:       executils.SCRIPT_VERSION,
+		Runner:             runnerName(),
+		DeclaredOnDBHost:   pg.AgentOnDBHost,
+		FullCaptureStarted: fullCaptureStarted,
 	})
 }
 

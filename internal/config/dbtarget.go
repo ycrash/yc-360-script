@@ -666,3 +666,16 @@ func (o *Options) DBTargetKey() string {
 
 	return ""
 }
+
+// DBTargetID is the configured block's id, empty when there is none.
+func (o *Options) DBTargetID() string {
+	switch {
+	case o.Postgres.IsConfigured():
+		return o.Postgres.ID
+
+	case o.MySQL.IsConfigured():
+		return o.MySQL.ID
+	}
+
+	return ""
+}

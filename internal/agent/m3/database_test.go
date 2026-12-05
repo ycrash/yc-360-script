@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -462,8 +463,21 @@ func cycleDirectories(t *testing.T) []string {
 	dirs, err := filepath.Glob("yc-*")
 	require.NoError(t, err)
 
+	return slices.DeleteFunc(dirs, func(dir string) bool { return strings.HasPrefix(dir, fullCaptureDirPrefix) })
+}
+
+// fullCaptureDirectories returns the full captures' directories left in the working
+// directory.
+func fullCaptureDirectories(t *testing.T) []string {
+	t.Helper()
+
+	dirs, err := filepath.Glob(fullCaptureDirPrefix + "*")
+	require.NoError(t, err)
+
 	return dirs
 }
+
+const fullCaptureDirPrefix = "yc-db-"
 
 func TestAnM3CycleStoppedDuringItsSampleSendsTheSampleAndNoFin(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
@@ -815,4 +829,29 @@ func TestDatabaseSampleDescribesACarriedAnswer(t *testing.T) {
 		{"info: Host data is not sent: this cycle could not establish that this machine runs the database (agent_on_db_host=no, reason=pid_absent)."},
 		{"info: This cycle could not check which machine runs the database; host data is still not sent, since the last check found it runs on another machine (reason=pid_absent)."},
 	}, described)
+}
+
+func TestAnM3DatabaseCycleLeavesTheWorkingDirectoryAlone(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, offHostAnswer)}, file: "x\n"}
+	app := stoppableDatabaseApp(t, srv, sampler)
+
+	start, err := os.Getwd()
+	require.NoError(t, err)
+
+	var (
+		during   string
+		getwdErr error
+	)
+
+	sampler.onSample = func(_ context.Context, answer func()) {
+		during, getwdErr = os.Getwd()
+		answer()
+	}
+
+	require.NoError(t, app.RunSingle())
+	require.NoError(t, getwdErr)
+
+	assert.Equal(t, start, during, "the cycle writes under its directory without changing into it")
 }

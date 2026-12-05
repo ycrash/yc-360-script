@@ -153,19 +153,21 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 	)
 	{
 		captureDir := "yc-" + timestamp
-		if len(config.GlobalConfig.StoragePath) > 0 {
-			captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
+		if m3.database != nil {
+			// The target's id makes the name differ from another installation's that
+			// shares storagePath.
+			captureDir += "-" + m3.database.targetID
 		}
 
-		cctx.Dir, err = filepath.Abs(captureDir)
+		cctx.Dir, err = filepath.Abs(filepath.Join(config.GlobalConfig.StoragePath, captureDir))
 		if err != nil {
 			return err
 		}
 
-		logger.Debug().Msgf("M3App.runCycle: about to create and change directory to %s", captureDir)
+		logger.Debug().Msgf("M3App.runCycle: about to create directory %s", cctx.Dir)
 
 		{
-			err = os.Mkdir(captureDir, 0777)
+			err = os.Mkdir(cctx.Dir, 0777)
 			if err != nil {
 				return err
 			}
@@ -177,7 +179,7 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 						return
 					}
 
-					err := ondemand.RemoveDirWithRetry(captureDir)
+					err := ondemand.RemoveDirWithRetry(cctx.Dir)
 					if err != nil {
 						logger.Log("WARNING: Can not remove the current directory: %s", err)
 						return
@@ -186,7 +188,10 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 			}
 		}
 
-		{
+		// An application cycle changes into its directory, against which relative input
+		// paths (-gcPath, app logs) resolve. A database cycle and the full capture running
+		// concurrently with it write only under their own directories.
+		if m3.database == nil {
 			dir, err := os.Getwd()
 			if err != nil {
 				return err
@@ -194,16 +199,16 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 
 			// @Andy: This prevents concurrent uses
 			// Could be eliminated to prevent issues
-			err = os.Chdir(captureDir)
+			err = os.Chdir(cctx.Dir)
 			if err != nil {
 				return err
 			}
 
 			// Reset Chdir
 			defer os.Chdir(dir)
-		}
 
-		logger.Debug().Msgf("M3App.runCycle: successfully changed directory to %s", captureDir)
+			logger.Debug().Msgf("M3App.runCycle: successfully changed directory to %s", cctx.Dir)
+		}
 	}
 
 	// Capture
@@ -831,7 +836,7 @@ Resp: %s
 
 func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name map[int]string) (err error) {
 	if m3.database != nil {
-		return m3.database.processFinResponse(captureDir, resp, time.Now())
+		return m3.database.processFinResponse(resp, time.Now())
 	}
 
 	pids, tags, timestamps, err := ParseM3FinResponse(resp)

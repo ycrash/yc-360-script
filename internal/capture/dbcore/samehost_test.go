@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,6 +113,25 @@ func TestSameHostBlockOnTheDatabasesHostLeavesTheRunnersHealthOut(t *testing.T) 
 
 	assert.True(t, result.OnDBHost(), "the answer decides whether the cycle sends host data")
 	assert.Equal(t, StatusPartial, result.Status, "the check is not one of the sample's reads")
+}
+
+func TestSameHostBlockSaysWhenTheRunningFullCaptureStarted(t *testing.T) {
+	sameHost := newTestSameHostBlock()
+	sameHost.FullCaptureStarted = func() time.Time { return time.Date(2026, 10, 27, 19, 0, 41, 250e6, time.FixedZone("+10", 10*3600)) }
+
+	_, file := sample(t, samplerWithSameHostBlock(newTestMonitor(errors.New("refused")), sameHost), cycleStart(1), 0)
+
+	assert.True(t, strings.HasSuffix(sameHostBlockOf(t, file), "\ndeep_capture_running,true\ndeep_capture_started,2026-10-27T09:00:41.250Z\n"),
+		"in UTC, as every time the agent writes:\n%s", file)
+}
+
+func TestSameHostBlockWithNoFullCaptureRunningLeavesItsStartEmpty(t *testing.T) {
+	sameHost := newTestSameHostBlock()
+	sameHost.FullCaptureStarted = func() time.Time { return time.Time{} }
+
+	_, file := sample(t, samplerWithSameHostBlock(newTestMonitor(errors.New("refused")), sameHost), cycleStart(1), 0)
+
+	assert.True(t, strings.HasSuffix(sameHostBlockOf(t, file), "\ndeep_capture_running,false\ndeep_capture_started,\n"), file)
 }
 
 func TestSameHostBlockCheckThatCouldNotReadTheConnectionIsAnError(t *testing.T) {

@@ -28,9 +28,13 @@ digits, `-`, `_` and `.`, starts with a letter or a digit, and is at most 64
 characters long: `orders-primary` and `orders_db.eu-1` pass, while
 `orders primary` and `-orders` are refused with a message that names the
 character. Every sample the capture writes carries it as `target_id` (see *What
-a capture writes*). A block written without the leading `- `, as the agent took it
-before, is refused with a message saying what to write, and so is an empty list
-or a list of two; to capture two databases, run the agent once for each.
+a capture writes*), and every request the capture sends to the yCrash server
+carries it as `target_id=`, its host files' and its closing call included.
+Monitoring names it on its samples and closing calls, and not on `top` and `df`
+(see *Monitoring a database with `-m3`*). A block written without the leading
+`- `, as the agent took it before, is refused with a message saying what to
+write, and so is an empty list or a list of two; to capture two databases, run
+the agent once for each.
 
 `port`, `database` and `tls` may be omitted; they default to `5432`,
 `postgres` and an encrypted connection whose certificate is not checked.
@@ -409,8 +413,8 @@ waits for the cycle at most the cycle's margin, 15 seconds at `1m` and 10 at
 the cycle sent its sample, or between cycles, exits at once; a cycle still
 running `top` then leaves its directory behind. A stop while a full capture the
 server asked for runs (below) ends it early, as it ends a one-shot capture: its
-files close `status=cancelled` and are sent, and the agent exits once they are,
-which can leave the cycle's directory behind.
+files close `status=cancelled` and are sent, and the agent exits once they are
+and, unless `-d` is off, its directory is removed.
 
 **What each cycle sends:**
 
@@ -424,9 +428,10 @@ which can leave the cycle's directory behind.
   time, the replication senders and slots
   (on a standby, the receiver and how far replay has got), and the size of the
   WAL directory. It also carries the target as configured, the same-host
-  answer below, the server log's new error lines where the agent can read the
-  log (below), and on the database's host the disk usage of the volumes that
-  hold its data directory and WAL. A cycle that could not read the database
+  answer below, whether a full capture the server asked for is running (below),
+  the server log's new error lines where the agent can read the log (below), and
+  on the database's host the disk usage of the volumes that hold its data
+  directory and WAL. A cycle that could not read the database
   still sends the file, saying why.
 - `top` and `df`, on the database's host only, sent beside the reads (below).
 - The cycle's closing call to the server, which names the target's `id`.
@@ -565,12 +570,22 @@ cycle's closing call with `capture-db <id>`, naming the target's `id`. The agent
 then runs the one-shot capture `./yc -c db.yaml` would, over the block's
 `captureDuration` and `frequency`, and uploads it. Its uploads carry the time
 the server gave for the incident, so that the server files them with it, or the
-time the request arrived where the server gave none the agent could read. No
-sample is taken while it runs: the cycles that fall due are skipped, and the
-next sample counts them in `cycles_skipped=`. Every other action is ignored,
-with a console line: a `capture-db` naming another `id`, and `capture <pid>`,
-since a process is captured by its application's own installation (see [A
-database capture is its own run](#a-database-capture-is-its-own-run)).
+time the request arrived where the server gave none the agent could read, and
+every one names the target's `id`. It runs beside the cycles, which go on taking
+and sending their samples, and one at a time: a `capture-db` that arrives while
+one runs is ignored, with a console line, and each sample says whether one is
+running and since when (`deep_capture_running` and `deep_capture_started`). It
+writes into a directory of its own under `storagePath`,
+`yc-db-<timestamp>-<id>`, and removes it after its last upload unless `-d` is
+off. It opens three connections, one per speed, beside the held connection and
+the health check's: leave the monitoring role and the database room for six
+under any `CONNECTION LIMIT`, the sixth for a new held connection while the
+server still counts one just lost. Where it finds no slot, its files say
+`connect_failed`, as a one-shot capture's do, and the samples go on over the
+held connection. Every other action is ignored, with a console line: a
+`capture-db` naming another `id`, and `capture <pid>`, since a process is
+captured by its application's own installation (see [A database capture is its
+own run](#a-database-capture-is-its-own-run)).
 
 **`-onlyCapture` is ignored under `-m3`.** It is cleared at startup, with a
 warning that says so, and every cycle uploads. A database capture that has to

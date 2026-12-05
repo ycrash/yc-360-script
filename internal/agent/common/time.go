@@ -24,6 +24,14 @@ func InAgentTimeZone(t time.Time) (time.Time, string) {
 	return t.In(location), name
 }
 
+// FormatAgentTimestamp writes t as the agent writes ts=: in TimestampLayout, in the
+// zone the agent's requests name.
+func FormatAgentTimestamp(t time.Time) string {
+	local, _ := InAgentTimeZone(t)
+
+	return local.Format(TimestampLayout)
+}
+
 // ParseAgentTimestamp reads a time written as the agent writes ts=: in
 // TimestampLayout, in the zone the agent's requests name.
 func ParseAgentTimestamp(value string) (time.Time, error) {

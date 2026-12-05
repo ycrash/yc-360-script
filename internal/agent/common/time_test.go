@@ -39,6 +39,12 @@ func TestInAgentTimeZoneKeepsTheInstant(t *testing.T) {
 	assert.Equal(t, "2026-12-04T23-12-00", local.Format("2006-01-02T15-04-05"), "written in the zone it names")
 }
 
+func TestFormatAgentTimestampWritesTheZoneTheRequestsName(t *testing.T) {
+	t.Setenv("TZ", "Pacific/Kiritimati")
+
+	assert.Equal(t, "2026-12-04T23-12-00", FormatAgentTimestamp(time.Date(2026, 12, 4, 9, 12, 0, 0, time.UTC)))
+}
+
 func TestParseAgentTimestampReadsTheZoneTheRequestsName(t *testing.T) {
 	t.Setenv("TZ", "Pacific/Kiritimati")
 

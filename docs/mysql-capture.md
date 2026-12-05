@@ -28,8 +28,9 @@ server refused or lacks. Read nothing else in such a bundle as a MySQL
 server's: version checks take MariaDB's numbers for MySQL's.
 
 `mysql:` is a list of targets and takes exactly one, with a required `id` under
-the same rule, as `postgres:` does. A file may hold a `postgres:` block or a `mysql:` block, never
-both: a run captures one database.
+the same rule, as `postgres:` does, and every request the capture sends to the
+yCrash server carries it as `target_id=`. A file may hold a `postgres:` block or
+a `mysql:` block, never both: a run captures one database.
 
 `port` defaults to `3306` and `tls` to an encrypted connection whose
 certificate is not checked. `captureDuration` is required and capped at `2h`,

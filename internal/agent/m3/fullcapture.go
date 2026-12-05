@@ -2,6 +2,7 @@ package m3
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -12,9 +13,13 @@ import (
 	"yc-agent/internal/logger"
 )
 
-// processFinResponse runs the full capture a capture-db naming this database asks
-// for, in dir, and logs and ignores every other action; arrived is when the reply came.
-func (d *database) processFinResponse(dir string, resp []byte, arrived time.Time) error {
+// processDatabase runs the full capture of the configured database; replaced in tests.
+var processDatabase = ondemand.ProcessDatabase
+
+// processFinResponse starts the full capture a capture-db naming this database asks
+// for, concurrently with the cycles, unless one is running, and logs and ignores every
+// other action; arrived is when the reply came.
+func (d *database) processFinResponse(resp []byte, arrived time.Time) error {
 	reply, err := readM3FinResponse(resp)
 	if err != nil {
 		return fmt.Errorf("reading the m3-fin reply: %w", err)
@@ -32,14 +37,75 @@ func (d *database) processFinResponse(dir string, resp []byte, arrived time.Time
 		return nil
 	}
 
-	local, _ := common.InAgentTimeZone(incident)
-	logger.Log("The server asked for a full capture of the database %s, for the incident at %s. Starting it; "+
-		"the next sample is taken once it ends.", d.targetID, local.Format(common.TimestampLayout))
+	started, ok := d.beginFullCapture(time.Now())
+	if !ok {
+		logger.Warn().Msgf("Ignored the server's action %q: a full capture of this database has been running since %s.",
+			"capture-db "+d.targetID, common.FormatAgentTimestamp(started))
 
-	ondemand.ProcessDatabase(incident, config.GlobalConfig.HeapDump, withConfiguredTags(reply.Tags),
-		ondemand.CaptureOptions{Dir: dir})
+		return nil
+	}
+
+	dir, err := filepath.Abs(filepath.Join(config.GlobalConfig.StoragePath, fullCaptureDirName(started, d.targetID)))
+	if err != nil {
+		d.endFullCapture()
+
+		return fmt.Errorf("naming the full capture's directory: %w", err)
+	}
+
+	logger.Log("The server asked for a full capture of the database %s, for the incident at %s. Starting it in %s; "+
+		"the samples continue while it runs.", d.targetID, common.FormatAgentTimestamp(incident), dir)
+
+	go d.runFullCapture(incident, withConfiguredTags(reply.Tags), dir)
 
 	return nil
+}
+
+// fullCaptureDirName names the full capture's directory: yc-db-, the time it started
+// as ts= writes it, and the target's id. No cycle's directory starts with yc-db-.
+func fullCaptureDirName(started time.Time, id string) string {
+	return "yc-db-" + common.FormatAgentTimestamp(started) + "-" + id
+}
+
+// runFullCapture runs the full capture in dir, which it creates, and records when it
+// has ended.
+func (d *database) runFullCapture(incident time.Time, tags, dir string) {
+	defer d.endFullCapture()
+
+	processDatabase(incident, config.GlobalConfig.HeapDump, tags, ondemand.CaptureOptions{Dir: dir, CreateDir: true})
+
+	logger.Log("The full capture of the database %s has ended.", d.targetID)
+}
+
+// beginFullCapture records a full capture starting at now, unless one is running; ok is
+// then false, and started when that one started.
+func (d *database) beginFullCapture(now time.Time) (started time.Time, ok bool) {
+	d.fullCaptureMu.Lock()
+	defer d.fullCaptureMu.Unlock()
+
+	if !d.fullCaptureStarted.IsZero() {
+		return d.fullCaptureStarted, false
+	}
+
+	d.fullCaptureStarted = now
+
+	return now, true
+}
+
+// endFullCapture records that the full capture has ended.
+func (d *database) endFullCapture() {
+	d.fullCaptureMu.Lock()
+	defer d.fullCaptureMu.Unlock()
+
+	d.fullCaptureStarted = time.Time{}
+}
+
+// fullCaptureStartedAt returns when the full capture running concurrently with the
+// cycles started, zero while none runs.
+func (d *database) fullCaptureStartedAt() time.Time {
+	d.fullCaptureMu.Lock()
+	defer d.fullCaptureMu.Unlock()
+
+	return d.fullCaptureStarted
 }
 
 // fullCaptureAsked reports whether the reply has a capture-db naming this database,

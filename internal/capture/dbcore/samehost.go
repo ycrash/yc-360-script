@@ -77,7 +77,8 @@ type SameHostCheck struct {
 }
 
 // SameHostBlock is the sample's agent block: the runner, whether it is the database's
-// host, and the deep capture. It needs no connection; its answer decides host data.
+// host, and the full capture running concurrently with the cycles. It needs no
+// connection; its answer decides host data.
 // Where the cycle's check reached no answer, because there was no connection to check
 // over, its statement failed or it ran out of time, the last yes or no measured in
 // this process is carried.
@@ -98,6 +99,10 @@ type SameHostBlock[Q, E any] struct {
 	// RunnerHealth returns runner_load1 and agent_cpu_pct; nil reads them from this
 	// machine. Replaced in tests.
 	RunnerHealth func() (load1, agentCPUPercent string)
+
+	// FullCaptureStarted returns when the full capture running concurrently with the
+	// cycles started, zero while none runs; nil where none can run.
+	FullCaptureStarted func() time.Time
 
 	// lastMeasured is the last yes or no measured in this process; its OnDBHost is
 	// empty until one has been.
@@ -173,10 +178,20 @@ func (b *SameHostBlock[Q, E]) fields(answer SameHostAnswer) []Field {
 		fields = append(fields, Field{"runner_load1", load1}, Field{"agent_cpu_pct", cpu})
 	}
 
+	started := b.fullCaptureStarted()
+
 	return append(fields,
-		Field{"deep_capture_running", "false"},
-		Field{"deep_capture_started", ""},
+		Field{"deep_capture_running", strconv.FormatBool(!started.IsZero())},
+		Field{"deep_capture_started", ClockRead(started)},
 	)
+}
+
+func (b *SameHostBlock[Q, E]) fullCaptureStarted() time.Time {
+	if b.FullCaptureStarted == nil {
+		return time.Time{}
+	}
+
+	return b.FullCaptureStarted()
 }
 
 func (b *SameHostBlock[Q, E]) runnerHealth() (string, string) {

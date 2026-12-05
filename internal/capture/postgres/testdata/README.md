@@ -659,8 +659,9 @@ The goldens:
   measured before in the process, it is `unknown` with `reason=no_connection`.
   Where host data is not sent, `runner_load1` and
   `agent_cpu_pct` say whether the agent's own machine was busy.
-  No deep capture is running: `deep_capture_running=false`, with
-  `deep_capture_started` empty. `health_check` has one row per attempt of the
+  No full capture the server asked for is running: `deep_capture_running=false`,
+  with `deep_capture_started` empty; while one runs beside the cycles, `true`
+  and the time it started. `health_check` has one row per attempt of the
   cycle's health check: a connection of its own, opened from the cycle's
   start beside the reads (once the cycle's own connection has signed in or
   been refused, at most a second after the start), running `SELECT 1`. A row

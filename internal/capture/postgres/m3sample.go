@@ -31,6 +31,10 @@ type SamplerOptions struct {
 
 	// DeclaredOnDBHost is the target's agentOnDbHost.
 	DeclaredOnDBHost bool
+
+	// FullCaptureStarted returns when the full capture running concurrently with the
+	// cycles started, zero while none runs; nil where none can run.
+	FullCaptureStarted func() time.Time
 }
 
 // NewSampler returns the sampler for t. Its monitor holds the connection from one
@@ -50,9 +54,10 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 	logBlock := newM3LogBlock(t.Username, language)
 	check := m3SameHost{target: t, inspect: inspect, logDirect: logBlock.direct}
 	sameHost := &dbcore.SameHostBlock[RowQuerier, Facts]{
-		Runner:           opts.Runner,
-		DeclaredOnDBHost: opts.DeclaredOnDBHost,
-		CheckSameHost:    check.check,
+		Runner:             opts.Runner,
+		DeclaredOnDBHost:   opts.DeclaredOnDBHost,
+		CheckSameHost:      check.check,
+		FullCaptureStarted: opts.FullCaptureStarted,
 	}
 	facts := &m3CycleFacts{}
 	directories := &dbcore.VolumeDirectories{}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path"
@@ -69,10 +70,14 @@ func start() bool {
 // additional information to pass into FullCapture.
 type CaptureOptions struct {
 	DotnetAsyncGCPaths map[int]string // pid → absolute path to accumulated async GC log
-	// Dir is the absolute path of a capture directory the caller owns. M3
-	// passes the directory of its cycle, which it has already chdir'd into, so
-	// the capture's artifacts go there. Empty means FullCapture uses its own.
+	// Dir is the absolute path of the directory the capture writes into. Empty
+	// means a yc-<timestamp> directory FullCapture creates, or under -m3 the
+	// working directory.
 	Dir string
+
+	// CreateDir has FullCapture create Dir and, with -d, remove it once the
+	// capture has ended.
+	CreateDir bool
 
 	// SkipPostgres and SkipMySQL suppress the database capture for this call.
 	SkipPostgres bool
@@ -147,9 +152,9 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 				captureOpts = withSkipDatabase(opts)
 			}
 
-			url := FullCapture(pid, name, hd, tags, timestamp, captureOpts...)
-			if len(url) > 0 {
-				rUrls = append(rUrls, url)
+			reportURL := FullCapture(pid, name, hd, tags, timestamp, captureOpts...)
+			if len(reportURL) > 0 {
+				rUrls = append(rUrls, reportURL)
 			}
 		}
 	}
@@ -166,9 +171,7 @@ func ProcessDatabase(incident time.Time, hd bool, tags string, opts ...CaptureOp
 		return
 	}
 
-	local, _ := common.InAgentTimeZone(incident)
-
-	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, local.Format(common.TimestampLayout), opts...)
+	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, common.FormatAgentTimestamp(incident), opts...)
 }
 
 func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, opts ...CaptureOptions) (rUrl string) {
@@ -207,48 +210,61 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 			// parameters = fmt.Sprintf("de=%s&ts=%s", getOutboundIP().String(), tsParam)
 			timezoneBase64 := base64.StdEncoding.EncodeToString([]byte(timezone))
 			parameters = fmt.Sprintf("de=%s&ts=%s&timezoneId=%s", getOutboundIP().String(), tsParam, timezoneBase64)
+
+			// Every request of a database capture names its target, as its files do.
+			if id := config.GlobalConfig.DBTargetID(); id != "" {
+				parameters += "&target_id=" + url.QueryEscape(id)
+			}
+
 			endpoint = fmt.Sprintf("%s/ycrash-receiver?%s", config.GlobalConfig.Server, parameters)
 		}
 
-		// A.2 Setup capture directory: yc-$timestamp
+		// A.2 Setup capture directory: yc-$timestamp, or the caller's. Only a directory
+		// created here is removed, and the working directory is restored only where it
+		// was changed here.
 		// TODO: This has a similar functionality with m3. It might be good to extract this to a common reusable function.
 		{
+			var opt CaptureOptions
+			if len(opts) > 0 {
+				opt = opts[0]
+			}
+
 			captureDir := "yc-" + timestamp
 			if len(config.GlobalConfig.StoragePath) > 0 {
 				captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
 			}
 
-			// The directory the capture tasks write to. They still write to
-			// the working directory, so this must be the directory the code
-			// below chdirs into, or the inherited one when it doesn't.
+			// changeDir makes relative input paths (-gcPath, app logs) resolve
+			// against the capture directory.
+			var createDir, changeDir bool
+
 			switch {
-			case len(opts) > 0 && opts[0].Dir != "":
-				cctx.Dir = opts[0].Dir
+			case opt.Dir != "":
+				cctx.Dir = opt.Dir
+				createDir = opt.CreateDir
 			case !config.GlobalConfig.M3:
 				cctx.Dir, err = filepath.Abs(captureDir)
-				if err != nil {
-					return
-				}
+				createDir = true
+				changeDir = true
 			default:
 				// Under -m3 without a Dir (API mode running next to M3),
 				// nothing is created or chdir'd into.
 				cctx.Dir, err = os.Getwd()
-				if err != nil {
-					return
-				}
 			}
 
-			{
-				if !config.GlobalConfig.M3 {
-					err = os.Mkdir(captureDir, 0777)
-					if err != nil {
-						return
-					}
+			if err != nil {
+				return
+			}
+
+			if createDir {
+				err = os.Mkdir(cctx.Dir, 0777)
+				if err != nil {
+					return
 				}
 				// Cleanup capture dir
 				if config.GlobalConfig.DeferDelete {
 					defer func() {
-						err := RemoveDirWithRetry(captureDir)
+						err := RemoveDirWithRetry(cctx.Dir)
 						if err != nil {
 							logger.Log("WARNING: Can not remove the current directory: %s", err)
 							return
@@ -257,7 +273,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 				}
 			}
 
-			{
+			if changeDir {
 				// Store current dir for later
 				dir, err := os.Getwd()
 				if err != nil {
@@ -265,11 +281,9 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 				}
 
 				// Chdir to the capture dir (yc-$timestamp)
-				if !config.GlobalConfig.M3 {
-					err = os.Chdir(captureDir)
-					if err != nil {
-						return
-					}
+				err = os.Chdir(captureDir)
+				if err != nil {
+					return
 				}
 
 				defer func() {
