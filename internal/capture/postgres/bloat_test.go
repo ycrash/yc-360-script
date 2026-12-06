@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,19 @@ func statsRow(relid uint32, schema, name string, live, dead, upd, hot, seq, seqR
 		ptr(live), ptr(dead), ptr(upd), ptr(hot), ptr(seq), ptr(seqRead), idx,
 		autovacuum, vacuum, analyze, autoanalyze, ptr(modSinceAnalyze), total,
 	}
+}
+
+// withTotal returns a copy of statsRow rows with the last column, the count of
+// tables the statement reads beside the rows, set to total.
+func withTotal(rows [][]any, total int64) [][]any {
+	counted := make([][]any, len(rows))
+
+	for i, row := range rows {
+		counted[i] = slices.Clone(row)
+		counted[i][len(row)-1] = total
+	}
+
+	return counted
 }
 
 func sizeRow(relid uint32, table, index *int64) []any {
@@ -247,12 +261,22 @@ func runBloatWindow(t *testing.T, clock *scriptedClock, target Target,
 	connect func(ctx context.Context, target Target) (windowConn, error),
 ) []ArtifactResult {
 	t.Helper()
+
+	return runCollectorWindow(t, clock, target, Bloat{}, connect)
+}
+
+// runCollectorWindow runs a two-minute window of one collector, sampled at its
+// start and its end.
+func runCollectorWindow(t *testing.T, clock *scriptedClock, target Target, collector Collector,
+	connect func(ctx context.Context, target Target) (windowConn, error),
+) []ArtifactResult {
+	t.Helper()
 	t.Chdir(t.TempDir())
 
 	window := &Window{
 		Target:         target,
 		Duration:       120 * time.Second,
-		Collectors:     []Collector{Bloat{}},
+		Collectors:     []Collector{collector},
 		now:            clock.now,
 		CaptureID:      testCaptureID,
 		statementClock: steppedStatements,
@@ -349,6 +373,19 @@ func TestBloatGoldenFull(t *testing.T) {
 
 	require.Equal(t, StatusComplete, results[0].Status)
 	assert.Equal(t, bloatGolden(t, "pg_bloat_full.txt"), artifactText(t, results[0]))
+}
+
+func TestBloatGoldenTruncated(t *testing.T) {
+	conn := newFakeBloatConn()
+	conn.stats = queue(
+		rowsResult(withTotal(ordersSampleStart(), 3)),
+		rowsResult(withTotal(ordersSampleEnd(), 3)),
+	)
+
+	results := runCollectorWindow(t, goldenClock(t), testTarget(), Bloat{Top: 1}, connectTo(conn))
+
+	require.Equal(t, StatusComplete, results[0].Status)
+	assert.Equal(t, bloatGolden(t, "pg_bloat_truncated.txt"), artifactText(t, results[0]))
 }
 
 func TestBloatGoldenConnectFailure(t *testing.T) {
@@ -581,20 +618,52 @@ func TestBloatRanksTwoListsOverOneRead(t *testing.T) {
 		"the size functions never share a statement with the counters")
 }
 
-func TestBloatSelectionIsNeverTruncated(t *testing.T) {
-	conn := newFakeBloatConn()
-	conn.stats = repeat(rowsResult([][]any{
-		statsRow(16390, "public", "orders", 100, 1, 1, 1, 1, 100, ptr(int64(1)),
-			&testOrdersVacuum, &testOrdersVacuum, nil, nil, 0, 41220),
-	}))
-	conn.sizes = repeat(rowsResult([][]any{sizeRow(16390, ptr(int64(8192)), ptr(int64(4096)))}))
+func TestBloatTruncatedWhenTheListsLeaveTablesOut(t *testing.T) {
+	tests := []struct {
+		name     string
+		rows     [][]any
+		sizesErr error
+		header   string
+	}{
+		{
+			name:   "more tables than the lists hold",
+			rows:   withTotal(ordersSampleStart(), 41220),
+			header: "rows=2 truncated=true scope=database tables_written=2 tables_total=41220",
+		},
+		{
+			name:   "one table is first in both lists",
+			rows:   withTotal(ordersSampleStart()[:1], 2),
+			header: "rows=1 truncated=true scope=database tables_written=1 tables_total=2",
+		},
+		{
+			name:   "every table in a list",
+			rows:   withTotal(ordersSampleStart(), 2),
+			header: "rows=2 truncated=false scope=database tables_written=2 tables_total=2",
+		},
+		{
+			name:     "sizes unavailable",
+			rows:     withTotal(ordersSampleStart(), 3),
+			sizesErr: statementTimedOut(),
+			header:   "rows=2 truncated=true scope=database tables_written=2 tables_total=3",
+		},
+	}
 
-	assert.Contains(t, takeSample(t, conn, Bloat{Top: 1}),
-		"rows=1 truncated=false scope=database tables_written=1 tables_total=41220",
-		"the lists are the selection; tables_total says what they were chosen from")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := newFakeBloatConn()
+			conn.stats = repeat(rowsResult(tt.rows))
 
-	require.Len(t, conn.statsArgs, 1)
-	assert.Equal(t, []any{1}, conn.statsArgs[0], "Top is each list's LIMIT")
+			if tt.sizesErr != nil {
+				conn.sizes = repeat(errResult(tt.sizesErr))
+			}
+
+			assert.Contains(t, takeSample(t, conn, Bloat{Top: 1}), tt.header,
+				"truncated says whether tables_total counts a table the lists left out")
+
+			require.Len(t, conn.statsArgs, 1)
+			assert.Equal(t, []any{1}, conn.statsArgs[0], "Top is each list's LIMIT")
+		})
+	}
 }
 
 func TestBloatDefaultTopIsSentWhenUnset(t *testing.T) {

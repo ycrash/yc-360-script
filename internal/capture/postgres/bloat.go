@@ -128,14 +128,14 @@ func (b Bloat) Sample(ctx context.Context, q RowQuerier, w io.Writer, s SampleCo
 
 	// Named for the view read; the window's own blocks name the artifact.
 	// A failed size read is the block's status; its rows are still written.
-	// Never truncated: the lists are the selection, and tables_total= is what
-	// they were chosen from.
+	// Truncated when tables_total= counts a table neither list holds.
 	if err := writeSampleHeader(&block, b.Artifact(), s, sampleHeader{
-		source: "pg_stat_user_tables",
-		reads:  reads,
-		status: readStatus(sizesErr),
-		rows:   len(rows),
-		fields: fields,
+		source:    "pg_stat_user_tables",
+		reads:     reads,
+		status:    readStatus(sizesErr),
+		rows:      len(rows),
+		truncated: int64(len(rows)) < total,
+		fields:    fields,
 	}); err != nil {
 		return err
 	}

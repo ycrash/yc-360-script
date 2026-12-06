@@ -98,14 +98,14 @@ func (u IndexUsage) Sample(ctx context.Context, q RowQuerier, w io.Writer, s Sam
 	// Buffered so a write failure never leaves a half-written body.
 	var block bytes.Buffer
 
-	// Named for the view read; the window's own blocks name the artifact. Never
-	// truncated: the lists are the selection, and indexes_total= is what they
-	// were chosen from.
+	// Named for the view read; the window's own blocks name the artifact.
+	// Truncated when indexes_total= counts an index neither list holds.
 	if err := writeSampleHeader(&block, u.Artifact(), s, sampleHeader{
-		source: "pg_stat_user_indexes",
-		reads:  reads,
-		status: statusOK,
-		rows:   len(rows),
+		source:    "pg_stat_user_indexes",
+		reads:     reads,
+		status:    statusOK,
+		rows:      len(rows),
+		truncated: int64(len(rows)) < total,
 		fields: []headerField{
 			{"indexes_written", strconv.Itoa(len(rows))},
 			{"indexes_total", strconv.FormatInt(total, 10)},

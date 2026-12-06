@@ -88,9 +88,13 @@ The goldens:
   union of two ranked lists, the 50 tables with the most dead tuples and the 50
   whose sequential scans read the most rows; the fixture's two tables are in
   both, so each sample writes both once. `tables_total=` is how many tables the
-  lists were chosen from, and `truncated=` stays `false`: the lists are the
-  selection, not a cap. `seq_tup_read` sits beside `seq_scan`, a column added
+  lists were chosen from, and `truncated=` stays `false`: the two tables are
+  every table there is. `seq_tup_read` sits beside `seq_scan`, a column added
   without a `v` bump (see *Versioning*).
+- `pg_bloat_truncated.txt` — the same two samples with each list one table
+  long and `tables_total=3`: the most dead tuples are `orders_line_items`', the
+  most rows read by sequential scans `orders`', and the third table is in
+  neither list, so each block says `truncated=true`.
 - `pg_bloat_connect_failure.txt` — the sampled equivalent of the above. Two
   lines, and the file exists at all because the preamble is written and synced
   before the connection is attempted.
@@ -128,6 +132,10 @@ The goldens:
   least-used list ranks on size, so the size is read in the same statement as
   the scan counts and this file has no `sizes=` key: a failed size read fails
   the sample.
+- `pg_index_usage_truncated.txt` — the same four indexes with each list one
+  index long: the least-used list holds `orders_status_idx`, the most-used
+  `orders_pkey`, so each block writes two of `indexes_total=4` and says
+  `truncated=true`.
 - `pg_index_usage_connect_failure.txt`, `pg_index_usage_sample_error.txt` and
   `pg_index_usage_empty_db.txt` — the three regimes above, on the same clock as
   their `pg_bloat_*` counterparts.
@@ -439,6 +447,10 @@ The goldens:
   itemised. This view has no `application_name` column, so `userid` and the
   statement text are the only handles a receiver has for telling capture
   overhead from customer workload.
+- `pg_slow_queries_truncated.txt` — the same capture with a top of two: each
+  sample writes the two statements with the highest `total_exec_time` of the
+  three and four `statements_total=` counts, and says `truncated=true`. The
+  info block is not a list and stays `truncated=false`.
 - `pg_slow_queries_pre17.txt` — the same capture against an extension-1.10
   server, and the pair is the contract. **Exactly three structural differences
   are permitted**: the `blk_*_time` pair populated where the other file leaves
@@ -1011,8 +1023,9 @@ sample line's nine lead and `ts` closes it.
   `pg_slow_queries.txt`'s preflight on a block whose `reason=` or `error=` is
   its. A stub is timed over the whole sample. `rows` is the body's data rows,
   and on a plan block the plans in it, `1` or `0`. `truncated` is `true` where a
-  row cap cut the block, and on a plan block where the plan was cut at its size
-  cap, `false` everywhere else.
+  row cap or a top list's limit left out rows the source had (the block's
+  `<list>_written=` below its `<list>_total=`), and on a plan block where the
+  plan was cut at its size cap, `false` everywhere else.
 - `status=` on a sample block is `OK`, `ERROR` or `TIMEOUT`, and `TRUNCATED` on
   a plan cut at its cap, which its `plan_truncated=true` also says. `OK` includes a block whose data is absent by design
   and says why with `reason=` (a refused privilege, an extension not created, a
@@ -1108,6 +1121,11 @@ among the collector's keys to the sample line's fixed ones, where it is now on
 every sample block. A reader of the earlier version reads the capture line as a
 block of its own and finds no `sample=`. `pg_metadata.txt`, `pg_catalog_map.txt`
 and the four log tails did not change and are `v=1`.
+
+`truncated=` in `pg_slow_queries.txt`, `pg_bloat.txt` and `pg_index_usage.txt`
+was `false` on every block until those files began writing `true` where their
+top lists leave out rows the total counts. The key kept its meaning, the source
+had more rows than the block wrote, so `v=` did not change.
 
 `pg_m3.txt` is `v=1` in its present layout, an opening line, blocks with two
 header lines each, and a closing line. It replaced a layout of one block that

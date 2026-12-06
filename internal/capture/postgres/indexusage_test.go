@@ -85,20 +85,8 @@ func runIndexUsageWindow(t *testing.T, clock *scriptedClock, target Target,
 	connect func(ctx context.Context, target Target) (windowConn, error),
 ) []ArtifactResult {
 	t.Helper()
-	t.Chdir(t.TempDir())
 
-	window := &Window{
-		Target:         target,
-		Duration:       120 * time.Second,
-		Collectors:     []Collector{IndexUsage{}},
-		now:            clock.now,
-		CaptureID:      testCaptureID,
-		statementClock: steppedStatements,
-		after:          clock.after,
-		connect:        connect,
-	}
-
-	return window.Run(context.Background())
+	return runCollectorWindow(t, clock, target, IndexUsage{}, connect)
 }
 
 func indexUsageRows(t *testing.T, block string) [][]string {
@@ -186,6 +174,19 @@ func TestIndexUsageGoldenFull(t *testing.T) {
 
 	require.Equal(t, StatusComplete, results[0].Status)
 	assert.Equal(t, bloatGolden(t, "pg_index_usage_full.txt"), artifactText(t, results[0]))
+}
+
+func TestIndexUsageGoldenTruncated(t *testing.T) {
+	conn := newFakeIndexUsageConn()
+	conn.stats = queue(
+		rowsResult(ordersIndexesStart()[:2]),
+		rowsResult(ordersIndexesEnd()[:2]),
+	)
+
+	results := runCollectorWindow(t, goldenClock(t), testTarget(), IndexUsage{Top: 1}, connectTo(conn))
+
+	require.Equal(t, StatusComplete, results[0].Status)
+	assert.Equal(t, bloatGolden(t, "pg_index_usage_truncated.txt"), artifactText(t, results[0]))
 }
 
 func TestIndexUsageGoldenConnectFailure(t *testing.T) {
@@ -334,18 +335,45 @@ func TestIndexUsageWritesTheBlockInOneWrite(t *testing.T) {
 	assert.NotEmpty(t, writer.buf.String())
 }
 
-func TestIndexUsageSelectionIsNeverTruncated(t *testing.T) {
-	conn := newFakeIndexUsageConn()
-	conn.stats = repeat(rowsResult([][]any{
-		indexRow(16396, 16390, "orders_pkey", counted(1), counted(1), counted(1), counted(8192), true, true, 41220),
-	}))
+func TestIndexUsageTruncatedWhenTheListsLeaveIndexesOut(t *testing.T) {
+	tests := []struct {
+		name   string
+		top    int
+		rows   [][]any
+		header string
+	}{
+		{
+			name:   "more indexes than the lists hold",
+			top:    1,
+			rows:   ordersIndexesStart()[:2],
+			header: "rows=2 truncated=true scope=database indexes_written=2 indexes_total=4",
+		},
+		{
+			name:   "the lists share an index and leave one out",
+			top:    2,
+			rows:   [][]any{ordersIndexesStart()[0], ordersIndexesStart()[1], ordersIndexesStart()[3]},
+			header: "rows=3 truncated=true scope=database indexes_written=3 indexes_total=4",
+		},
+		{
+			name:   "every index in a list",
+			top:    3,
+			rows:   ordersIndexesStart(),
+			header: "rows=4 truncated=false scope=database indexes_written=4 indexes_total=4",
+		},
+	}
 
-	assert.Contains(t, takeIndexSample(t, conn, IndexUsage{Top: 1}),
-		"rows=1 truncated=false scope=database indexes_written=1 indexes_total=41220",
-		"the lists are the selection; indexes_total says what they were chosen from")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := newFakeIndexUsageConn()
+			conn.stats = repeat(rowsResult(tt.rows))
 
-	require.Len(t, conn.statsArgs, 1)
-	assert.Equal(t, []any{1}, conn.statsArgs[0], "Top is each list's LIMIT")
+			assert.Contains(t, takeIndexSample(t, conn, IndexUsage{Top: tt.top}), tt.header,
+				"truncated says whether indexes_total counts an index the lists left out")
+
+			require.Len(t, conn.statsArgs, 1)
+			assert.Equal(t, []any{tt.top}, conn.statsArgs[0], "Top is each list's LIMIT")
+		})
+	}
 }
 
 func TestIndexUsageDefaultTopIsSentWhenUnset(t *testing.T) {

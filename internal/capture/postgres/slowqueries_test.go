@@ -482,7 +482,7 @@ func TestSlowQueriesCaps(t *testing.T) {
 		pg18Statement(ordersInventoryStart),
 	}
 
-	t.Run("fewer statements than the top", func(t *testing.T) {
+	t.Run("fewer statements than the list holds", func(t *testing.T) {
 		conn := newFakeSlowQueriesConn(healthyExtension())
 		conn.statements = repeat(rowsResult(statementValues(rows, 3)))
 
@@ -492,7 +492,7 @@ func TestSlowQueriesCaps(t *testing.T) {
 		assert.NotContains(t, headers[1], "queries_truncated=")
 	})
 
-	t.Run("the top binds", func(t *testing.T) {
+	t.Run("more statements than the list holds", func(t *testing.T) {
 		conn := newFakeSlowQueriesConn(healthyExtension())
 		conn.statements = repeat(rowsResult(statementValues(rows[:2], 9412)))
 
@@ -502,10 +502,25 @@ func TestSlowQueriesCaps(t *testing.T) {
 			slowQueriesSampleContext()))
 
 		headers, _ := splitBlocks(buf.String())
-		assert.Contains(t, headers[1], " rows=2 truncated=false ",
-			"the top is the selection, not a cap: statements_total= says what it was chosen from")
+		assert.Contains(t, headers[1], " rows=2 truncated=true ",
+			"statements_total= counts statements the list left out")
 		assert.Contains(t, headers[1], " statements_written=2 statements_total=9412 ")
 		assert.Equal(t, []any{2, DefaultMaxQueryText + 1}, conn.statementsArgs[0])
+	})
+
+	t.Run("a full list that holds every statement", func(t *testing.T) {
+		conn := newFakeSlowQueriesConn(healthyExtension())
+		conn.statements = repeat(rowsResult(statementValues(rows[:2], 2)))
+
+		var buf bytes.Buffer
+		top := &SlowQueries{Top: 2}
+		require.NoError(t, top.Sample(context.Background(), conn, &buf,
+			slowQueriesSampleContext()))
+
+		headers, _ := splitBlocks(buf.String())
+		assert.Contains(t, headers[1], " rows=2 truncated=false ",
+			"a full list leaves nothing out when statements_total= equals the rows written")
+		assert.Contains(t, headers[1], " statements_written=2 statements_total=2 ")
 	})
 
 	t.Run("query past the text cap", func(t *testing.T) {
@@ -843,14 +858,14 @@ func slowQueriesGoldenClock(t *testing.T) *scriptedClock {
 	)
 }
 
-func runSlowQueriesWindow(t *testing.T, clock *scriptedClock, conn windowConn) []ArtifactResult {
+func runSlowQueriesWindow(t *testing.T, clock *scriptedClock, collector *SlowQueries, conn windowConn) []ArtifactResult {
 	t.Helper()
 	t.Chdir(t.TempDir())
 
 	window := &Window{
 		Target:         testTarget(),
 		Duration:       6 * time.Second,
-		Collectors:     []Collector{NewSlowQueries()},
+		Collectors:     []Collector{collector},
 		now:            clock.now,
 		CaptureID:      testCaptureID,
 		statementClock: steppedStatements,
@@ -862,7 +877,7 @@ func runSlowQueriesWindow(t *testing.T, clock *scriptedClock, conn windowConn) [
 }
 
 func TestSlowQueriesGoldenExtensionAbsent(t *testing.T) {
-	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t),
+	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), NewSlowQueries(),
 		newFakeSlowQueriesConn(absentExtension()))
 
 	require.Equal(t, StatusComplete, results[0].Status,
@@ -887,10 +902,29 @@ func TestSlowQueriesGoldenFull(t *testing.T) {
 		}, 4)),
 	)
 
-	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), conn)
+	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), NewSlowQueries(), conn)
 
 	require.Equal(t, StatusComplete, results[0].Status)
 	assert.Equal(t, bloatGolden(t, "pg_slow_queries_full.txt"), artifactText(t, results[0]))
+}
+
+func TestSlowQueriesGoldenTruncated(t *testing.T) {
+	conn := newFakeSlowQueriesConn(healthyExtension())
+	conn.statements = queue(
+		rowsResult(statementValues([]statementRow{
+			pg18Statement(ordersInventoryStart),
+			pg18Statement(ordersUpdateStart),
+		}, 3)),
+		rowsResult(statementValues([]statementRow{
+			pg18Statement(ordersInventoryEnd),
+			pg18Statement(ordersUpdateEnd),
+		}, 4)),
+	)
+
+	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), &SlowQueries{Top: 2}, conn)
+
+	require.Equal(t, StatusComplete, results[0].Status)
+	assert.Equal(t, bloatGolden(t, "pg_slow_queries_truncated.txt"), artifactText(t, results[0]))
 }
 
 func TestSlowQueriesGoldenPre17(t *testing.T) {
@@ -912,7 +946,7 @@ func TestSlowQueriesGoldenPre17(t *testing.T) {
 		}, 3)),
 	)
 
-	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), conn)
+	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), NewSlowQueries(), conn)
 
 	require.Equal(t, StatusComplete, results[0].Status)
 	assert.Equal(t, bloatGolden(t, "pg_slow_queries_pre17.txt"), artifactText(t, results[0]))
@@ -934,7 +968,7 @@ func TestSlowQueriesGoldenLeastPrivilege(t *testing.T) {
 		}, 4)),
 	)
 
-	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), conn)
+	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), NewSlowQueries(), conn)
 
 	require.Equal(t, StatusComplete, results[0].Status,
 		"nothing in this artifact says the capture was degraded; pg_metadata.txt's "+
@@ -984,7 +1018,7 @@ func TestSlowQueriesGoldenQueryText(t *testing.T) {
 	conn := newFakeSlowQueriesConn(healthyExtension())
 	conn.statements = repeat(rowsResult(statementValues(rows, int64(len(rows)))))
 
-	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), conn)
+	results := runSlowQueriesWindow(t, slowQueriesGoldenClock(t), NewSlowQueries(), conn)
 
 	require.Equal(t, StatusComplete, results[0].Status)
 	assert.Equal(t, bloatGolden(t, "pg_slow_queries_query_text.txt"), artifactText(t, results[0]))

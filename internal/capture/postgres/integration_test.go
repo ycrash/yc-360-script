@@ -1196,7 +1196,8 @@ func TestMatrixBloat(t *testing.T) {
 						"block %d: the fixture has more tables than one list holds", i)
 					assert.LessOrEqual(t, len(block.rows), 2*DefaultTopTables,
 						"block %d: two lists at most", i)
-					assert.Equal(t, "false", block.header["truncated"])
+					assert.Equal(t, "true", block.header["truncated"],
+						"block %d: tables_total counts tables the lists left out", i)
 
 					assert.NotContains(t, block.rawHead, "sizes=unavailable",
 						"block %d: pg_table_size/pg_indexes_size must need no grant", i)
@@ -1396,7 +1397,7 @@ func assertMatrixTopBoundsTheLists(t *testing.T, target Target) {
 	assert.Equal(t, strconv.Itoa(len(block.rows)), block.header["tables_written"])
 	assert.Equal(t, strconv.Itoa(matrixUserTables), block.header["tables_total"],
 		"the total is what the lists were chosen from, however short they are")
-	assert.Equal(t, "false", block.header["truncated"])
+	assert.Equal(t, "true", block.header["truncated"], "tables_total counts tables the lists left out")
 }
 
 // matrixUnusedIndex is created by TestMatrixIndexUsage and dropped after it: an
@@ -1490,7 +1491,8 @@ func TestMatrixIndexUsage(t *testing.T) {
 				for i, block := range blocks {
 					assert.Equal(t, block.header["indexes_total"], block.header["indexes_written"],
 						"block %d: the fixture's indexes all fit in the lists", i)
-					assert.Equal(t, "false", block.header["truncated"])
+					assert.Equal(t, "false", block.header["truncated"],
+						"block %d: the lists leave out no index", i)
 				}
 
 				require.NoError(t, tables.IOErr)
@@ -1564,7 +1566,7 @@ func assertMatrixIndexTopRanks(t *testing.T, target Target) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, total, 3,
 		"the fixture's primary key and the test's two indexes, however short the lists are")
-	assert.Equal(t, "false", block.header["truncated"])
+	assert.Equal(t, "true", block.header["truncated"], "indexes_total counts indexes the lists left out")
 }
 
 // A tablespace with storage of its own, for pg_tablespaces.txt and the location
@@ -4226,8 +4228,8 @@ func assertMatrixStatementTop(t *testing.T, server matrixServer) {
 	block := blocks[0]
 
 	assert.Equal(t, "5", block.header["statements_written"])
-	assert.Equal(t, "false", block.header["truncated"],
-		"the top is the selection, not a cap: statements_total= says what it was chosen from")
+	assert.Equal(t, "true", block.header["truncated"],
+		"statements_total counts statements the list left out")
 
 	total, err := strconv.ParseInt(block.header["statements_total"], 10, 64)
 	require.NoError(t, err)
@@ -6235,6 +6237,36 @@ func matrixSampleHeaderBlocks(t *testing.T, artifact string) []matrixHeaderBlock
 	return blocks
 }
 
+// matrixListTruncated is the truncated= a sample line must carry: true where any
+// <list>_written is below its <list>_total, false on a block without such a pair.
+func matrixListTruncated(t *testing.T, fields map[string]string) string {
+	t.Helper()
+
+	truncated := false
+
+	for key, written := range fields {
+		list, ok := strings.CutSuffix(key, "_written")
+		if !ok {
+			continue
+		}
+
+		total, ok := fields[list+"_total"]
+		if !ok {
+			continue
+		}
+
+		writtenRows, err := strconv.Atoi(written)
+		require.NoError(t, err, key)
+
+		totalRows, err := strconv.Atoi(total)
+		require.NoError(t, err, list+"_total")
+
+		truncated = truncated || writtenRows < totalRows
+	}
+
+	return strconv.FormatBool(truncated)
+}
+
 // Every periodic file's sample blocks carry the capture line and the sample line on a real
 // server, for every role, and the other files keep their one line.
 func TestMatrixSampleHeader(t *testing.T) {
@@ -6313,7 +6345,8 @@ func TestMatrixSampleHeader(t *testing.T) {
 						fields := headerFields(t, block.sample)
 						assert.Equal(t, statusOK, fields["status"], "%s block %d: %s", name, i, block.sample)
 						assert.NotContains(t, fields, "error", "%s block %d", name, i)
-						assert.Equal(t, "false", fields["truncated"], "%s block %d: the fixture is under every cap", name, i)
+						assert.Equal(t, matrixListTruncated(t, fields), fields["truncated"],
+							"%s block %d: truncated says whether a list left out rows its total counts", name, i)
 						assert.Equal(t, strconv.Itoa(len(block.body)-1), fields["rows"],
 							"%s block %d: rows= is the body's data rows", name, i)
 
