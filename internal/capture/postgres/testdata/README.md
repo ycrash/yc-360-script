@@ -664,7 +664,9 @@ The goldens:
   = 0` and `auto_explain`, from a German 17 and 18 (`-de`), and from a 17 with
   `log_error_verbosity = verbose` (`-verbose`), in each format, with a value
   planted in a statement, a bind, a portal, a cursor, a plan, a deadlock, a
-  changed setting or a replication conflict (on the subscriber of 18 and 19).
+  changed setting or a replication conflict (on the subscriber of 18 and 19);
+  and (`-extensions`) from 14, 18 and 19 with pgaudit and pg_cron, in what they
+  write: audited statements and their parameters, and a scheduled job's command.
   `loghistory_test.go` checks that the history's rules leave none of them.
 - `pg_log_history.txt` — the log before an incident, uploading under
   `dt=pgLogHistory`, which only a full capture that `capture-db` starts writes:

@@ -1084,12 +1084,12 @@ func TestLogHistorySaysWhereReadingTheEntriesFailed(t *testing.T) {
 	assert.Equal(t, "0", blocks[0].fields["matched"])
 }
 
-// measuredLogValue is a value planted in testdata/logshapes: entries copied from the logs
-// of PostgreSQL 14 to 19 with log_statement = all, log_min_duration_statement = 0 and
-// auto_explain, the "-de" ones German, the "-verbose" one with log_error_verbosity =
-// verbose, each holding a value in a statement, a bind, a portal, a cursor, a plan, a
-// deadlock, a changed setting or a replication conflict.
-var measuredLogValue = regexp.MustCompile(`secret-[a-z-]+`)
+// measuredLogValue is a value planted in the logs of testdata/logshapes, which its
+// README describes; entryLine opens an entry or a field in each of their formats.
+var (
+	measuredLogValue = regexp.MustCompile(`secret-[a-z-]+`)
+	entryLine        = regexp.MustCompile(`(?m)^(?:\d{4}-\d{2}-\d{2} |\{)`)
+)
 
 func TestLogHistoryReplacesEveryValueInTheMeasuredLogs(t *testing.T) {
 	files, err := filepath.Glob("testdata/logshapes/*")
@@ -1109,8 +1109,9 @@ func TestLogHistoryReplacesEveryValueInTheMeasuredLogs(t *testing.T) {
 				settings.lcMessages = "de_DE.UTF-8"
 			}
 
+			format := formats[filepath.Ext(path)]
 			rules := newLogHistory(historyIncident).tail.redaction.(*logRedaction).inLanguage(settings)
-			read := readEntries(bytes.NewReader(data), 0, int64(len(data)), formats[filepath.Ext(path)], rules, readWhole)
+			read := readEntries(bytes.NewReader(data), 0, int64(len(data)), format, rules, readWhole)
 			written := string(bytes.Join(read.events, nil))
 
 			assert.Empty(t, measuredLogValue.FindAllString(written, -1), "no planted value is left")
@@ -1119,9 +1120,10 @@ func TestLogHistoryReplacesEveryValueInTheMeasuredLogs(t *testing.T) {
 				return
 			}
 
-			assert.Equal(t, bytes.Count(data, newline), bytes.Count([]byte(written), newline), "every line is kept")
+			assert.Len(t, entryLine.FindAllString(written, -1), len(entryLine.FindAll(data, -1)),
+				"every entry and field keeps its first line")
 
-			if !strings.Contains(path, "subscriber") {
+			if !strings.Contains(path, "subscriber") && !strings.Contains(path, "extensions") {
 				assert.Contains(t, written, "raised shown-raise-log", "text a function builds is written as read")
 				assert.Contains(t, written, "execute fetch from named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id")
 				assert.Regexp(t, `parameter \\?"+primary_conninfo\\?"+ changed to \\?"+<redacted>\\?"+`, written)

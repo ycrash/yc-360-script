@@ -1202,21 +1202,30 @@ carry values in, after the error code a verbose stderr log writes first:
   the token;
 - a logical replication conflict's `DETAIL` at `LOG` (`update_missing`,
   `delete_missing`, `update_origin_differs` and the rest), by the conflict rule
-  above.
+  above;
+- pgaudit's `AUDIT:` line: its statement field by the SQL rules, in the csv
+  quoting pgaudit gave it, and its parameter list as one `<redacted>` (`<none>`,
+  `<not logged>`, `<previously logged>` and `<long param suppressed>` kept); the class, command and object fields stay. A line
+  whose fields cannot be read, such as one cut inside its statement, keeps only
+  those before the statement. pgaudit itself writes a password as `<REDACTED>`;
+- pg_cron's `cron job … starting:`, the job's command: its values are replaced
+  as a statement's are.
 
 Text a function builds, `RAISE LOG` or `RAISE WARNING`, has no shape to split,
 and is written as the server wrote it, as a `RAISE EXCEPTION`'s message is in
 `pg_errors.txt`. So is any other message in English that is in none of the
-shapes above, an extension's included: pgaudit's `AUDIT:` lines and pg_cron's
-`cron job … starting:` carry the statement they log as it was written (from
-their documented formats). Where `lc_messages` is not English (above), the shapes are
+shapes above. Where `lc_messages` is not English (above), the shapes are
 translated, so the history replaces every entry's message (a plan's too),
 `DETAIL`, `HINT` and `CONTEXT` whole, and redacts as SQL only the fields that hold
 nothing but SQL. Measured on 14 to 19 in every log format each writes, in German,
 and on 17 with `log_error_verbosity = verbose`, with `log_statement = all`,
 `log_min_duration_statement = 0` and `auto_explain`: no value planted in a simple
 query, a `DO` body, a password, a bind, a portal, a cursor, an `EXECUTE` sent as
-SQL, a plan, a deadlock, a reloaded setting or a conflict was left. Settings that print a statement's tree (`debug_print_parse`,
+SQL, a plan, a deadlock, a reloaded setting or a conflict was left. Nor was one
+in what pgaudit (1.6 to 19.0, `pgaudit.log = all`, `log_parameter` and
+`log_relation` on) and pg_cron 1.6 wrote on 14 to 19: session and object audit,
+bind parameters, a `DO` block's statements, a function's argument, and a job's
+command, its failure and pg_cron's own bookkeeping. Settings that print a statement's tree (`debug_print_parse`,
 `debug_print_rewritten`, `debug_print_plan`) write its constants as byte values in
 a `DETAIL` that is in none of these shapes, so they are written as read (measured
 on 18); they are for debugging the server and should be off.

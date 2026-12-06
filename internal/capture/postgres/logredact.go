@@ -402,12 +402,21 @@ func redactDetail(sqlstate, text string, cut bool) (string, int) {
 	return redacted, quoted + key
 }
 
-// loggedSQL is a message that carries SQL after its opening: log_statement's, and
-// log_min_duration_statement's with a duration before it, a prepared statement's
-// parse, bind or execute, which can name a portal or fetch from one. A name runs to
-// its first ": ", over a line break too, and what follows goes through the SQL rules
-// either way.
-var loggedSQL = regexp.MustCompile(`(?s)^(?:duration: \S+ ms +)?(?:statement|(?:execute|parse|bind) (.*?)): (.*)$`)
+// loggedSQL is a message with SQL after its opening: a logged statement, a prepared one's
+// parse, bind or execute (a name runs to its first ": "), or a pg_cron job's command.
+var loggedSQL = regexp.MustCompile(`(?s)^(?:duration: \S+ ms +)?` +
+	`(?:statement|cron job \d+ starting|(?:execute|parse|bind) (.*?)): (.*)$`)
+
+// pgaudit's message: after its opening, csv fields that name the statement's class and
+// object, then the statement and its parameters, and from some versions a row count.
+const (
+	auditOpening         = "AUDIT: "
+	auditStatementIndex  = 7
+	auditParametersIndex = 8
+)
+
+// auditMarkers are what pgaudit writes in place of a parameter list.
+var auditMarkers = []string{"<none>", "<not logged>", "<previously logged>", "<long param suppressed>"}
 
 // planMessage opens auto_explain's message, whose plan follows on the next line.
 var planMessage = regexp.MustCompile(`^duration: \S+ ms +plan:\n`)
@@ -440,12 +449,17 @@ const (
 func redactLoggedField(kind logField, text string) (string, int, bool) {
 	switch kind {
 	case fieldMessage:
-		// A verbose stderr log writes the code before the message.
-		code := verbosePrefix.FindString(text)
+		if redacted, n, ok := redactLoggedMessage(text); ok {
+			return redacted, n, true
+		}
 
-		redacted, n, ok := redactLoggedMessage(text[len(code):])
+		// A verbose stderr log writes the code before the message; pgaudit's opening has
+		// the same shape, so the message is read as written first.
+		if code := verbosePrefix.FindString(text); code != "" {
+			redacted, n, ok := redactLoggedMessage(text[len(code):])
 
-		return code + redacted, n, ok
+			return code + redacted, n, ok
+		}
 
 	case fieldDetail:
 		if deadlockWait.MatchString(firstLine(text)) {
@@ -474,6 +488,12 @@ func redactLoggedField(kind logField, text string) (string, int, bool) {
 
 // redactLoggedMessage is redactLoggedField for a message, after its code.
 func redactLoggedMessage(text string) (string, int, bool) {
+	if fields, found := strings.CutPrefix(text, auditOpening); found {
+		redacted, n := redactAuditFields(fields)
+
+		return auditOpening + redacted, n, true
+	}
+
 	if planMessage.MatchString(text) {
 		redacted, n := redactPlanEntry(text)
 
@@ -499,6 +519,51 @@ func redactLoggedMessage(text string) (string, int, bool) {
 	}
 
 	return text, 0, false
+}
+
+// redactAuditFields redacts a pgaudit entry's statement by the SQL rules and its parameter
+// list whole; where the fields cannot be read, only those before the statement are kept.
+func redactAuditFields(fields string) (string, int) {
+	spans, ok := csvFieldSpans([]byte(fields))
+	if !ok || len(spans) <= auditParametersIndex {
+		return auditHead(fields) + redactedValue, 1
+	}
+
+	statement, parameters := spans[auditStatementIndex], spans[auditParametersIndex]
+
+	sql, redacted := redactLiterals(csvValue([]byte(fields), statement))
+	if fields[statement[0]] == '"' {
+		sql = `"` + strings.ReplaceAll(sql, `"`, `""`) + `"`
+	}
+
+	list := fields[parameters[0]:parameters[1]]
+	if !slices.Contains(auditMarkers, list) {
+		list = redactedValue
+		redacted++
+	}
+
+	return fields[:statement[0]] + sql + "," + list + fields[parameters[1]:], redacted
+}
+
+// auditHead is an audit entry's fields before its statement, with the comma after
+// them, or nothing where one of them is quoted or they are fewer.
+func auditHead(fields string) string {
+	end := 0
+
+	for range auditStatementIndex {
+		at := strings.IndexByte(fields[end:], ',')
+		if at < 0 {
+			return ""
+		}
+
+		end += at + 1
+	}
+
+	if strings.Contains(fields[:end], `"`) {
+		return ""
+	}
+
+	return fields[:end]
 }
 
 // firstLine is text up to its first line break.

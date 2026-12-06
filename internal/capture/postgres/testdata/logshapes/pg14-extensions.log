@@ -1,0 +1,60 @@
+2026-12-06 11:58:48.221 UTC [171] LOG:  AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.t,SELECT * FROM t WHERE secret = 'secret-audit-simple',<none>,0
+2026-12-06 11:58:48.246 UTC [172] LOG:  AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.t,"SELECT id, 'secret-audit-quoted', '""q""' FROM t",<none>,2
+2026-12-06 11:58:48.267 UTC [173] LOG:  AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.t,"SELECT *
+	FROM t WHERE secret = 'secret-audit-multiline'",<none>,0
+2026-12-06 11:58:48.334 UTC [176] LOG:  AUDIT: SESSION,1,1,FUNCTION,DO,,,DO $$ BEGIN PERFORM count(*) FROM t WHERE secret = 'secret-audit-do'; END $$,<none>,0
+2026-12-06 11:58:48.335 UTC [176] LOG:  AUDIT: SESSION,1,2,READ,SELECT,TABLE,public.t,SELECT count(*) FROM t WHERE secret = 'secret-audit-do',<none>,1
+2026-12-06 11:58:48.355 UTC [177] LOG:  AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.t,SELECT * FROM t WHERE secret = $1 OR secret = $2 ,"secret-audit-param,""secret-audit,comma""",0
+2026-12-06 11:58:48.374 UTC [178] LOG:  AUDIT: SESSION,1,1,READ,SELECT,,,SELECT f('secret-audit-function'),<none>,1
+2026-12-06 11:58:49.456 UTC [180] LOG:  AUDIT: OBJECT,1,1,READ,SELECT,TABLE,public.t,SELECT * FROM t WHERE secret = 'secret-audit-object',<none>,0
+2026-12-06 11:58:49.456 UTC [180] LOG:  AUDIT: SESSION,1,1,READ,SELECT,TABLE,public.t,SELECT * FROM t WHERE secret = 'secret-audit-object',<none>,0
+2026-12-06 11:58:50.535 UTC [182] LOG:  AUDIT: SESSION,1,1,FUNCTION,EXECUTE,FUNCTION,cron.schedule,"SELECT cron.schedule('shape-job', '1 seconds', $$UPDATE t SET secret = 'secret-cron-command' WHERE id = 2$$)",<none>,0
+2026-12-06 11:58:50.538 UTC [182] LOG:  AUDIT: SESSION,1,2,WRITE,INSERT,TABLE,cron.job,"insert into cron.job (schedule, command, nodename, nodeport, database, username, active, jobname) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict on constraint jobname_username_uniq do update set schedule = EXCLUDED.schedule, command = EXCLUDED.command, database = EXCLUDED.database returning jobid","1 seconds,UPDATE t SET secret = 'secret-cron-command' WHERE id = 2,localhost,5432,postgres,postgres,t,shape-job",1
+2026-12-06 11:58:50.538 UTC [182] LOG:  AUDIT: SESSION,1,2,READ,SELECT,COMPOSITE TYPE,cron.job,"insert into cron.job (schedule, command, nodename, nodeport, database, username, active, jobname) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict on constraint jobname_username_uniq do update set schedule = EXCLUDED.schedule, command = EXCLUDED.command, database = EXCLUDED.database returning jobid","1 seconds,UPDATE t SET secret = 'secret-cron-command' WHERE id = 2,localhost,5432,postgres,postgres,t,shape-job",1
+2026-12-06 11:58:50.538 UTC [182] LOG:  AUDIT: SESSION,1,3,READ,SELECT,,,"SELECT cron.schedule('shape-job', '1 seconds', $$UPDATE t SET secret = 'secret-cron-command' WHERE id = 2$$)",<none>,1
+2026-12-06 11:58:50.563 UTC [183] LOG:  AUDIT: SESSION,1,1,FUNCTION,EXECUTE,FUNCTION,cron.schedule,"SELECT cron.schedule('shape-lines', '1 seconds', $$UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2$$)",<none>,0
+2026-12-06 11:58:50.564 UTC [183] LOG:  AUDIT: SESSION,1,2,WRITE,INSERT,TABLE,cron.job,"insert into cron.job (schedule, command, nodename, nodeport, database, username, active, jobname) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict on constraint jobname_username_uniq do update set schedule = EXCLUDED.schedule, command = EXCLUDED.command, database = EXCLUDED.database returning jobid","1 seconds,""UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2"",localhost,5432,postgres,postgres,t,shape-lines",1
+2026-12-06 11:58:50.564 UTC [183] LOG:  AUDIT: SESSION,1,2,READ,SELECT,COMPOSITE TYPE,cron.job,"insert into cron.job (schedule, command, nodename, nodeport, database, username, active, jobname) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict on constraint jobname_username_uniq do update set schedule = EXCLUDED.schedule, command = EXCLUDED.command, database = EXCLUDED.database returning jobid","1 seconds,""UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2"",localhost,5432,postgres,postgres,t,shape-lines",1
+2026-12-06 11:58:50.564 UTC [183] LOG:  AUDIT: SESSION,1,3,READ,SELECT,,,"SELECT cron.schedule('shape-lines', '1 seconds', $$UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2$$)",<none>,1
+2026-12-06 11:58:50.589 UTC [184] LOG:  AUDIT: SESSION,1,1,FUNCTION,EXECUTE,FUNCTION,cron.schedule,"SELECT cron.schedule('shape-fail', '1 seconds', $$SELECT 'secret-cron-fail'::int$$)",<none>,0
+2026-12-06 11:58:50.589 UTC [184] LOG:  AUDIT: SESSION,1,2,WRITE,INSERT,TABLE,cron.job,"insert into cron.job (schedule, command, nodename, nodeport, database, username, active, jobname) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict on constraint jobname_username_uniq do update set schedule = EXCLUDED.schedule, command = EXCLUDED.command, database = EXCLUDED.database returning jobid","1 seconds,SELECT 'secret-cron-fail'::int,localhost,5432,postgres,postgres,t,shape-fail",1
+2026-12-06 11:58:50.589 UTC [184] LOG:  AUDIT: SESSION,1,2,READ,SELECT,COMPOSITE TYPE,cron.job,"insert into cron.job (schedule, command, nodename, nodeport, database, username, active, jobname) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict on constraint jobname_username_uniq do update set schedule = EXCLUDED.schedule, command = EXCLUDED.command, database = EXCLUDED.database returning jobid","1 seconds,SELECT 'secret-cron-fail'::int,localhost,5432,postgres,postgres,t,shape-fail",1
+2026-12-06 11:58:50.589 UTC [184] LOG:  AUDIT: SESSION,1,3,READ,SELECT,,,"SELECT cron.schedule('shape-fail', '1 seconds', $$SELECT 'secret-cron-fail'::int$$)",<none>,1
+2026-12-06 11:58:52.507 UTC [160] LOG:  AUDIT: SESSION,1,1,WRITE,INSERT,TABLE,cron.job_run_details,"insert into cron.job_run_details (jobid, runid, database, username, command, status) values ($1,$2,$3,$4,$5,$6)","2,1,postgres,postgres,""UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2"",starting",1
+2026-12-06 11:58:52.508 UTC [160] LOG:  cron job 2 starting: UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2
+2026-12-06 11:58:52.513 UTC [160] LOG:  AUDIT: SESSION,3,1,WRITE,INSERT,TABLE,cron.job_run_details,"insert into cron.job_run_details (jobid, runid, database, username, command, status) values ($1,$2,$3,$4,$5,$6)","1,2,postgres,postgres,UPDATE t SET secret = 'secret-cron-command' WHERE id = 2,starting",1
+2026-12-06 11:58:52.514 UTC [160] LOG:  cron job 1 starting: UPDATE t SET secret = 'secret-cron-command' WHERE id = 2
+2026-12-06 11:58:52.516 UTC [160] LOG:  AUDIT: SESSION,5,1,WRITE,INSERT,TABLE,cron.job_run_details,"insert into cron.job_run_details (jobid, runid, database, username, command, status) values ($1,$2,$3,$4,$5,$6)","3,3,postgres,postgres,SELECT 'secret-cron-fail'::int,starting",1
+2026-12-06 11:58:52.517 UTC [160] LOG:  cron job 3 starting: SELECT 'secret-cron-fail'::int
+2026-12-06 11:58:52.525 UTC [185] LOG:  AUDIT: SESSION,1,1,WRITE,UPDATE,TABLE,public.t,"UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2",<none>,1
+2026-12-06 11:58:52.525 UTC [187] ERROR:  invalid input syntax for type integer: "secret-cron-fail" at character 8
+2026-12-06 11:58:52.525 UTC [187] STATEMENT:  SELECT 'secret-cron-fail'::int
+2026-12-06 11:58:52.525 UTC [186] LOG:  AUDIT: SESSION,1,1,WRITE,UPDATE,TABLE,public.t,UPDATE t SET secret = 'secret-cron-command' WHERE id = 2,<none>,1
+2026-12-06 11:58:52.526 UTC [160] LOG:  AUDIT: SESSION,14,1,WRITE,UPDATE,TABLE,cron.job_run_details,"update cron.job_run_details set status = $1, return_message = $2, end_time = $3 where runid = $4","failed,""ERROR:  invalid input syntax for type integer: """"secret-cron-fail""""
+	LINE 1: SELECT 'secret-cron-fail'::int
+	               ^
+	"",2026-12-06 11:58:52.526493+00,3",1
+2026-12-06 11:58:53.526 UTC [160] LOG:  AUDIT: SESSION,16,1,WRITE,INSERT,TABLE,cron.job_run_details,"insert into cron.job_run_details (jobid, runid, database, username, command, status) values ($1,$2,$3,$4,$5,$6)","2,4,postgres,postgres,""UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2"",starting",1
+2026-12-06 11:58:53.528 UTC [160] LOG:  cron job 2 starting: UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2
+2026-12-06 11:58:53.531 UTC [160] LOG:  AUDIT: SESSION,18,1,WRITE,INSERT,TABLE,cron.job_run_details,"insert into cron.job_run_details (jobid, runid, database, username, command, status) values ($1,$2,$3,$4,$5,$6)","1,5,postgres,postgres,UPDATE t SET secret = 'secret-cron-command' WHERE id = 2,starting",1
+2026-12-06 11:58:53.532 UTC [160] LOG:  cron job 1 starting: UPDATE t SET secret = 'secret-cron-command' WHERE id = 2
+2026-12-06 11:58:53.533 UTC [160] LOG:  AUDIT: SESSION,20,1,WRITE,INSERT,TABLE,cron.job_run_details,"insert into cron.job_run_details (jobid, runid, database, username, command, status) values ($1,$2,$3,$4,$5,$6)","3,6,postgres,postgres,SELECT 'secret-cron-fail'::int,starting",1
+2026-12-06 11:58:53.533 UTC [160] LOG:  cron job 3 starting: SELECT 'secret-cron-fail'::int
+2026-12-06 11:58:53.538 UTC [190] ERROR:  invalid input syntax for type integer: "secret-cron-fail" at character 8
+2026-12-06 11:58:53.538 UTC [190] STATEMENT:  SELECT 'secret-cron-fail'::int
+2026-12-06 11:58:53.540 UTC [160] LOG:  AUDIT: SESSION,26,1,WRITE,UPDATE,TABLE,cron.job_run_details,"update cron.job_run_details set status = $1, return_message = $2, end_time = $3 where runid = $4","failed,""ERROR:  invalid input syntax for type integer: """"secret-cron-fail""""
+	LINE 1: SELECT 'secret-cron-fail'::int
+	               ^
+	"",2026-12-06 11:58:53.540199+00,6",1
+2026-12-06 11:58:53.541 UTC [188] LOG:  AUDIT: SESSION,1,1,WRITE,UPDATE,TABLE,public.t,"UPDATE t
+	SET secret = 'secret-cron-lines' WHERE id = 2",<none>,1
+2026-12-06 11:58:53.542 UTC [189] LOG:  AUDIT: SESSION,1,1,WRITE,UPDATE,TABLE,public.t,UPDATE t SET secret = 'secret-cron-command' WHERE id = 2,<none>,1
