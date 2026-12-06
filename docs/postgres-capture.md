@@ -426,10 +426,23 @@ the values in statements and quoted values replaced (see *What leaves the databa
 whichever log format the capture reads (jsonlog, then csvlog, then stderr); the
 entry's level decides. The file holds those entries alone, with no header line,
 so it reads as the server's own log. It is therefore empty both when nothing was
-logged and when the log could not be read: `pg_metadata.txt`'s `log_access`
-says which. An empty file stays in the bundle and is not uploaded. Like the
-other log tails it stops copying at 32 MB, keeping the window's first errors,
-but nothing in the file says it did. The levels are matched by their English
+logged and when the log could not be read, and an empty file stays in the bundle
+and is not uploaded. Like the other log tails it stops copying at 32 MB, keeping
+the window's first errors. What the other log files' headers say, the run's
+summary line for this file says instead, on the console and in the agent log:
+
+```
+pg_errors.txt written (370/370 samples); 0 log entries copied; empty file, not uploaded
+pg_errors.txt written (12/12 samples); log file not read (cannot open /var/lib/postgresql/data/log/postgresql-2026-12-03_111123.log); empty file, not uploaded
+pg_errors.txt written (360/360 samples); 81234 log entries copied, size limit of 32 MB reached, later entries not copied; …
+```
+
+It gives the entries copied (only where the log was read), why the log was not
+read and in how many samples (`cannot open <path>`, `log file not found`,
+`logging_collector is off`, `log settings not read`), the 32 MB limit, the log
+skipped unread when more than 16 MB arrived between two reads, the times the log
+file was truncated while read, the entries cut at 256 KB, and the unfinished
+lines dropped at a gap or at the window's end. The levels are matched by their English
 names, as the other log tails match theirs, so a server writing translated
 stderr messages leaves the file empty.
 
@@ -1074,8 +1087,9 @@ to read it carries a `reason=` — `collector_off`, `unresolved`, `unreadable` o
 `matched=` key at all**. That absence is deliberate. `matched=0` means the log
 was read and held no event; a `reason=` means there was nothing to read, and
 there is no zero for a report to render as "no deadlocks occurred".
-`pg_errors.txt`, which has no header lines, cannot draw this distinction: read
-an empty one beside `pg_metadata.txt`'s `log_access`.
+`pg_errors.txt`, which has no header lines, cannot draw this distinction in the
+file: the run's summary line for it does (above), as does `pg_metadata.txt`'s
+`log_access`.
 
 A matched record is written on the first sample after the log proves it has
 ended. In the stderr format that proof is the next record's `log_line_prefix`:

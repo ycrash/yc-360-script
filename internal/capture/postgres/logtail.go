@@ -727,6 +727,9 @@ type logTail struct {
 	// only the log's entries.
 	noHeaders bool
 
+	// summary adds up every block written, for a file with no header line to say it.
+	summary TailSummary
+
 	settings     logSettings
 	haveSettings bool
 
@@ -1001,6 +1004,10 @@ func (t *logTail) writeReasonBlock(w io.Writer, sc SampleContext) error {
 		fields = append(fields, headerField{"error", source.err})
 	}
 
+	t.summary.UnreadSamples++
+	t.summary.NotRead = source.reason
+	t.summary.NotReadPath = source.path
+
 	// bytes=0, not omitted: absent bytes= is the window's own preamble/closing-block
 	// signature.
 	fields = append(fields, headerField{"bytes", "0"})
@@ -1070,6 +1077,19 @@ func (t *logTail) writeReadBlock(w io.Writer, sc SampleContext, read *tailRead, 
 	fields = append(fields, headerField{"bytes", strconv.Itoa(len(body))})
 
 	t.announced = true
+
+	t.summary.Read = true
+	t.summary.Entries += read.matched
+	t.summary.SkippedBytes += read.skipped
+	t.summary.EntriesCut += read.eventsTruncated
+
+	if read.truncated {
+		t.summary.Truncations++
+	}
+
+	if read.carryDropped {
+		t.summary.LinesDropped++
+	}
 
 	return t.writeBlock(w, fields, body, sc.At)
 }

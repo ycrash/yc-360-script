@@ -645,7 +645,8 @@ var errorsGoldenWrites = []string{
 }
 
 func TestErrorsGoldenFull(t *testing.T) {
-	results := runLogGoldenWindow(t, NewErrors(), logFormatStderr,
+	collector := NewErrors()
+	results := runLogGoldenWindow(t, collector, logFormatStderr,
 		priorTraffic, errorsGoldenWrites, 30*time.Second, logGoldenClock(t, 3))
 
 	require.Equal(t, StatusComplete, results[0].Status)
@@ -660,14 +661,24 @@ func TestErrorsGoldenFull(t *testing.T) {
 	assert.NotContains(t, artifact, "WARNING:", "below the three levels")
 
 	assert.Equal(t, bloatGolden(t, "pg_errors_full.txt"), artifact)
+
+	assert.Equal(t, TailSummary{Read: true, Entries: 4}, collector.Summary(),
+		"the four entries the file holds, read in every sample and the drain")
 }
 
 func TestErrorsUnreadableLogLeavesTheFileEmpty(t *testing.T) {
-	results := runRemoteGoldenWindow(t, NewErrors(), 30*time.Second, logGoldenClock(t, 3))
+	collector := NewErrors()
+	results := runRemoteGoldenWindow(t, collector, 30*time.Second, logGoldenClock(t, 3))
 
 	require.Equal(t, StatusComplete, results[0].Status)
 
-	assert.Empty(t, artifactText(t, results[0]), "no entry was read, and no line says why")
+	assert.Empty(t, artifactText(t, results[0]), "no entry was read, and no line in the file says why")
+
+	assert.Equal(t, TailSummary{
+		UnreadSamples: 3,
+		NotRead:       reasonUnreadable,
+		NotReadPath:   "/var/lib/postgresql/18/docker/log/postgresql-2026-08-15_000000.log",
+	}, collector.Summary(), "the summary does")
 }
 
 func TestErrorsRedactionReplacesEveryValueTheMeasuredErrorsQuote(t *testing.T) {

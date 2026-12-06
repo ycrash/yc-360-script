@@ -47,6 +47,10 @@ func (e *Errors) WriteClosing(w io.Writer, s SampleContext) error {
 	return e.tail.writeClosing(w, s)
 }
 
+// Summary is what the tail did across the window, since the file has no header line
+// to say it.
+func (e *Errors) Summary() TailSummary { return e.tail.summarize() }
+
 // errorMatch takes every entry logged at ERROR, FATAL or PANIC, with the rest of its
 // event, less what pg_deadlocks.txt and pg_timeouts.txt already copy: no event is
 // written twice. The levels are the English keywords every tail reads.

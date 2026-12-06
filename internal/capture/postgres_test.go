@@ -797,8 +797,9 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 	}
 
 	assert.NotContains(t, byDT, pgDTErrors, "an empty pg_errors.txt is not sent")
-	assert.Regexp(t, `pg_errors\.txt written \(0/1 samples\); postgres connect failed: [^|]*; empty, not uploaded`, result.Msg)
-	assert.Equal(t, 1, strings.Count(result.Msg, "; empty, not uploaded"), "only pg_errors.txt can be empty")
+	assert.Regexp(t, `pg_errors\.txt written \(0/1 samples\); postgres connect failed: [^|;]*; empty file, not uploaded`, result.Msg,
+		"a tail that never sampled adds nothing to the connection's own failure")
+	assert.Equal(t, 1, strings.Count(result.Msg, "; empty file, not uploaded"), "only pg_errors.txt can be empty")
 
 	for _, name := range postgresArtifactFiles {
 		assert.Contains(t, result.Msg, name+" written",
@@ -856,7 +857,8 @@ func TestPostgresCaptureUploadsAnErrorsFileOnlyWhenItHoldsEntries(t *testing.T) 
 
 	entry := "2026-12-03 11:13:05.123 UTC [4711] ERROR:  division by zero\n"
 
-	result, err := task.uploadArtifacts([]postgres.ArtifactResult{errorsArtifact(""), errorsArtifact(entry)}, postgres.Metadata{})
+	result, err := task.uploadArtifacts([]postgres.ArtifactResult{errorsArtifact(""), errorsArtifact(entry)},
+		postgres.Metadata{}, postgres.TailSummary{Read: true, Entries: 1})
 	require.NoError(t, err)
 
 	uploads := srv.Requests()
@@ -868,7 +870,8 @@ func TestPostgresCaptureUploadsAnErrorsFileOnlyWhenItHoldsEntries(t *testing.T) 
 	assert.Equal(t, entry, string(body), "the log's entries alone")
 
 	assert.True(t, result.Ok, "an empty errors file is no failed upload")
-	assert.Contains(t, result.Msg, "pg_errors.txt written (1/1 samples); empty, not uploaded")
+	assert.Contains(t, result.Msg, "pg_errors.txt written (1/1 samples); 1 log entry copied; empty file, not uploaded",
+		"the line says what the tail did, and that the empty file stayed behind")
 	assert.Empty(t, srv.Violations())
 }
 

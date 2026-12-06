@@ -153,6 +153,18 @@ func (h *tailHarness) next() textBlock {
 	return blocks[0]
 }
 
+// nextText is one sample as written, for a tail with no header lines.
+func (h *tailHarness) nextText() string {
+	h.t.Helper()
+
+	h.index++
+
+	var buf bytes.Buffer
+	require.NoError(h.t, h.collector.Sample(context.Background(), h.q, &buf, h.sampleContext()))
+
+	return buf.String()
+}
+
 func (h *tailHarness) drain() []textBlock {
 	h.t.Helper()
 
