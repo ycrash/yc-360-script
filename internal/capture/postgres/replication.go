@@ -114,10 +114,14 @@ const sendersSQL = `SELECT pid,
 FROM pg_catalog.pg_stat_replication
 ORDER BY pid`
 
-// Shared by every version; casts datoid, xmin, catalog_xmin and the two LSN
-// columns to text for sendersSQL's pgx scan-plan reason. pg_current_wal_lsn()
-// raises during recovery and would cost the whole statement, so a standby measures
-// retained_bytes against the WAL it has received. numeric, so cast to text too.
+// walPositionSQL is the server's WAL position. A standby cannot call pg_current_wal_lsn(),
+// and the WAL it has received is behind what it replayed after a restart, so it takes the greater.
+const walPositionSQL = `CASE WHEN pg_is_in_recovery()
+                            THEN greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())
+                            ELSE pg_current_wal_lsn() END`
+
+// Shared by every version; casts datoid, xmin, catalog_xmin, the two LSN columns and
+// pg_wal_lsn_diff's numeric to text for sendersSQL's pgx scan-plan reason.
 const stableSlotsSelect = `SELECT s.slot_name::text,
        s.plugin::text,
        s.slot_type::text,
@@ -129,8 +133,7 @@ const stableSlotsSelect = `SELECT s.slot_name::text,
        s.xmin::text,
        s.catalog_xmin::text,
        s.restart_lsn::text,
-       pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()
-                            ELSE pg_current_wal_lsn() END,
+       pg_wal_lsn_diff(` + walPositionSQL + `,
                        s.restart_lsn)::text,
        s.confirmed_flush_lsn::text,
        s.wal_status::text,
@@ -376,7 +379,7 @@ func senderCells(rows []senderRow) [][]string {
 
 // slotRow: pointer fields' NULLs are meaningful - plugin/datoid/database/
 // confirmed_flush_lsn are NULL by definition for a physical slot; safe_wal_size is NULL cluster-wide while max_slot_wal_keep_size sits at its -1 default.
-// retained_bytes is NULL with restart_lsn, and on a standby that isn't streaming.
+// retained_bytes is NULL only with restart_lsn.
 type slotRow struct {
 	slotName          string
 	plugin            *string

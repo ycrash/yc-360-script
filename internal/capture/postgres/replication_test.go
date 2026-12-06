@@ -715,10 +715,21 @@ func TestReplicationRetainedBytesEmptyWithoutRestartLSNAndZeroIsAReading(t *test
 }
 
 func TestReplicationRetainedBytesSurvivesAStandby(t *testing.T) {
-	assert.Contains(t, slotsSQL, "CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()")
-	assert.Contains(t, slotsSQL, "ELSE pg_current_wal_lsn() END")
-	assert.NotContains(t, slotsSQL, "pg_wal_lsn_diff(pg_current_wal_lsn()",
-		"pg_current_wal_lsn() raises during recovery, which would cost a standby its whole slots block")
+	assert.Contains(t, walPositionSQL, "CASE WHEN pg_is_in_recovery()")
+	assert.Contains(t, walPositionSQL, "THEN greatest(",
+		"a standby measures from the greater of the WAL received and replayed")
+	assert.Contains(t, walPositionSQL, "pg_last_wal_receive_lsn()")
+	assert.Contains(t, walPositionSQL, "pg_last_wal_replay_lsn()")
+	assert.Contains(t, walPositionSQL, "ELSE pg_current_wal_lsn() END",
+		"pg_current_wal_lsn() raises during recovery, so a primary alone calls it")
+
+	for name, sql := range map[string]string{
+		"slotsSQL": slotsSQL, "m3SlotsSQL": m3SlotsSQL, "m3SendersSQL": m3SendersSQL,
+	} {
+		assert.Contains(t, sql, "pg_wal_lsn_diff("+walPositionSQL+",", "%s measures from the same WAL position", name)
+		assert.Equal(t, 1, strings.Count(sql, "pg_current_wal_lsn()"),
+			"%s: pg_current_wal_lsn() only inside the position's primary branch", name)
+	}
 }
 
 func TestReplicationStatementsAreOrderedOnAKeyAndUncapped(t *testing.T) {

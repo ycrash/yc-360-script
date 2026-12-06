@@ -695,8 +695,11 @@ closing one:
 - `pg_replication.txt` — the WAL senders, and the replication slots with
   `retained_bytes`, the WAL each slot holds back. On a primary that is measured
   from `pg_current_wal_lsn()`. A standby cannot call that, so there it is
-  measured from the WAL received so far, `pg_last_wal_receive_lsn()`, and it is
-  empty on a standby that is not streaming.
+  measured from the greater of the WAL received and the WAL replayed
+  (`pg_last_wal_receive_lsn()`, `pg_last_wal_replay_lsn()`): after the standby
+  restarts, the WAL received is behind what it has already replayed until the
+  primary writes again, and there is none until it streams. On a primary and a
+  standby alike, the column is empty only for a slot with no `restart_lsn`.
 - `pg_nondefault_settings.txt` — every setting not at its built-in default, with
   passwords replaced (see *What leaves the database*).
 - `pg_memory.txt` — `pg_shmem_allocations`, the server's shared memory by

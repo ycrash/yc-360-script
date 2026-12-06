@@ -14,9 +14,7 @@ const m3SendersSQL = `SELECT pid,
        host(client_addr)                                       AS client_addr,
        state,
        extract(epoch FROM replay_lag)::float8                  AS replay_lag_seconds,
-       pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery()
-                            THEN greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())
-                            ELSE pg_current_wal_lsn() END,
+       pg_wal_lsn_diff(` + walPositionSQL + `,
                        replay_lsn)                             AS lag_bytes
   FROM pg_catalog.pg_stat_replication
  ORDER BY pid`
@@ -67,9 +65,7 @@ var m3WALReceiverColumns = []column{
 // m3SlotsSQL reads each replication slot and the WAL it holds back, measured on a
 // standby as m3SendersSQL measures lag.
 const m3SlotsSQL = `SELECT slot_name, slot_type, active, wal_status,
-       pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery()
-                            THEN greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())
-                            ELSE pg_current_wal_lsn() END,
+       pg_wal_lsn_diff(` + walPositionSQL + `,
                        restart_lsn)                            AS retained_bytes
   FROM pg_catalog.pg_replication_slots
  ORDER BY slot_name`
