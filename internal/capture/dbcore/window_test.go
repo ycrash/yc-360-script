@@ -141,6 +141,23 @@ func TestWindowWritesTheEnginesNameAndLocationOnEveryHeader(t *testing.T) {
 	assert.True(t, conn.closed)
 }
 
+func TestWindowWritesNoLineIntoAFileWithNoHeaders(t *testing.T) {
+	conn := &fakeQuerier{}
+	engine := testEngine(func(context.Context) (*fakeQuerier, Closer, error) { return conn, conn, nil })
+
+	results := runTestWindow(t, engine, fakeCollector{
+		artifact: Artifact{Name: "t_plain", FileName: "t_plain.txt", Scope: "cluster", Schedule: StartEnd(), NoHeaders: true},
+		err:      errors.New("denied for s3cret"),
+	})
+
+	content, err := os.ReadFile("t_plain.txt")
+	require.NoError(t, err)
+	assert.Empty(t, string(content), "no preamble, sample-error block or closing block")
+
+	assert.Equal(t, StatusPartial, results[0].Status, "the outcome is still reported, outside the file")
+	assert.Equal(t, "denied for <redacted>", results[0].Err)
+}
+
 func TestWindowDialsAgainOnlyAfterARefusedSlot(t *testing.T) {
 	dials := 0
 	slotRefused := errors.New("too many connections")

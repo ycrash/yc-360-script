@@ -630,6 +630,7 @@ func TestErrorsArtifact(t *testing.T) {
 	assert.Equal(t, "cluster", artifact.Scope)
 	assert.Equal(t, formatText, artifact.Format, "the body is the server's log bytes")
 	assert.Equal(t, Every(DefaultLogTailInterval), artifact.Schedule, "the other tails' 10s poll")
+	assert.True(t, artifact.NoHeaders, "the file holds the log's entries alone")
 
 	var _ Collector = NewErrors()
 	var _ Closing = NewErrors()
@@ -651,23 +652,22 @@ func TestErrorsGoldenFull(t *testing.T) {
 
 	artifact := artifactText(t, results[0])
 
-	assert.Contains(t, artifact, "matched_by=severity", "by level, where the other tails match by code or message")
+	for line := range strings.SplitSeq(artifact, "\n") {
+		assert.False(t, strings.HasPrefix(line, "#"), "no header line, only the log's entries: %s", line)
+	}
+
 	assert.NotContains(t, artifact, "statement timeout", "pg_timeouts.txt's")
 	assert.NotContains(t, artifact, "WARNING:", "below the three levels")
 
 	assert.Equal(t, bloatGolden(t, "pg_errors_full.txt"), artifact)
 }
 
-func TestErrorsGoldenUnreadable(t *testing.T) {
+func TestErrorsUnreadableLogLeavesTheFileEmpty(t *testing.T) {
 	results := runRemoteGoldenWindow(t, NewErrors(), 30*time.Second, logGoldenClock(t, 3))
 
 	require.Equal(t, StatusComplete, results[0].Status)
 
-	artifact := artifactText(t, results[0])
-
-	assert.NotContains(t, artifact, "matched=", "no count beside a log that was never read")
-
-	assert.Equal(t, bloatGolden(t, "pg_errors_unreadable.txt"), artifact)
+	assert.Empty(t, artifactText(t, results[0]), "no entry was read, and no line says why")
 }
 
 func TestErrorsRedactionReplacesEveryValueTheMeasuredErrorsQuote(t *testing.T) {

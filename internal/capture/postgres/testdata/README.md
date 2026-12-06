@@ -592,25 +592,25 @@ The goldens:
   `pg_stat_database.deadlocks` counter is a substitute for deadlocks in Mode R;
   **nothing anywhere counts timeouts.**
 - `pg_errors_full.txt` — the fourth log tail, uploading under `dt=pgErrors`,
-  proposed and unconfirmed. The events are measured from the matrix's
+  proposed and unconfirmed. **The log's entries alone, with no header line:** no
+  preamble, sample block or closing block (`Artifact.NoHeaders`), so the file
+  reads as the server's own log. The events are measured from the matrix's
   postgres:18 container on 2026-09-27: a unique violation with its `DETAIL` and
   `STATEMENT` lines, a `FATAL` at connection, a client's cancel (`57014`, like a
   statement timeout) and a `NOWAIT` refusal (`55P03`, like a lock timeout).
   Between them sit a statement timeout, which this file leaves to
-  `pg_timeouts.txt`, a `WARNING`, below the three levels, and `LOG` lines.
-  **`matched_by=severity` on every sample:** the entry's level decides, and the
-  deadlock and timeout matchers are run as their own tails run them to exclude
-  what they take, so no event is in two files. The client's cancel is held from
-  sample 3 to the drain: on stderr only the next entry proves where one ends.
+  `pg_timeouts.txt`, a `WARNING`, below the three levels, and `LOG` lines. The
+  entry's level decides, and the deadlock and timeout matchers are run as their
+  own tails run them to exclude what they take, so no event is in two files.
   **Redacted as `pg_deadlocks.txt` is**, plus the values an error quotes: the
   unique violation's `DETAIL` becomes `Key (id)=(<redacted>) already exists.`
-  and every `STATEMENT:` line `<redacted>`, so `redacted=2` in sample 2 and in
-  the drain, and `redacted=0` beside the `FATAL`, which quotes a database's
-  name — a name, and kept. Values in an error's message are found by a list of
-  known English message shapes (`invalid input syntax for type integer: "…"`
-  and the like), because PostgreSQL quotes names and values alike.
-- `pg_errors_unreadable.txt` — the remote regime, three samples with
-  `reason=unreadable` and no `matched=` anywhere, as the other tails.
+  and the values in every `STATEMENT:` line `<redacted>`; the `FATAL` quotes a
+  database's name — a name, and kept. Values in an error's message are found by
+  a list of known English message shapes (`invalid input syntax for type
+  integer: "…"` and the like), because PostgreSQL quotes names and values alike.
+  A log that cannot be read leaves the file empty, which
+  `TestErrorsUnreadableLogLeavesTheFileEmpty` pins without a golden; an empty
+  file is not uploaded.
 
 ## Reader requirements
 

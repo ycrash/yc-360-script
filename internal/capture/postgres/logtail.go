@@ -723,6 +723,10 @@ type logTail struct {
 	// events verbatim.
 	redaction *logRedaction
 
+	// noHeaders writes each block's body without its header line, so the file holds
+	// only the log's entries.
+	noHeaders bool
+
 	settings     logSettings
 	haveSettings bool
 
@@ -950,8 +954,10 @@ func (t *logTail) readDrain() (*tailRead, bool) {
 func (t *logTail) writeBlock(w io.Writer, fields []headerField, body []byte, at time.Time) error {
 	var block bytes.Buffer
 
-	if err := writeBlockHeaderFormat(&block, t.name, t.scope, formatText, fields, at); err != nil {
-		return err
+	if !t.noHeaders {
+		if err := writeBlockHeaderFormat(&block, t.name, t.scope, formatText, fields, at); err != nil {
+			return err
+		}
 	}
 
 	block.Write(body)

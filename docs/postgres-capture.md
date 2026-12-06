@@ -411,8 +411,8 @@ its 5s limit or that ran out the agent's own time, and `TRUNCATED` for a plan
 cut at its size cap. A block with nothing to show by design — a view the role
 may not read, an extension that is not created — is `OK` and says why with
 `reason=`. The rest of each file, and the files read once and copied from the
-log, keep one header line; `pg_metadata.txt` records the `target_id` in its
-target block.
+log, keep one header line, except `pg_errors.txt`, which has none;
+`pg_metadata.txt` records the `target_id` in its target block.
 
 Copied from the server's log every 10 seconds, where the log is readable (see
 *Where to run it*): `pg_deadlocks.txt`, `pg_timeouts.txt`,
@@ -423,13 +423,15 @@ Copied from the server's log every 10 seconds, where the log is readable (see
 it copy, so no entry is in two files. Each comes with the lines that belong to it
 — `DETAIL`, `HINT`, `QUERY`, `CONTEXT`, `STATEMENT` — as the server wrote them,
 the values in statements and quoted values replaced (see *What leaves the database*), in
-whichever log format the capture reads (jsonlog, then csvlog, then stderr), and
-its blocks say `matched_by=severity`: the entry's level decides.
-Like the other log tails it records where the log could not be read with a
-`reason=` and no `matched=`, and stops copying at 32 MB, keeping the window's
-first errors. The levels are matched by their English names, as the other log
-tails match theirs, so a server writing translated stderr messages reads
-`matched=0`.
+whichever log format the capture reads (jsonlog, then csvlog, then stderr); the
+entry's level decides. The file holds those entries alone, with no header line,
+so it reads as the server's own log. It is therefore empty both when nothing was
+logged and when the log could not be read: `pg_metadata.txt`'s `log_access`
+says which. An empty file stays in the bundle and is not uploaded. Like the
+other log tails it stops copying at 32 MB, keeping the window's first errors,
+but nothing in the file says it did. The levels are matched by their English
+names, as the other log tails match theirs, so a server writing translated
+stderr messages leaves the file empty.
 
 ## Which database to name
 
@@ -533,7 +535,8 @@ would be refused, so no refusal is written into your server log on every sample,
 and the block says `reason=permission_denied`, so nothing is silently missing.
 `pg_capacity.txt`'s WAL block is one: `pg_ls_waldir()` needs `pg_monitor`. The
 log tails are another, and say more: without the grant they cannot find the log
-at all, so they say `reason=unresolved`.
+at all, so they say `reason=unresolved` (`pg_errors.txt`, which has no header
+line, is left empty).
 
 `pg_replication.txt` is the first exception and it is worth understanding before
 reading one. `pg_stat_replication` does not refuse a least-privilege role — it
@@ -693,7 +696,7 @@ bounds the volume, not the sensitivity. The log tails replace the values, below.
 **`pg_deadlocks.txt`, `pg_timeouts.txt`, `pg_errors.txt` and `pg_explain.txt`
 have their values replaced** with `<redacted>`, in stderr, csvlog and jsonlog
 alike, and each block that carries captured text counts the replacements as
-`redacted=`, `0` included. An entry the agent cannot split into its fields is
+`redacted=`, `0` included (`pg_errors.txt` has no header lines, so no count). An entry the agent cannot split into its fields is
 replaced whole, never dropped. What goes and what stays:
 
 - **Statements keep their shape and lose their values.** Every `STATEMENT:` and
@@ -1031,8 +1034,9 @@ it, so their formats are shared and none of them changes here.
 Measured on PostgreSQL 14 through 18: the data directory is `0700`, the log
 directory inside it is `0700`, every log file is `0600`, and
 `log_file_mode = 0600`. A dedicated service account reads none of it, so an agent
-sitting on the database host reports `log_access=none` and all four log
-artifacts say `reason=unreadable` with the path they could not open. That is why the field
+sitting on the database host reports `log_access=none`, three of the four log
+artifacts say `reason=unreadable` with the path they could not open, and
+`pg_errors.txt` is empty. That is why the field
 is named for the experiment it runs — opening the file the server named — and not
 for a location it never tested.
 
@@ -1062,13 +1066,16 @@ cannot name, so the agent refuses to guess at it. Every log artifact reports
 PGDG RPM packaging and the official containers run the collector, and are
 deployments 1–3 territory.
 
-Whichever you get, the artifact says which: every block carries `log_access=`
+Whichever you get, the artifact says which: every block of `pg_deadlocks.txt`,
+`pg_timeouts.txt` and `pg_checkpoint_log.txt` carries `log_access=`
 (`direct`, `none` or `unknown`) and `log_resolved_by=`, and where there is no log
 to read it carries a `reason=` — `collector_off`, `unresolved`, `unreadable` or
 `settings_unread` — and **no
 `matched=` key at all**. That absence is deliberate. `matched=0` means the log
 was read and held no event; a `reason=` means there was nothing to read, and
 there is no zero for a report to render as "no deadlocks occurred".
+`pg_errors.txt`, which has no header lines, cannot draw this distinction: read
+an empty one beside `pg_metadata.txt`'s `log_access`.
 
 A matched record is written on the first sample after the log proves it has
 ended. In the stderr format that proof is the next record's `log_line_prefix`:

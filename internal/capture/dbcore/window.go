@@ -185,6 +185,10 @@ type Artifact struct {
 	// Version is the file's format version, v= on each of its blocks. Zero is
 	// DefaultArtifactVersion.
 	Version int
+
+	// NoHeaders makes the file hold only what its collector writes: the window writes
+	// no preamble, closing block or sample-error block into it.
+	NoHeaders bool
 }
 
 // Periodic reports a periodic file, whose sample blocks carry capture and sample lines.
@@ -631,6 +635,11 @@ func (w *Window[Q, E]) openArtifacts(results []ArtifactResult, sampleCtx SampleC
 		}
 		results[i].File = file
 
+		if artifact.NoHeaders {
+			w.writeOpening(&results[i], w.Collectors[i], sampleCtx)
+			continue
+		}
+
 		fields := append(w.location(sampleCtx), []HeaderField{
 			{"status", "started"},
 			{"window", WindowSeconds(w.Duration)},
@@ -715,7 +724,7 @@ func (w *Window[Q, E]) closeArtifacts(results []ArtifactResult, owner []*connect
 	at := w.clock()
 
 	for i := range results {
-		if !results[i].writable() {
+		if !results[i].writable() || results[i].Artifact.NoHeaders {
 			continue
 		}
 
@@ -907,6 +916,9 @@ func (w *Window[Q, E]) writeSampleError(result *ArtifactResult, sampleCtx Sample
 	result.Err = w.errorText(sampleErr)
 
 	artifact := result.Artifact
+	if artifact.NoHeaders {
+		return
+	}
 
 	var err error
 

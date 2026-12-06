@@ -7,7 +7,8 @@ import (
 
 // Errors copies every entry the server logged at ERROR, FATAL or PANIC during the
 // window, less what pg_deadlocks.txt and pg_timeouts.txt copy, with the values in its
-// statements and the values an entry quotes replaced.
+// statements and the values an entry quotes replaced. The file holds those entries
+// alone, with no header line, so it reads as the server's own log.
 type Errors struct {
 	tail logTail
 }
@@ -16,6 +17,7 @@ type Errors struct {
 func NewErrors() *Errors {
 	tail := newLogTail("pg_errors", errorMatch)
 	tail.redaction = &logRedaction{}
+	tail.noHeaders = true
 
 	return &Errors{tail: tail}
 }
@@ -32,6 +34,8 @@ func (*Errors) Artifact() Artifact {
 		Connection: ConnectionNormal,
 
 		SampleBudget: LogDrainBudget,
+
+		NoHeaders: true,
 	}
 }
 

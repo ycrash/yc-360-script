@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -390,6 +391,14 @@ func (p *PostgresCapture) uploadArtifacts(artifacts []postgres.ArtifactResult, c
 			continue
 		}
 
+		// A file with no header lines is empty when nothing was read into it. The
+		// upload helper skips an empty file as a failure; here it is not one.
+		if artifact.Artifact.NoHeaders && fileEmpty(artifact.File) {
+			messages = append(messages, summary+"; empty, not uploaded")
+
+			continue
+		}
+
 		msg, uploaded := PostData(p.Endpoint(), dt, artifact.File)
 		if !uploaded {
 			ok = false
@@ -403,6 +412,12 @@ func (p *PostgresCapture) uploadArtifacts(artifacts []postgres.ArtifactResult, c
 	}
 
 	return Result{Msg: strings.Join(messages, " | "), Ok: ok}, nil
+}
+
+func fileEmpty(file *os.File) bool {
+	info, err := file.Stat()
+
+	return err == nil && info.Size() == 0
 }
 
 // postgresArtifactSummary gives pg_metadata.txt a reading rather than a sample

@@ -282,9 +282,14 @@ func TestEveryShippedGoldenDeclaresOneFormat(t *testing.T) {
 	for _, path := range entries {
 		name := filepath.Base(path)
 
+		// pg_errors.txt holds the log's entries alone, with no block header.
+		if strings.HasPrefix(name, "pg_errors_") {
+			continue
+		}
+
 		t.Run(name, func(t *testing.T) {
 			want := "format=csv"
-			for _, prefix := range []string{"pg_deadlocks_", "pg_timeouts_", "pg_checkpoint_log_", "pg_errors_", "pg_explain_"} {
+			for _, prefix := range []string{"pg_deadlocks_", "pg_timeouts_", "pg_checkpoint_log_", "pg_explain_"} {
 				if strings.HasPrefix(name, prefix) {
 					want = "format=text"
 				}

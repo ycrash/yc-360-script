@@ -108,9 +108,11 @@ func TestAnM3CycleRunsTheDatabaseCaptureTheServerAsksFor(t *testing.T) {
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
 
 	deepDive := uploadsTo(srv, fakeserver.Receiver)
-	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks", "pgErrors"} {
+	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks"} {
 		assert.Equal(t, 1, deepDive[dt], "the deep dive uploads %s once", dt)
 	}
+
+	assert.Zero(t, deepDive["pgErrors"], "pg_errors.txt holds only log entries, and with no connection none was read")
 
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "and finishes with yc-fin")
 	assert.Empty(t, srv.Violations(), "the password reaches the server nowhere, and every request is as the server expects")
