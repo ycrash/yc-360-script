@@ -221,7 +221,9 @@ of the plan itself counts: the same text in the statement, or in a string one of
 the plan's expressions holds, names no identifier. With
 neither, the plan is written with `reason=no_query_identifier`. Only
 `auto_explain` plans are copied; `log_min_duration_statement`'s own `duration:`
-lines are not. A shape attempted after the
+lines are not. A plan the server is still writing when a sample reads the log is
+read whole by the next sample; the window's last read writes the whole lines it
+has and says `carry_dropped=true` for a line left unfinished. A shape attempted after the
 fifth with no logged plan is written with `reason=plan_limit_reached`, and each
 sample's summary counts those as `candidates_skipped_limit=`. Five in the order
 shapes are first seen is a real limit on a database with many shapes: the first
@@ -1556,7 +1558,9 @@ that value opens (`invalid input syntax for type integer: "<redacted>`). The sam
 is done for a record flushed with `partial_event=true` while the server was
 still writing it: its last message or `DETAIL` is read as cut when a quote or a
 parenthesis in it has no partner yet. csvlog
-and jsonlog records carry their own end and are not held this way. Nothing is
+and jsonlog records carry their own end and are not held this way. In csvlog, text
+that does not parse as a record, such as the end of one that began before the
+tail's first read, is skipped up to the next record, with `carry_dropped=true`. Nothing is
 lost and nothing is written twice; which sample a record appears in is governed
 by what the server logged after it, not by when it happened.
 

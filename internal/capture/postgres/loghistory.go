@@ -552,7 +552,7 @@ func readEntries(file io.ReaderAt, from, to int64, format logFormat, redaction e
 // csvRecords splits data into csvlog records, skipping and counting a stretch that does not
 // parse up to the next line that opens one, or else returning it as pending.
 func csvRecords(data []byte, read *tailRead) (events [][]byte, pending []byte, firstUnparsed bool, unreadable int) {
-	complete, _ := splitAtLastLine(data)
+	complete := completeLines(data)
 
 	for from := 0; ; {
 		var unparsed int

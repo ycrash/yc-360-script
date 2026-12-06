@@ -1085,9 +1085,10 @@ func (t *logTail) openAtEnd(ctx context.Context, q Querier, sc SampleContext) bo
 
 // readEvents is sample()'s counterpart for a collector that attributes events rather than
 // transcribing them: the matched events come back one slice each, leaving rendering, caps
-// and counters to the caller. Final by construction - the pending bytes are flushed, so a held
-// event comes back with read.partial set. A nil q skips rotation-following, which is how
-// the closing pass reads: after cancellation there is no connection left to ask.
+// and counters to the caller. A pending event that ends at a line's end comes back with
+// read.partial set. What the read ended inside, a line or a csvlog record the server is
+// still writing, is kept for the next read, as sample() keeps it. A nil q skips
+// rotation-following: after cancellation there is no connection left to ask.
 func (t *logTail) readEvents(ctx context.Context, q Querier, deadline time.Time) ([][]byte, *tailRead) {
 	read := t.newRead()
 
@@ -1099,6 +1100,31 @@ func (t *logTail) readEvents(ctx context.Context, q Querier, deadline time.Time)
 
 	if q != nil {
 		t.followRotation(ctx, q, read)
+	}
+
+	// Flushing a line the server is still writing would return part of it, and the next
+	// read would skip the rest of it and lose the entry it starts.
+	if t.pendingIsEvent && bytes.HasSuffix(t.pending, []byte("\n")) {
+		t.flushPending(read)
+	}
+
+	read.to = t.consumed()
+
+	return read.events, read
+}
+
+// readLastEvents is readEvents for the tail's last read, and closes the file. A pending
+// event comes back with its whole lines, and a line the server was still writing is left
+// out with carry_dropped=true.
+func (t *logTail) readLastEvents(ctx context.Context, q Querier, deadline time.Time) ([][]byte, *tailRead) {
+	defer t.closeFile()
+
+	_, read := t.readEvents(ctx, q, deadline)
+
+	if t.pendingIsEvent {
+		whole := bytes.LastIndexByte(t.pending, '\n') + 1
+		read.carryDropped = whole < len(t.pending)
+		t.pending = t.pending[:whole]
 	}
 
 	t.flushPending(read)
@@ -2057,41 +2083,72 @@ const (
 
 // matchCSVLog reads records, not lines (a deadlock's quoted DETAIL field spans several physical lines with real newlines).
 // Matches are copied as original bytes via InputOffset, never re-encoded by encoding/csv, whose quoting rules aren't the server's.
+// matchCSVLog matches the csvlog records in data. Bytes that do not parse, such as the
+// rest of a record whose start was never read, are skipped with carry_dropped=true up to
+// the next line that starts a record; with none after them, they may be a record the
+// server is still writing, and are returned as pending.
 func matchCSVLog(data []byte, m eventMatch, read *tailRead) (
 	events [][]byte, pending []byte, pendingIsEvent bool, matched int,
 ) {
-	complete, tail := splitAtLastLine(data)
+	complete := completeLines(data)
 
-	reader := csv.NewReader(bytes.NewReader(complete))
+	match := func(record []string, raw []byte) {
+		if len(record) <= csvMessageIndex ||
+			!m.matchesRecord(record[csvSeverityIndex], record[csvStateIndex], record[csvMessageIndex]) {
+			return
+		}
+
+		if read.isMonitoringUser(record[csvUserIndex]) {
+			read.monitoringUserLines++
+			return
+		}
+
+		events = appendEvent(events, raw, logFormatCSV, read, endWhole)
+		matched++
+	}
+
+	for from := 0; ; {
+		unparsed := eachCSVRecord(complete, from, match)
+		if unparsed < 0 {
+			return events, bytes.Clone(data[len(complete):]), false, matched
+		}
+
+		next := nextRecordStart(data, unparsed)
+		if next < 0 {
+			return events, bytes.Clone(data[unparsed:]), false, matched
+		}
+
+		read.carryDropped = true
+
+		if next >= len(complete) {
+			return events, bytes.Clone(data[next:]), false, matched
+		}
+
+		from = next
+	}
+}
+
+// eachCSVRecord calls f with each record of complete from offset from and the bytes it was
+// read from, up to the first that does not parse, whose offset it returns; -1 where every
+// one does. The record is reused, so f must not keep it.
+func eachCSVRecord(complete []byte, from int, f func(record []string, raw []byte)) int {
+	reader := csv.NewReader(bytes.NewReader(complete[from:]))
 	reader.FieldsPerRecord = -1
 	reader.ReuseRecord = true
 
 	for {
-		start := reader.InputOffset()
+		start := from + int(reader.InputOffset())
 
 		record, err := reader.Read()
 		if errors.Is(err, io.EOF) {
-			return events, bytes.Clone(tail), false, matched
+			return -1
 		}
 
 		if err != nil {
-			// ErrQuote here means a quoted field (e.g. DETAIL) was cut mid-newline at
-			// a flush boundary — held from the record's start regardless of match.
-			return events, bytes.Clone(data[start:]), false, matched
+			return start
 		}
 
-		end := reader.InputOffset()
-
-		if len(record) > csvMessageIndex &&
-			m.matchesRecord(record[csvSeverityIndex], record[csvStateIndex], record[csvMessageIndex]) {
-			if read.isMonitoringUser(record[csvUserIndex]) {
-				read.monitoringUserLines++
-				continue
-			}
-
-			events = appendEvent(events, complete[start:end], logFormatCSV, read, endWhole)
-			matched++
-		}
+		f(record, complete[start:from+int(reader.InputOffset())])
 	}
 }
 
@@ -2161,15 +2218,10 @@ func (r *tailRead) isMonitoringUser(user string) bool {
 	return r.monitoringUser != "" && user == r.monitoringUser
 }
 
-// splitAtLastLine keeps a record-oriented matcher from parsing bytes the server
-// has not finished writing.
-func splitAtLastLine(data []byte) (complete, tail []byte) {
-	at := bytes.LastIndexByte(data, '\n')
-	if at < 0 {
-		return nil, data
-	}
-
-	return data[:at+1], data[at+1:]
+// completeLines is data up to its last line break, which keeps a record-oriented matcher
+// from parsing bytes the server has not finished writing.
+func completeLines(data []byte) []byte {
+	return data[:bytes.LastIndexByte(data, '\n')+1]
 }
 
 // appendEvent redacts, then truncates in bytes, never runes: SQL_ASCII log bytes must pass through unencoded.

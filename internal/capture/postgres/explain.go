@@ -413,10 +413,12 @@ func (e *Explain) report(ctx context.Context, q RowQuerier, w io.Writer, s Sampl
 	facts, factsErr := readExplainFacts(ctx, q)
 	gate := e.literalGate(facts)
 
-	events, read := e.tail.readEvents(ctx, q, time.Time{})
+	readLog := e.tail.readEvents
 	if closing {
-		e.tail.closeFile()
+		readLog = e.tail.readLastEvents
 	}
+
+	events, read := readLog(ctx, q, time.Time{})
 
 	e.ingest(events, e.submits() && gate == "")
 
@@ -574,8 +576,7 @@ func (e *Explain) WriteClosing(w io.Writer, s SampleContext) error {
 		return nil
 	}
 
-	events, read := e.tail.readEvents(context.Background(), nil, e.now().Add(LogDrainBudget))
-	e.tail.closeFile()
+	events, read := e.tail.readLastEvents(context.Background(), nil, e.now().Add(LogDrainBudget))
 
 	// Nothing is attempted here, so a bind record has no use and is not kept.
 	e.ingest(events, false)

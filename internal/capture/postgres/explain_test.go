@@ -1016,17 +1016,7 @@ func itemsPlanEntry(duration string) string {
 func readableLogAs(t *testing.T, format logFormat, seed string) *fakeLogQuerier {
 	t.Helper()
 
-	dir := newLogDir(t)
-
-	// newLogDir always makes the stderr file; only one generation may exist, or
-	// currentLogPath cannot tell which one the tail is reading.
-	require.NoError(t, os.Remove(dir.path))
-
-	dir.format = format
-	dir.path = filepath.Join(dir.logDirectory, "postgresql-2026-08-15_100224"+formatExtension(format))
-
-	require.NoError(t, os.WriteFile(dir.path, nil, 0o644))
-	dir.writeCurrentLogfiles(string(format) + " log/" + filepath.Base(dir.path))
+	dir := newLogDirAs(t, format)
 	dir.append(seed)
 
 	return deniedQuerier(dir.settings())
@@ -1338,6 +1328,36 @@ func TestExplainClosingShipsEvidenceFromACancelledWindow(t *testing.T) {
 	summary := summaryOf(t, blocks)
 	assert.Equal(t, "2", summary.fields["plans_harvested"])
 	assert.Equal(t, "2", summary.fields["plans_written"])
+}
+
+func TestExplainClosingReadsKeepAPlanFollowedByALineTheServerIsStillWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(e *Explain, q *fakeExplainConn, w io.Writer) error
+	}{
+		{"the closing sample", func(e *Explain, q *fakeExplainConn, w io.Writer) error {
+			return e.Sample(context.Background(), q, w, explainContext(2, 2))
+		}},
+		{"the closing pass of a cancelled window", func(e *Explain, _ *fakeExplainConn, w io.Writer) error {
+			return e.WriteClosing(w, explainContext(2, 2))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newFakeExplainConn(readableLog(t, ""))
+
+			e := NewExplain(ExplainModeLogged, itemsFeed())
+			require.NoError(t, e.Sample(context.Background(), q, &bytes.Buffer{}, explainContext(1, 2)))
+
+			appendFile(t, currentLogPath(t, q), itemsPlanEntry("55.5")+unrelatedTraffic[:20])
+
+			var buf bytes.Buffer
+			require.NoError(t, tc.close(e, q, &buf))
+
+			summary := summaryOf(t, parseTextArtifact(t, buf.String()))
+			assert.Equal(t, "1", summary.fields["plans_harvested"])
+			assert.Equal(t, "true", summary.fields["carry_dropped"])
+		})
+	}
 }
 
 func TestExplainClosingIsSilentAfterAClosingSample(t *testing.T) {

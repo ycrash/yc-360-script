@@ -324,6 +324,24 @@ func newLogDir(t *testing.T) *logDir {
 	return d
 }
 
+// newLogDirAs is newLogDir with its one file in format, as current_logfiles names it.
+func newLogDirAs(t *testing.T, format logFormat) *logDir {
+	t.Helper()
+
+	d := newLogDir(t)
+
+	// Only one file may exist, or currentLogPath cannot tell which one the tail reads.
+	require.NoError(t, os.Remove(d.path))
+
+	d.format = format
+	d.path = filepath.Join(d.logDirectory, "postgresql-2026-08-15_100224"+formatExtension(format))
+
+	require.NoError(t, os.WriteFile(d.path, nil, 0o644))
+	d.writeCurrentLogfiles(string(format) + " log/" + filepath.Base(d.path))
+
+	return d
+}
+
 // testLogLinePrefix is the server's default log_line_prefix, which every stderr fixture
 // here is written under; it carries no query identifier.
 const testLogLinePrefix = "%m [%p] "
@@ -1538,7 +1556,7 @@ func TestTailReadEventsReturnsThemSeparately(t *testing.T) {
 		"the joined form is still exactly what a transcribing artifact would have written")
 }
 
-func TestTailReadEventsFlushesAHeldEventBecauseNoFurtherCallIsComing(t *testing.T) {
+func TestTailReadEventsReturnsAPendingEventThatEndsAtALineEnd(t *testing.T) {
 	dir := newLogDir(t)
 	dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
 
@@ -1596,6 +1614,111 @@ func TestTailReadEventsStopsAtItsDeadline(t *testing.T) {
 
 	events, _ = tail.readEvents(context.Background(), q, time.Time{})
 	assert.Len(t, events, 2)
+}
+
+func TestTailReadEventsKeepsAnUnfinishedLineForTheNextRead(t *testing.T) {
+	csvFirst, csvSecond := csvEntry(stderrMessage(measuredPlan)), csvEntry(stderrMessage(measuredPlanSecond))
+	jsonFirst, jsonSecond := jsonEntryLine(t, stderrMessage(measuredPlan)), jsonEntryLine(t, stderrMessage(measuredPlanSecond))
+
+	for _, tc := range []struct {
+		name          string
+		format        logFormat
+		first, second string
+		cut           int
+	}{
+		{"stderr, inside the next entry's first line", logFormatStderr, measuredPlan, measuredPlanSecond, 20},
+		{"stderr, inside a later line of the next entry", logFormatStderr, measuredPlan, measuredPlanSecond, 90},
+		{"csvlog, inside the next record's first line", logFormatCSV, csvFirst, csvSecond, 20},
+		{"csvlog, at a line break inside the next record", logFormatCSV, csvFirst, csvSecond, strings.Index(csvSecond, "\n") + 1},
+		{"csvlog, inside a later line of the next record", logFormatCSV, csvFirst, csvSecond, len(csvSecond) - 20},
+		{"jsonlog, inside the next record", logFormatJSON, jsonFirst, jsonSecond, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newLogDirAs(t, tc.format)
+			q := deniedQuerier(dir.settings())
+
+			tail := newLogTail("pg_explain", explainMatch)
+			require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+			defer tail.closeFile()
+
+			dir.append(tc.first + tc.second[:tc.cut])
+
+			events, read := tail.readEvents(context.Background(), q, time.Time{})
+
+			assert.Equal(t, int64(len(bytes.Join(events, nil))), read.to-read.from,
+				"the bytes kept for the next read are not counted as read")
+
+			dir.append(tc.second[tc.cut:])
+
+			more, _ := tail.readEvents(context.Background(), q, time.Time{})
+
+			var got []string
+			for _, event := range append(events, more...) {
+				got = append(got, string(event))
+			}
+
+			assert.Equal(t, []string{tc.first, tc.second}, got,
+				"both entries whole, the second read finishing the one the first read ended inside")
+		})
+	}
+}
+
+func TestTailReadLastEventsReturnsTheWholeLinesOfAPendingEventAndClosesTheFile(t *testing.T) {
+	csvFirst, csvSecond := csvEntry(stderrMessage(measuredPlan)), csvEntry(stderrMessage(measuredPlanSecond))
+	jsonFirst, jsonSecond := jsonEntryLine(t, stderrMessage(measuredPlan)), jsonEntryLine(t, stderrMessage(measuredPlanSecond))
+
+	for _, tc := range []struct {
+		format        logFormat
+		first, second string
+		partial       bool
+	}{
+		{logFormatStderr, measuredPlan, measuredPlanSecond, true},
+		{logFormatCSV, csvFirst, csvSecond, false},
+		{logFormatJSON, jsonFirst, jsonSecond, false},
+	} {
+		t.Run(string(tc.format), func(t *testing.T) {
+			dir := newLogDirAs(t, tc.format)
+			q := deniedQuerier(dir.settings())
+
+			tail := newLogTail("pg_explain", explainMatch)
+			require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+			dir.append(tc.first + tc.second[:20])
+
+			events, read := tail.readLastEvents(context.Background(), nil, time.Now().Add(LogDrainBudget))
+
+			require.Len(t, events, 1, "the entry before the line the server was still writing")
+			assert.Equal(t, tc.first, string(events[0]))
+			assert.Equal(t, tc.partial, read.partial,
+				"in stderr only the next entry's first line would have proved where it ended")
+			assert.True(t, read.carryDropped, "the unfinished line is left out, and the block says so")
+			assert.Equal(t, int64(len(tc.first)+20), read.to-read.from)
+			assert.Nil(t, tail.file, "the last read closes the file")
+		})
+	}
+}
+
+func TestMatchCSVLogSkipsBytesThatDoNotParseToTheNextRecord(t *testing.T) {
+	// The end of a record whose start was never read: the last line of its message.
+	rest := "\tQuery Identifier: -5783124330642699735\",,,,,,,,,\"psql\",\"client backend\",,0\n"
+	first, second := csvEntry(stderrMessage(measuredPlan)), csvEntry(stderrMessage(measuredPlanSecond))
+
+	read := &tailRead{}
+	events, pending, _, matched := matchEvents([]byte(rest+first+second), logFormatCSV, explainMatch, read)
+
+	require.Equal(t, 2, matched)
+	assert.Equal(t, first, string(events[0]))
+	assert.Equal(t, second, string(events[1]))
+	assert.Empty(t, pending)
+	assert.True(t, read.carryDropped, "the skipped bytes are reported as dropped")
+
+	read = &tailRead{}
+	events, pending, _, _ = matchEvents([]byte(rest), logFormatCSV, explainMatch, read)
+
+	assert.Empty(t, events)
+	assert.Equal(t, rest, string(pending), "with no record after it, it may be one the server is still writing")
+	assert.False(t, read.carryDropped)
 }
 
 // A line longer than one read is cut where the read ended; what is left of it is the
