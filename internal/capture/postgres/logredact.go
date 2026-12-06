@@ -80,7 +80,12 @@ const (
 	fieldContext
 	fieldStatement
 	fieldLocation
+	fieldBacktrace
 )
+
+// backtraceKeyword opens the stack a server built with backtrace_functions writes in
+// stderr: function names and addresses, kept as written.
+const backtraceKeyword = "BACKTRACE"
 
 // field redacts one field's text. Lines within it are separated by "\n", whatever the
 // format writes between them. sqlstate is the entry's code where the format carries
@@ -101,6 +106,9 @@ func (r *logRedaction) redactField(sqlstate string, kind logField, text string, 
 	}
 
 	switch {
+	case kind == fieldBacktrace:
+		return text, 0
+
 	case kind == fieldStatement || kind == fieldInternalQuery:
 		return redactLiterals(text)
 
@@ -112,7 +120,7 @@ func (r *logRedaction) redactField(sqlstate string, kind logField, text string, 
 	}
 
 	if r.allLevels {
-		if redacted, n, ok := redactLoggedField(kind, text, cut); ok {
+		if redacted, n, ok := redactLoggedField(kind, text); ok {
 			return redacted, n
 		}
 	}
@@ -360,6 +368,12 @@ var detailTail = []*regexp.Regexp{regexp.MustCompile(`(?s)^.*?: "(.*)"\.?$`)}
 const strictParameters = "parameters: "
 
 func redactDetail(sqlstate, text string, cut bool) (string, int) {
+	if conflictDetail.MatchString(text) {
+		if redacted, n := redactRows(text, cut); n > 0 {
+			return redacted, n
+		}
+	}
+
 	if redacted, n := redactShapes(detailValues, text); n > 0 {
 		return redacted, n
 	}
@@ -423,7 +437,7 @@ const (
 
 // redactLoggedField applies the rules for the shapes entries below ERROR carry values
 // in, and reports whether text is in one of them.
-func redactLoggedField(kind logField, text string, cut bool) (string, int, bool) {
+func redactLoggedField(kind logField, text string) (string, int, bool) {
 	switch kind {
 	case fieldMessage:
 		// A verbose stderr log writes the code before the message.
@@ -452,12 +466,6 @@ func redactLoggedField(kind logField, text string, cut bool) (string, int, bool)
 			redacted, n := redactLiterals(sql)
 
 			return preparedStatementText + redacted, n, true
-		}
-
-		if conflictDetail.MatchString(text) {
-			redacted, n := redactRows(text, cut)
-
-			return redacted, n, true
 		}
 	}
 
@@ -500,21 +508,29 @@ func firstLine(text string) string {
 	return line
 }
 
-// redactRows replaces a conflict's keys and rows: from the first one's opening
-// parenthesis to the last parenthesis, or to the end where there is none after it or
-// the text was cut.
+// redactRows replaces a conflict's keys and rows, from the first one's values to the last
+// parenthesis, or to the end where there is none after them or the text was cut.
 func redactRows(text string, cut bool) (string, int) {
 	at := conflictValues.FindStringIndex(text)
 	if at == nil {
 		return text, 0
 	}
 
-	end := strings.LastIndexByte(text, ')')
-	if cut || end < at[1] {
-		return text[:at[1]] + redactedValue, 1
+	start := at[1]
+
+	// A key's and a replica identity's column names are kept, as the key rule keeps them.
+	if first := strings.ToLower(text[at[0]:start]); first == "key (" || first == "replica identity (" {
+		if values := strings.Index(text[start:], ")=("); values >= 0 {
+			start += values + len(")=(")
+		}
 	}
 
-	return text[:at[1]] + redactedValue + text[end:], 1
+	end := strings.LastIndexByte(text, ')')
+	if cut || end < start {
+		return text[:start] + redactedValue, 1
+	}
+
+	return text[:start] + redactedValue + text[end:], 1
 }
 
 // redactKey replaces a key's values: from the first ")=(" to the last ")", or to the end
@@ -931,7 +947,7 @@ func (r *logRedaction) stderrEvent(event []byte, end eventEnd) ([]byte, int) {
 	for _, line := range lines[1:] {
 		body, _ := cutTerminator(line)
 
-		if kind, head, text, ok := r.fieldLine(body, prefix); ok {
+		if kind, head, text, ok := ownFieldLine(body, prefix); ok {
 			redacted += r.writeStderrField(&out, sqlstate, field, false)
 
 			field = stderrField{kind: kind, head: head}
@@ -985,13 +1001,11 @@ func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f st
 	return redacted
 }
 
-// redactStderrField redacts one field of a stderr entry. Lines without the TAB the server
-// writes before an entry's own are another entry's, such as a csvlog record written before
-// its file opened: replaced as one in SQL and plans in another language, and in every
-// field with allLevels.
+// redactStderrField redacts one field of a stderr entry. Its lines from the first without
+// the server's TAB are another entry's and become one value, where the field is not whole.
 func (r *logRedaction) redactStderrField(sqlstate string, f stderrField, cut bool) (string, int) {
 	sqlOrPlan := f.kind == fieldStatement || f.kind == fieldInternalQuery || (f.kind == fieldMessage && r.plans)
-	otherLines := f.otherEntryLine > 0 && ((r.translated && sqlOrPlan) || (!r.translated && r.allLevels))
+	otherLines := f.otherEntryLine > 0 && (sqlOrPlan || !r.translated)
 
 	if !otherLines {
 		return r.redactField(sqlstate, f.kind, strings.Join(f.text, "\n"), cut)
@@ -1002,11 +1016,16 @@ func (r *logRedaction) redactStderrField(sqlstate string, f stderrField, cut boo
 	return own + "\n" + redactedValue, redacted + 1
 }
 
-// fieldLine is stderrFieldLine, but in another language, and with allLevels, a line
-// without the entry's prefix opens no field: it is another entry's, read as part of this one.
-func (r *logRedaction) fieldLine(body, prefix string) (logField, string, string, bool) {
-	if (r.translated || r.allLevels) && prefixLength(body, prefix) < 0 {
+// ownFieldLine is stderrFieldLine for an entry's own lines, and its backtrace: a line
+// without the entry's prefix opens no field, as it is another entry's.
+func ownFieldLine(body, prefix string) (logField, string, string, bool) {
+	at := prefixLength(body, prefix)
+	if at < 0 {
 		return 0, "", "", false
+	}
+
+	if rest, found := keywordAt(body[at:], []string{backtraceKeyword}); found {
+		return fieldBacktrace, body[:len(body)-len(rest)], rest, true
 	}
 
 	return stderrFieldLine(body, prefix)

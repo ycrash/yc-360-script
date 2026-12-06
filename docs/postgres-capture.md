@@ -1089,7 +1089,14 @@ replaced whole, never dropped. What goes and what stays:
   network address or a JSON path could not be read from (`syntax error in tsquery:
   "<redacted>"`), an XML document's error with the text around it (`line 1:
   <redacted>`), and the variables `plpgsql.print_strict_params` lists
-  (`parameters: p = '<redacted>'`). Any other message or `DETAIL` that ends on a
+  (`parameters: p = '<redacted>'`). A logical replication conflict's `DETAIL`
+  (from 18; an `ERROR` for `insert_exists`) loses everything from the first key
+  or row it names to its last parenthesis, as one `<redacted>`, the column names
+  of a first key or replica identity kept (`key (id)=(<redacted>)`, `remote row
+  (<redacted>)`): a row's values are written unquoted and can hold any text, so
+  where one ends cannot be told. 19 names the remote row before the key, so its
+  `insert_exists` keeps only `Could not apply remote change: remote row
+  (<redacted>).`, without the index, transaction and time on the line after. Any other message or `DETAIL` that ends on a
   quoted text after a colon loses that text too (`invalid size: "<redacted>"`),
   since that is where the server puts input it could not read; a name that ends
   a message this way, such as a locale's or an option's, goes with it. In a
@@ -1119,6 +1126,16 @@ replaced whole, never dropped. What goes and what stays:
   `&lt;redacted&gt;`, as the server escapes any `<`.
 - In csvlog and jsonlog only the fields that changed are encoded again, the way the
   server encodes them; everything else in the record is as read.
+- **In stderr, a line that is no entry's own is replaced whole.** The server
+  begins each later line of an entry with a TAB, or with the prefix and a field's
+  keyword. A line with neither, read with the entry before it, is another's: a
+  csvlog or jsonlog record written into the stderr file at a `log_destination`
+  change, before its own file opened, or a command's output (`archive_command`).
+  It is replaced as one `<redacted>`, with the lines after it in that field. A
+  `BACKTRACE:` line (`backtrace_functions`), function names and addresses, is
+  written as read. One that holds a level's
+  keyword and a colon, `ERROR:` say, is read as an entry of its own instead, and
+  what comes before the keyword is written as read.
 
 **What this does not catch:** text an application writes itself — a `RAISE
 EXCEPTION` message, `DETAIL` or `HINT`, such as `customer 12345 over limit` — is in
@@ -1183,18 +1200,9 @@ carry values in, after the error code a verbose stderr log writes first:
   which can be a connection string with its password; and a configuration file
   a reload could not read, `syntax error in file "…" line …, near token "…"`:
   the token;
-- a logical replication conflict's `DETAIL` (from 18): from the first key or row
-  it names to its last parenthesis, as one `<redacted>`. A row's values are
-  written unquoted and can hold any text, so where one ends cannot be told;
-- in stderr, a line that is no entry's own: one without the TAB that begins
-  each later line of an entry, which opens none of its fields with the prefix
-  and a field's keyword. Such lines are a csvlog or jsonlog record written into
-  the stderr file at a `log_destination` change, before its own file opened, or
-  a command's output (`archive_command`). They are read with the entry before
-  them and replaced as one `<redacted>`, as is a `BACKTRACE:` line
-  (`backtrace_functions`). One that holds a level's keyword and a colon,
-  `ERROR:` say, is read as an entry of its own instead, and what comes before
-  the keyword is written as read.
+- a logical replication conflict's `DETAIL` at `LOG` (`update_missing`,
+  `delete_missing`, `update_origin_differs` and the rest), by the conflict rule
+  above.
 
 Text a function builds, `RAISE LOG` or `RAISE WARNING`, has no shape to split,
 and is written as the server wrote it, as a `RAISE EXCEPTION`'s message is in

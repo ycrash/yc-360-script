@@ -302,13 +302,13 @@ func TestLogRedactionStderrFields(t *testing.T) {
 			redacted: 1,
 		},
 		{
-			name: "a stray line goes with the field before it",
+			name: "a line of no entry after a field is replaced whole",
 			event: "2026-08-15 10:00:34.543 UTC [25666] ERROR:  boom\n" +
 				"2026-08-15 10:00:34.543 UTC [25666] STATEMENT:  SELECT 'a'\n" +
 				"a line from nowhere that names 42\n",
 			want: "2026-08-15 10:00:34.543 UTC [25666] ERROR:  boom\n" +
 				"2026-08-15 10:00:34.543 UTC [25666] STATEMENT:  SELECT '<redacted>'\n" +
-				"\ta line from nowhere that names <redacted>\n",
+				"\t<redacted>\n",
 			redacted: 2,
 		},
 		{
@@ -331,6 +331,31 @@ func TestLogRedactionStderrFields(t *testing.T) {
 			name:  "a statement with no values comes back as it was",
 			event: "ERROR:  boom\nSTATEMENT:  SELECT $1::int\n",
 			want:  "ERROR:  boom\nSTATEMENT:  SELECT $1::int\n",
+		},
+		{
+			// measured on 17.12: a csvlog record written into the stderr file at a log_destination change
+			name: "a line of no entry that holds a field's keyword is replaced whole",
+			event: "2026-12-06 05:37:03.747 EST [42] ERROR:  boom\n" +
+				"2026-12-06 05:37:03.747 EST,,,1,,6b0f4a7b.1,136,,2026-12-01 22:30:19 UTC,,0,LOG,00000," +
+				"\"parameter \"\"primary_conninfo\"\" changed to \"\"password=hunter2 LOCATION: x\"\"\",,,,,,,,,\"\",\"postmaster\",,0\n",
+			want: "2026-12-06 05:37:03.747 EST [42] ERROR:  boom\n" +
+				"\t<redacted>\n",
+			redacted: 1,
+		},
+		{
+			// measured on 17.12 with backtrace_functions
+			name: "a backtrace is kept as written",
+			event: "2026-12-06 12:26:40.763 UTC [176] ERROR:  invalid input syntax for type integer: \"paid\" at character 8\n" +
+				"2026-12-06 12:26:40.763 UTC [176] BACKTRACE:  \n" +
+				"\tpostgres: app postgres [local] SELECT(errsave_finish+0x174) [0xaaaac4526a54]\n" +
+				"\tpostgres: app postgres [local] SELECT(int4in+0x18) [0xaaaac4434318]\n" +
+				"2026-12-06 12:26:40.763 UTC [176] STATEMENT:  SELECT 'paid'::int\n",
+			want: "2026-12-06 12:26:40.763 UTC [176] ERROR:  invalid input syntax for type integer: \"<redacted>\" at character 8\n" +
+				"2026-12-06 12:26:40.763 UTC [176] BACKTRACE:  \n" +
+				"\tpostgres: app postgres [local] SELECT(errsave_finish+0x174) [0xaaaac4526a54]\n" +
+				"\tpostgres: app postgres [local] SELECT(int4in+0x18) [0xaaaac4434318]\n" +
+				"2026-12-06 12:26:40.763 UTC [176] STATEMENT:  SELECT '<redacted>'::int\n",
+			redacted: 2,
 		},
 		{
 			name:     "an event held back before its end was proven has no last newline",
@@ -822,7 +847,7 @@ func TestLogRedactionAtEveryLevel(t *testing.T) {
 			kind: fieldDetail,
 			text: "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 10:26:07.214322+00.\n" +
 				"Key (id)=(1); existing local row (1, paid); remote row (1, due).",
-			want:     "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 10:26:07.214322+00.\nKey (<redacted>).",
+			want:     "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 10:26:07.214322+00.\nKey (id)=(<redacted>).",
 			redacted: 1,
 		},
 		{
@@ -851,6 +876,13 @@ func TestLogRedactionAtEveryLevel(t *testing.T) {
 			kind:     fieldDetail,
 			text:     "Key (id)=(42) already exists.",
 			want:     "Key (id)=(<redacted>) already exists.",
+			redacted: 1,
+		},
+		{
+			name:     "a conflict's replica identity keeps its column names",
+			kind:     fieldDetail,
+			text:     "Could not find the row to be deleted: replica identity (id)=(3).",
+			want:     "Could not find the row to be deleted: replica identity (id)=(<redacted>).",
 			redacted: 1,
 		},
 		{

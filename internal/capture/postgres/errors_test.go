@@ -871,6 +871,22 @@ func TestRedactDetail(t *testing.T) {
 		{name: "an expression index", detail: "Key (lower(email::text))=(a@example.com) already exists.", want: "Key (lower(email::text))=(<redacted>) already exists."},
 		{name: "a value holding a parenthesis", detail: "Key (note)=(a) b) already exists.", want: "Key (note)=(<redacted>) already exists."},
 		{name: "a failing row", detail: "Failing row contains (2, 1, check secret, -5).", want: "Failing row contains (<redacted>)."},
+		{
+			// measured on 19.0: the remote row before the key
+			name: "a replication conflict's rows", sqlstate: "23505",
+			detail: "Could not apply remote change: remote row (1, paid).\n" +
+				"Key already exists in unique index \"c_pkey\", modified locally in transaction 674 at 2026-12-06 11:50:27.264985+00: " +
+				"key (id)=(1), local row (1, due).",
+			want: "Could not apply remote change: remote row (<redacted>).",
+		},
+		{
+			// measured on 18.7: the key on the line after the message
+			name: "a replication conflict's key and rows", sqlstate: "23505",
+			detail: "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 11:50:04.456011+00.\n" +
+				"Key (id)=(1); existing local row (1, due); remote row (1, paid).",
+			want: "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 11:50:04.456011+00.\n" +
+				"Key (id)=(<redacted>).",
+		},
 		{name: "a partition key", detail: "Partition key of the failing row contains (region) = (eu).", want: "Partition key of the failing row contains (region) = (<redacted>)."},
 		{name: "a json token", detail: `Token "secret" is invalid.`, want: `Token "<redacted>" is invalid.`},
 		{name: "a json expectation", detail: `Expected ":", but found "x".`, want: `Expected ":", but found "<redacted>".`},
