@@ -15,14 +15,12 @@ type LastKnown struct {
 	// SameHost is the last yes or no a cycle measured; its OnDBHost is empty where none was.
 	SameHost dbcore.SameHostAnswer
 
-	// logSettings are the tail's last log settings, with the server block's lc_messages.
+	// logSettings are the tail's last log settings, log_timezone included, with the
+	// server block's lc_messages.
 	logSettings logSettings
 
 	// logFile is the file the tail has open, resolved by m3; its path is empty where none is.
 	logFile logSource
-
-	// logTimezone is the server block's last log_timezone.
-	logTimezone string
 }
 
 // SetLastKnown gives what the M3 cycles last read to each collector that uses it:
@@ -42,7 +40,6 @@ func (s *Sampler) LastKnown() LastKnown {
 	k := LastKnown{
 		SameHost:    s.sameHost.LastMeasured(),
 		logSettings: tail.settings,
-		logTimezone: *s.logTimezone,
 	}
 
 	if s.language.read {

@@ -99,6 +99,10 @@ const pgDTErrors = "pgErrors"
 // PostgresM3DataType is dt= on the upload of the M3 sample, postgres.M3FileName.
 const PostgresM3DataType = "pgM3"
 
+const PostgresLogHistoryFileName = "pg_log_history.txt"
+
+const pgDTLogHistory = "pgLogHistory"
+
 // pgSampledDataType returns "" for an artifact with no dt at all: an invented
 // value would upload and drop silently, so the caller writes the artifact but
 // skips the upload with an explicit reason instead. No shipped artifact takes
@@ -159,6 +163,9 @@ func pgSampledDataType(artifact postgres.Artifact) string {
 
 	case "pg_errors":
 		return pgDTErrors
+
+	case "pg_log_history":
+		return pgDTLogHistory
 	}
 
 	return ""
@@ -177,6 +184,10 @@ type PostgresCapture struct {
 	// LastKnown is what the M3 cycles that started the capture last read of the
 	// database, used where the run cannot read it itself; zero otherwise.
 	LastKnown postgres.LastKnown
+
+	// Incident is when the server dated the incident a capture-db asked about; the
+	// capture then writes the log from 15 minutes before it. Zero writes none.
+	Incident time.Time
 
 	// mu guards cancel, set by Run and read by Kill from another goroutine.
 	mu     sync.Mutex
@@ -288,6 +299,10 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 			slowQueries,
 			explain,
 		},
+	}
+
+	if !p.Incident.IsZero() {
+		window.Collectors = postgres.WithLogHistory(window.Collectors, p.Incident)
 	}
 
 	postgres.SetLastKnown(window.Collectors, p.LastKnown)

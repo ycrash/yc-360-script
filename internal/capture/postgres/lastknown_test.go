@@ -117,8 +117,8 @@ func TestSamplerLastKnownIsWhatItsCyclesLastRead(t *testing.T) {
 	settings := m3Settings()
 	settings["data_directory"] = dir.dataDirectory
 	settings["lc_messages"] = "de_DE.UTF-8"
-	settings["log_timezone"] = "Europe/Berlin"
 	conn.answers[m3ServerSettingsSQL] = fakeAnswer{rows: settingRows(settings)}
+	conn.log.settings.logTimezone = "Europe/Berlin"
 
 	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), onTheDatabasesHost())
 	sampleCycle(t, sampler, 0, 0)
@@ -140,7 +140,7 @@ func TestSamplerLastKnownIsWhatItsCyclesLastRead(t *testing.T) {
 	assert.True(t, k.logSettings.read)
 	assert.Equal(t, dir.dataDirectory, k.logSettings.dataDirectory)
 	assert.Equal(t, "de_DE.UTF-8", k.logSettings.lcMessages, "the language the server block last read")
-	assert.Equal(t, "Europe/Berlin", k.logTimezone)
+	assert.Equal(t, "Europe/Berlin", k.logSettings.logTimezone, "the zone the tail last read")
 }
 
 func TestSamplerLastKnownKeepsTheAnswerMeasuredBeforeAnOutage(t *testing.T) {

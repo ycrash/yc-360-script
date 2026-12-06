@@ -177,6 +177,11 @@ func TestPostgresDataTypeConstant(t *testing.T) {
 	assert.Equal(t, "pgM3", PostgresM3DataType)
 	assert.NotContains(t, taken, PostgresM3DataType)
 	assert.NotContains(t, seen, PostgresM3DataType, "the M3 sample shares its dt with no file of the full capture")
+
+	assert.Equal(t, "pgLogHistory", pgDTLogHistory)
+	assert.NotContains(t, taken, pgDTLogHistory)
+	assert.NotContains(t, seen, pgDTLogHistory, "the log history shares its dt with no other file")
+	assert.NotEqual(t, PostgresM3DataType, pgDTLogHistory)
 }
 
 func TestPostgresBundleFileNames(t *testing.T) {
@@ -198,6 +203,7 @@ func TestPostgresBundleFileNames(t *testing.T) {
 	assert.Equal(t, "pg_catalog_map.txt", PostgresCatalogMapFileName)
 	assert.Equal(t, "pg_memory.txt", PostgresMemoryFileName)
 	assert.Equal(t, "pg_errors.txt", PostgresErrorsFileName)
+	assert.Equal(t, "pg_log_history.txt", PostgresLogHistoryFileName)
 
 	seen := map[string]bool{}
 	for _, name := range postgresArtifactFiles {
@@ -273,6 +279,9 @@ func TestPostgresSampledDataTypeGate(t *testing.T) {
 	assert.Equal(t, pgDTErrors, pgSampledDataType(postgres.NewErrors().Artifact()),
 		"and pg_errors.txt, under a dt of its own rather than as an application log")
 
+	assert.Equal(t, pgDTLogHistory, pgSampledDataType(logHistoryArtifact()),
+		"and pg_log_history.txt, which only a capture-db writes")
+
 	assert.Empty(t, pgSampledDataType(postgres.Artifact{Name: "pg_future"}),
 		"and an artifact with no dt at all is still refused rather than guessed at - the "+
 			"rule a future artifact lands under until its value exists")
@@ -340,6 +349,48 @@ func TestPostgresMemoryFileNameMatchesTheArtifact(t *testing.T) {
 
 func TestPostgresErrorsFileNameMatchesTheArtifact(t *testing.T) {
 	assert.Equal(t, PostgresErrorsFileName, postgres.NewErrors().Artifact().FileName)
+}
+
+// logHistoryArtifact is pg_log_history.txt's artifact, which only WithLogHistory adds.
+func logHistoryArtifact() postgres.Artifact {
+	return postgres.WithLogHistory(nil, time.Now())[0].Artifact()
+}
+
+func TestPostgresLogHistoryFileNameMatchesTheArtifact(t *testing.T) {
+	assert.Equal(t, PostgresLogHistoryFileName, logHistoryArtifact().FileName)
+}
+
+func TestPostgresCaptureWritesTheLogHistoryOnlyForAnIncident(t *testing.T) {
+	chdirToCaptureDir(t)
+
+	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{pgTestPassword}})
+	useFakeServer(t, srv)
+
+	task := &PostgresCapture{Target: withWindow(t, time.Second), Incident: time.Now().Add(-time.Minute)}
+	task.SetEndpoint(srv.URLFor(fakeserver.Receiver))
+
+	result, err := task.Run(CaptureContext{})
+	require.NoError(t, err)
+
+	uploads := srv.Requests()
+	require.Len(t, uploads, len(postgresArtifactFiles)+1, "every file of the capture, and the history")
+
+	var history string
+
+	for _, upload := range uploads {
+		if upload.DT == pgDTLogHistory {
+			body, err := upload.Body()
+			require.NoError(t, err)
+
+			history = string(body)
+		}
+	}
+
+	assert.Contains(t, history, "source=pg_log_history")
+	assert.Contains(t, history, "status=connect_failed", "a refused connection is recorded as in every file")
+	assert.FileExists(t, PostgresLogHistoryFileName)
+	assert.Contains(t, result.Msg, PostgresLogHistoryFileName+" written")
+	assert.Empty(t, srv.Violations())
 }
 
 func TestPostgresSlowQueriesReachesTheClosingTick(t *testing.T) {

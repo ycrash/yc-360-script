@@ -180,6 +180,8 @@ func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T)
 		assert.Equal(t, 1, uploads[dt], "the capture uploads %s once", dt)
 	}
 
+	assert.Zero(t, uploads["pgLogHistory"], "a capture with no incident time writes no log history")
+
 	var fins int
 
 	for _, r := range srv.Requests() {
@@ -223,6 +225,29 @@ func TestADatabaseCaptureWritesTheM3CyclesAnswerWhereItCannotCheck(t *testing.T)
 
 	require.Len(t, metadata, 1)
 	assert.Contains(t, metadata[0], "agent_on_db_host,no\nagent_on_db_host_by,carried\n")
+	assert.Empty(t, srv.Violations())
+}
+
+func TestADatabaseCaptureForAnIncidentUploadsTheLogBeforeIt(t *testing.T) {
+	srv := captureUnreachableDatabase(t, "s3cr3t-do-not-log")
+	chdirTo(t, t.TempDir())
+
+	incident := time.Date(2026, 12, 6, 9, 30, 0, 0, time.Local)
+	ProcessDatabase(incident, false, "")
+
+	var history []string
+
+	for _, r := range srv.Requests() {
+		if r.Path == string(fakeserver.Receiver) && r.DT == "pgLogHistory" {
+			body, err := r.Body()
+			require.NoError(t, err)
+
+			history = append(history, string(body))
+		}
+	}
+
+	require.Len(t, history, 1)
+	assert.Contains(t, history[0], "source=pg_log_history")
 	assert.Empty(t, srv.Violations())
 }
 

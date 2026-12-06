@@ -19,10 +19,9 @@ const m3Version = 1
 type Sampler struct {
 	*dbcore.Sampler[RowQuerier, Facts]
 
-	sameHost    *dbcore.SameHostBlock[RowQuerier, Facts]
-	log         *m3LogBlock
-	language    *logLanguage
-	logTimezone *string
+	sameHost *dbcore.SameHostBlock[RowQuerier, Facts]
+	log      *m3LogBlock
+	language *logLanguage
 }
 
 // SamplerOptions is what an M3 sampler needs beyond its target.
@@ -58,7 +57,6 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 	inspect func(updateProcessTitle string) processInspector,
 ) *Sampler {
 	language := &logLanguage{}
-	logTimezone := new(string)
 	logBlock := newM3LogBlock(t.Username, language)
 	check := m3SameHost{target: t, inspect: inspect, logDirect: logBlock.direct}
 	sameHost := &dbcore.SameHostBlock[RowQuerier, Facts]{
@@ -81,7 +79,7 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 			// The reads of the database, the most expensive last. The log block follows
 			// the server's facts, whose lc_messages it redacts by, so that it reads the
 			// settings naming the log before a deadline can stop the reads.
-			m3ServerBlock{facts: facts, directories: directories, language: language, logTimezone: logTimezone},
+			m3ServerBlock{facts: facts, directories: directories, language: language},
 			logBlock,
 			m3DatabaseBlock(),
 			m3ActivityCountsBlock(),
@@ -101,5 +99,5 @@ func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 		},
 	}
 
-	return &Sampler{Sampler: core, sameHost: sameHost, log: logBlock, language: language, logTimezone: logTimezone}
+	return &Sampler{Sampler: core, sameHost: sameHost, log: logBlock, language: language}
 }

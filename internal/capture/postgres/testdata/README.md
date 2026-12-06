@@ -659,6 +659,27 @@ The goldens:
   says `status=connect_failed` with `samples_written=3`: the samples were taken,
   and the connection was still refused. The temporary data directory is written
   as `/var/lib/postgresql/17/main`.
+- `pg_log_history.txt` — the log before an incident, uploading under
+  `dt=pgLogHistory`, which only a full capture that `capture-db` starts writes:
+  read once, at the window's opening (`schedule=once`), from 15 minutes before
+  the incident (`window_start=`) to where the log tails begin. The window here
+  crosses a rotation, so the file before it, found by listing `log_directory`
+  under `log_filename`'s pattern (`log_resolved_by=glob`), comes first, then the
+  current file. Every level is kept, each entry whole and redacted as
+  `pg_errors.txt`'s are. The entry logged before the window is left out. The
+  current file is read to its end, `to_offset=`, where the log tails open; only
+  an entry whose last line has not ended would be left to them. `window_end=` is
+  when the history read the log's end. Where the caps cut a block, it says
+  `truncated=true` and `lines_dropped=`, keeping the latest entries;
+  `events_truncated=` counts an entry cut at 256 KiB, and `scan_truncated=true`
+  with `skipped_bytes=` says the scan back stopped at 256 MiB (`error=` where a
+  read failed). `events_unreadable=` counts csvlog and jsonlog stretches that do
+  not read as records. Where no entry older than the window was found, the
+  oldest block says `window_start_reached=false` and
+  `window_start_reached_reason=`. A block whose entries could not be placed
+  carries `reason=` and `bytes=0`: `no_entry_times`, `timezone_unknown`, or a
+  log tail's reasons. The temporary data directory is written as
+  `/var/lib/postgresql/17/main`.
 - `pg_m3_connect_failed.txt` — an M3 sample, one file per cycle, from a cycle
   whose connection was refused for want of a slot. The opening line has
   `schedule=periodic`, the cycle's period as `interval=` and
@@ -1016,7 +1037,7 @@ sample line's nine lead and `ts` closes it.
   block and `pg_slow_queries.txt` `pg_stat_statements` block that read rows, each
   `pg_deadlocks.txt`,
   `pg_errors.txt` and `pg_timeouts.txt` block that reports a read (the drain
-  too), and each
+  too), each `pg_log_history.txt` block that read a file, and each
   `pg_explain.txt` plan block, whose count takes in the literal tier's `error=`.
   It is absent where no text was read or written — a log tail's `reason=`
   block, `pg_explain.txt`'s summaries and its disabled marker — as `matched=`
@@ -1104,10 +1125,10 @@ against trimming editors.
 
 To change a fixture, change the writer or the samples in `writer_test.go`,
 `bloat_test.go`, `indexusage_test.go`, `tablespaces_test.go`, `xidage_test.go`, `nondefaultsettings_test.go`, `catalogmap_test.go`, `memory_test.go`, `checkpointlog_test.go`, `health_test.go`, `capacity_test.go`, `replication_test.go`,
-`sessions_test.go`, `deadlocks_test.go` and `timeouts_test.go`, and argue the
+`sessions_test.go`, `deadlocks_test.go`, `timeouts_test.go` and `loghistory_test.go`, and argue the
 resulting diff — never hand-edit these files.
 
-The `pg_deadlocks_*`, `pg_timeouts_*` and `pg_errors_*` goldens are written by a real
+The `pg_deadlocks_*`, `pg_timeouts_*`, `pg_errors_*` and `pg_log_history` goldens are written by a real
 `Window` over a real log file in a temporary directory, so what is checked in is
 the bytes the agent wrote rather than a transcription. The log bytes those tests
 feed it are themselves measured from a running server — which is the whole

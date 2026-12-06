@@ -82,7 +82,7 @@ func (f *fakeLogQuerier) QueryRow(ctx context.Context, sql string, args ...any) 
 		return fakeRow{values: []any{
 			nullable(s.dataDirectory), nullable(s.logDirectory), nullable(s.logFilename),
 			nullable(s.loggingCollector), nullable(s.logDestination), nullable(s.logLinePrefix),
-			nullable(s.lcMessages), nullable(s.lcMessagesSource), nullable(s.serverAddr),
+			nullable(s.lcMessages), nullable(s.lcMessagesSource), nullable(s.logTimezone), nullable(s.serverAddr),
 			ptr(!s.currentLogfileDenied), ptr(!s.currentLogfileFormatDenied),
 		}}
 
@@ -338,6 +338,7 @@ func (d *logDir) settings() logSettings {
 		logLinePrefix:    testLogLinePrefix,
 		lcMessages:       "en_US.UTF-8",
 		lcMessagesSource: "configuration file",
+		logTimezone:      "UTC",
 		read:             true,
 	}
 }
@@ -727,8 +728,8 @@ func TestReadLogSettingsReadsTheFunctionPrivileges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			row := fakeRow{values: []any{
 				ptr("/var/lib/postgresql/data"), ptr("log"), ptr("postgresql.log"), ptr("on"),
-				ptr("stderr"), ptr("%m [%p] "), ptr("de_DE.UTF-8"), ptr("configuration file"), ptr("10.0.4.7"),
-				tc.plain, tc.format,
+				ptr("stderr"), ptr("%m [%p] "), ptr("de_DE.UTF-8"), ptr("configuration file"), ptr("Europe/Berlin"),
+				ptr("10.0.4.7"), tc.plain, tc.format,
 			}}
 
 			settings, err := readLogSettings(context.Background(), fixedRowQuerier{row: row})
@@ -738,6 +739,7 @@ func TestReadLogSettingsReadsTheFunctionPrivileges(t *testing.T) {
 			assert.Equal(t, tc.wantFmted, settings.currentLogfileFormatDenied)
 			assert.Equal(t, "de_DE.UTF-8", settings.lcMessages)
 			assert.Equal(t, "configuration file", settings.lcMessagesSource)
+			assert.Equal(t, "Europe/Berlin", settings.logTimezone)
 		})
 	}
 }

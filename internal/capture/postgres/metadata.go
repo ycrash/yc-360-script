@@ -560,7 +560,7 @@ func collectLogLocation(ctx context.Context, q Querier, m *Metadata, password st
 func collectKnownLog(m *Metadata, k LastKnown) {
 	settings := k.logSettings
 
-	m.LogTimezone = k.logTimezone
+	m.LogTimezone = settings.logTimezone
 	m.LcMessages = settings.lcMessages
 
 	if !settings.read {

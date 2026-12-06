@@ -118,6 +118,9 @@ type logSettings struct {
 	lcMessages       string
 	lcMessagesSource string
 
+	// logTimezone is the zone the server writes entries' times in.
+	logTimezone string
+
 	// serverAddr is host(inet_server_addr()); empty means a unix socket, which is
 	// itself proof the server is this host.
 	serverAddr string
@@ -173,6 +176,7 @@ const logSettingsSQL = `SELECT
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_line_prefix'),
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'lc_messages'),
     (SELECT source FROM pg_catalog.pg_settings WHERE name = 'lc_messages'),
+    (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_timezone'),
     host(inet_server_addr()),
     has_function_privilege('pg_catalog.pg_current_logfile()', 'EXECUTE'),
     has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')`
@@ -186,13 +190,14 @@ func readLogSettings(ctx context.Context, q Querier) (logSettings, error) {
 	defer cancel()
 
 	var dataDirectory, logDirectory, logFilename, loggingCollector, logDestination,
-		logLinePrefix, lcMessages, lcMessagesSource, serverAddr *string
+		logLinePrefix, lcMessages, lcMessagesSource, logTimezone, serverAddr *string
 
 	var currentLogfile, currentLogfileFormat *bool
 
 	err := q.QueryRow(ctx, logSettingsSQL).Scan(
 		&dataDirectory, &logDirectory, &logFilename, &loggingCollector, &logDestination,
-		&logLinePrefix, &lcMessages, &lcMessagesSource, &serverAddr, &currentLogfile, &currentLogfileFormat)
+		&logLinePrefix, &lcMessages, &lcMessagesSource, &logTimezone, &serverAddr, &currentLogfile,
+		&currentLogfileFormat)
 	if err != nil {
 		return logSettings{}, err
 	}
@@ -206,6 +211,7 @@ func readLogSettings(ctx context.Context, q Querier) (logSettings, error) {
 		logLinePrefix:              text(logLinePrefix),
 		lcMessages:                 text(lcMessages),
 		lcMessagesSource:           text(lcMessagesSource),
+		logTimezone:                text(logTimezone),
 		serverAddr:                 text(serverAddr),
 		currentLogfileDenied:       isFalse(currentLogfile),
 		currentLogfileFormatDenied: isFalse(currentLogfileFormat),
@@ -641,6 +647,9 @@ type eventMatch struct {
 	// is run as its own tail runs it, so no entry is copied by both tails.
 	severity []string
 	exclude  []eventMatch
+
+	// every takes each entry, whatever its level, translated levels included.
+	every bool
 }
 
 // messageDecides is true when no code alone can match: every SQLSTATE the
@@ -670,6 +679,10 @@ func (m eventMatch) matches(sqlstate, message string) bool {
 
 // matchesRecord is the csvlog and jsonlog test, where a record carries its level and code.
 func (m eventMatch) matchesRecord(severity, sqlstate, message string) bool {
+	if m.every {
+		return true
+	}
+
 	if len(m.severity) == 0 {
 		return m.matches(sqlstate, message)
 	}
@@ -680,6 +693,10 @@ func (m eventMatch) matchesRecord(severity, sqlstate, message string) bool {
 
 // matchesStderr is the stderr test, where a line carries its level but no code.
 func (m eventMatch) matchesStderr(severity, message string) bool {
+	if m.every {
+		return true
+	}
+
 	if len(m.severity) == 0 {
 		return m.matchesMessage(message)
 	}
@@ -792,6 +809,10 @@ type logTail struct {
 	knownSettings logSettings
 	knownFile     logSource
 
+	// start, unless nil, is where pg_log_history.txt ended, at which the tail's first
+	// open of that file begins in place of the file's end.
+	start *logStart
+
 	// tried is whether the tail has tried to open its source before, so that a first
 	// open after that says the interval before it was never read.
 	tried bool
@@ -846,6 +867,34 @@ func (t *logTail) setLastKnown(k LastKnown) {
 // readsWithoutConnection reports whether the tail has log settings to read the log by
 // without a connection.
 func (t *logTail) readsWithoutConnection() bool { return t.knownSettings.read }
+
+// openAt has the tail's first open of start's file begin where start says.
+func (t *logTail) openAt(start *logStart) { t.start = start }
+
+// logStart is where pg_log_history.txt ended in path, the file it read last, in format.
+// path is empty until the history has read.
+type logStart struct {
+	path   string
+	format logFormat
+	offset int64
+}
+
+// openAtHistory opens the file pg_log_history.txt read, where it ended, in place of
+// source's, which a rotation since may have replaced; the rotation check then moves on.
+func (t *logTail) openAtHistory(source logSource) (logSource, bool) {
+	if t.start == nil || t.start.path == "" || t.lostPath != "" || source.reason != "" {
+		return source, false
+	}
+
+	historyFile := source
+	historyFile.path, historyFile.format = t.start.path, t.start.format
+
+	if err := t.open(historyFile, openAtHistoryEnd); err != nil {
+		return source, false
+	}
+
+	return historyFile, true
+}
 
 // consumed excludes carried bytes, which belong to whichever block finally writes
 // them — keeping from_offset/to_offset free of gaps and double-counting.
@@ -916,11 +965,16 @@ type tailRead struct {
 	written             int
 	dropped             int
 
+	// maxEventLines cuts a stderr entry at that many lines; 0 is MaxEventLines.
+	maxEventLines int
+
 	// entry is where the stderr matcher stands, carried from one read to the next.
 	entry stderrPosition
 }
 
 func (r *tailRead) body() []byte { return bytes.Join(r.events, nil) }
+
+func (r *tailRead) eventLineLimit() int { return cmp.Or(r.maxEventLines, MaxEventLines) }
 
 // sample always writes exactly one block, even when there's nothing to read — a
 // missing sample= would be an unexplained gap in the sequence.
@@ -996,14 +1050,21 @@ func (t *logTail) resolveOnce(ctx context.Context, q Querier, errorText func(err
 		source.err = errorText(settingsErr)
 	}
 
-	from := t.openFrom(source)
+	if opened, ok := t.openAtHistory(source); ok {
+		source = opened
+	} else if source.reason == "" {
+		from := t.openFrom(source)
 
-	if source.reason == "" {
 		if err := t.open(source, from); err != nil {
 			source.reason = reasonUnreadable
 		} else {
 			resolvedLate = from == openAtEOF && tried
 		}
+	}
+
+	// The history's end is where the first file opened begins, never a later one.
+	if t.file != nil {
+		t.start = nil
 	}
 
 	t.source = source
@@ -1292,6 +1353,10 @@ const (
 	// openAtResume is the same file the tail already had a handle on and lost,
 	// which continues where it left off: neither re-read nor skipped.
 	openAtResume
+
+	// openAtHistoryEnd: first open of the file pg_log_history.txt read last, where it
+	// ended, so that no entry is in neither file nor in both.
+	openAtHistoryEnd
 )
 
 func (t *logTail) openFrom(source logSource) openFrom {
@@ -1324,6 +1389,9 @@ func (t *logTail) open(source logSource, from openFrom) error {
 
 	case openAtResume:
 		t.offset = t.lostOffset
+
+	case openAtHistoryEnd:
+		t.offset = t.start.offset
 
 	default:
 		// Seeks to EOF: see openAtEOF.
@@ -1720,7 +1788,7 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 
 			eventLines++
 
-			if eventLines >= MaxEventLines || lineEnd-eventStart >= MaxEventBytes {
+			if eventLines >= read.eventLineLimit() || lineEnd-eventStart >= MaxEventBytes {
 				events = appendEvent(events, data[eventStart:lineEnd], logFormatStderr, read, endCut)
 				matched++
 				inEvent = false

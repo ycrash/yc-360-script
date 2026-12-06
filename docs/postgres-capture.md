@@ -614,6 +614,46 @@ took. `pg_metadata_agent` names the file, the log settings, the data directory,
 `lc_messages` and `log_timezone`. A full capture whose connections open reads the database as a
 one-shot capture does: its own check and its own log settings decide.
 
+**The log before the incident.** A full capture that `capture-db` starts also
+writes `pg_log_history.txt`, uploaded under `dt=pgLogHistory`: every entry the
+server logged from 15 minutes before the incident time to where the capture's
+log tails begin, at every level and each whole, read once as the capture
+starts. It reads to the end of the log; only an entry the server is still
+writing, whose last line has not ended, is left to the tails. The tails begin
+where the history ended, in the file it read last, and follow a rotation from
+there, so no entry is in two files and none falls between them. The entries are placed by
+their own times, read in `log_timezone`: an abbreviation such as `EST` names no
+zone by itself, and `UTC` and `GMT` are read as offset 0 in any zone, as entries
+written before `log_timezone` changed may be. Where the window crosses a
+rotation, the files before the current one are read too, those `log_directory`
+holds under `log_filename`'s pattern, newest first by when they were last
+written, or by name where two were last written in the same second, at most 32
+of them; each file is a block, oldest first, under the log tails' keys and
+`window_start=` and `window_end=`, when it read the log's end. The file keeps the
+latest 10,000 entries and 16 MB, as written; once an entry does not fit, no older
+one is kept, and the block says `truncated=true` and counts the rest as
+`lines_dropped=`. It cuts an entry over 256 KB, whatever its number of lines, and
+reads only the first 1 MB of a longer one (`events_truncated=` counts both). It
+reads back through at most 256 MB of log (`scan_truncated=true` and
+`skipped_bytes=` where it stops short, `error=` where a read fails), and counts a
+csvlog or jsonlog stretch that does not read as a record as `events_unreadable=`.
+Where it did not find an entry older than the window, the oldest block says
+`window_start_reached=false` and why, in `window_start_reached_reason=`:
+`no_earlier_file`, `file_limit`, `scan_limit`, `read_error`,
+`entries_without_time` (more than 100 entries in a row without a time, which it
+cannot place among the others) or the reason a file before it could not be read.
+Where the entries cannot be placed, a block says why in their place:
+`reason=no_entry_times` where `log_line_prefix` writes no time (`%m`, `%t` or
+`%n`) or a file's entries carry none, `reason=timezone_unknown` where the agent
+cannot load `log_timezone`. A file before the current one that cannot be listed,
+opened or placed has a block of its own, with the reason a log tail would give (a
+role that may not read `log_directory` is not told where the earlier files are),
+and the history stops there. A repeated hour is placed by its abbreviation (`CEST`
+or `CET`). In stderr an entry at
+a level the tails do not know, such as German's `FEHLER`, is read as part of the
+entry before it and placed with it. Without a connection it reads the file the
+cycles read, as the tails do. A one-shot capture writes no history.
+
 **`-onlyCapture` is ignored under `-m3`.** It is cleared at startup, with a
 warning that says so, and every cycle uploads. A database capture that has to
 stay local is the one-shot run: `./yc -c db.yaml -onlyCapture`.
@@ -734,6 +774,10 @@ write them in the server's language, so on a German server an `ERROR`, logged as
 `FEHLER`, is not matched there, and in stderr its lines are read as part of the
 entry before them, where they are replaced whole (see *What leaves the
 database*).
+
+A full capture that the server asks for under `-m3` also writes
+`pg_log_history.txt`, the log from 15 minutes before the incident (see
+[Monitoring a database with `-m3`](#monitoring-a-database-with--m3)).
 
 ## Which database to name
 
@@ -1113,6 +1157,16 @@ which the tail does not see, and the settings are read once, so a change of
 `lc_messages`, not where it was set.
 There is no switch to turn the redaction off, and `-onlyCapture` is still the
 control for a bundle that must not leave your perimeter.
+
+**`pg_log_history.txt` keeps every level,** where the log tails keep only what
+they match, so it carries what the server logs below `ERROR` too. Its entries
+take the log tails' rules above. A `LOG` entry's own message is in no shape
+those rules know, and is written as the server wrote it: the SQL that
+`log_statement` and `log_min_duration_statement` write there (`statement: …`,
+`duration: … statement: …`, `execute <name>: …`), with its values, and the new
+value a reload logs for a changed setting (`parameter "…" changed to "…"`), a
+connection string's password among them. A `parameters:` `DETAIL` has its
+values replaced.
 
 Three things follow:
 

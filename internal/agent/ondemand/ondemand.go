@@ -87,6 +87,10 @@ type CaptureOptions struct {
 	// PostgresLastKnown is what the M3 cycles that start the capture last read of the
 	// database, used where the capture cannot read it itself.
 	PostgresLastKnown postgres.LastKnown
+
+	// Incident is when the server dated the incident a capture-db asked about, which
+	// the database capture's log history ends 15 minutes after; zero writes none.
+	Incident time.Time
 }
 
 // withSkipDatabase merges both flags into opts rather than replacing it, so M3's
@@ -167,8 +171,8 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 	return
 }
 
-// ProcessDatabase runs the configured database's capture, with incident as its ts=:
-// the no-process capture, PID 0, that a one-shot database run takes.
+// ProcessDatabase runs the configured database's capture, PID 0 as a one-shot run takes,
+// with incident as its ts= and the time its log history is read back from.
 func ProcessDatabase(incident time.Time, hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
 	if !config.GlobalConfig.DBTargetConfigured() {
 		logger.Log("No postgres: or mysql: block is configured, no action needed.")
@@ -176,7 +180,14 @@ func ProcessDatabase(incident time.Time, hd bool, tags string, opts ...CaptureOp
 		return
 	}
 
-	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, common.FormatAgentTimestamp(incident), opts...)
+	opt := CaptureOptions{}
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	opt.Incident = incident
+
+	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, common.FormatAgentTimestamp(incident), opt)
 }
 
 func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, opts ...CaptureOptions) (rUrl string) {
@@ -676,6 +687,7 @@ Ignored errors: %v
 			Target:    pg,
 			RunCtx:    stopping,
 			LastKnown: opt.PostgresLastKnown,
+			Incident:  opt.Incident,
 		}))
 	}
 
