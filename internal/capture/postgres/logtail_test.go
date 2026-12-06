@@ -145,8 +145,14 @@ func (h *tailHarness) next() textBlock {
 
 	h.index++
 
+	// Set only when given, so that no h.q is a nil RowQuerier, not one holding a nil pointer.
+	var q RowQuerier
+	if h.q != nil {
+		q = h.q
+	}
+
 	var buf bytes.Buffer
-	require.NoError(h.t, h.collector.Sample(context.Background(), h.q, &buf, h.sampleContext()))
+	require.NoError(h.t, h.collector.Sample(context.Background(), q, &buf, h.sampleContext()))
 
 	blocks := parseTextArtifact(h.t, buf.String())
 	require.Len(h.t, blocks, 1, "one sample writes exactly one block")

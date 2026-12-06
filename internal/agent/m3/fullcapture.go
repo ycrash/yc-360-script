@@ -55,7 +55,13 @@ func (d *database) processFinResponse(resp []byte, arrived time.Time) error {
 	logger.Log("The server asked for a full capture of the database %s, for the incident at %s. Starting it in %s; "+
 		"the samples continue while it runs.", d.targetID, common.FormatAgentTimestamp(incident), dir)
 
-	go d.runFullCapture(incident, withConfiguredTags(reply.Tags), dir)
+	// Read here, between cycles, since the next cycle changes it.
+	opts := ondemand.CaptureOptions{Dir: dir, CreateDir: true}
+	if d.lastKnown != nil {
+		opts.PostgresLastKnown = d.lastKnown()
+	}
+
+	go d.runFullCapture(incident, withConfiguredTags(reply.Tags), opts)
 
 	return nil
 }
@@ -66,12 +72,11 @@ func fullCaptureDirName(started time.Time, id string) string {
 	return "yc-db-" + common.FormatAgentTimestamp(started) + "-" + id
 }
 
-// runFullCapture runs the full capture in dir, which it creates, and records when it
-// has ended.
-func (d *database) runFullCapture(incident time.Time, tags, dir string) {
+// runFullCapture runs the full capture with opts, and records when it has ended.
+func (d *database) runFullCapture(incident time.Time, tags string, opts ondemand.CaptureOptions) {
 	defer d.endFullCapture()
 
-	processDatabase(incident, config.GlobalConfig.HeapDump, tags, ondemand.CaptureOptions{Dir: dir, CreateDir: true})
+	processDatabase(incident, config.GlobalConfig.HeapDump, tags, opts)
 
 	logger.Log("The full capture of the database %s has ended.", d.targetID)
 }

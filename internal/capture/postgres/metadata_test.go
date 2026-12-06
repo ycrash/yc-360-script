@@ -135,12 +135,21 @@ func TestMetadataGoldenProbeTimeout(t *testing.T) {
 	assert.Equal(t, bloatGolden(t, "pg_metadata_probe_timeout.txt"), artifactText(t, results[0]))
 }
 
-func TestMetadataGoldenConnectFailure(t *testing.T) {
-	clock := newScriptedClock(t,
+// connectFailureClock is a refused run's clock: the preamble, the target block, the
+// block written once the connection was refused, and the closing block.
+func connectFailureClock(t *testing.T) *scriptedClock {
+	t.Helper()
+
+	return newScriptedClock(t,
 		metadataAt(12, 49, 201),
 		metadataAt(12, 49, 202),
+		metadataAt(12, 54, 214),
 		metadataAt(12, 54, 215),
 	)
+}
+
+func TestMetadataGoldenConnectFailure(t *testing.T) {
+	clock := connectFailureClock(t)
 
 	collector := NewMetadata(testTarget(), "3.6.1", testConnectFailureNow, ExplainModeAll)
 
@@ -152,11 +161,7 @@ func TestMetadataGoldenConnectFailure(t *testing.T) {
 }
 
 func TestMetadataConnectFailureWritesNoServerBlock(t *testing.T) {
-	clock := newScriptedClock(t,
-		metadataAt(12, 49, 201),
-		metadataAt(12, 49, 202),
-		metadataAt(12, 54, 215),
-	)
+	clock := connectFailureClock(t)
 
 	collector := NewMetadata(testTarget(), "3.6.1", testConnectFailureNow, "")
 
@@ -170,24 +175,24 @@ func TestMetadataConnectFailureWritesNoServerBlock(t *testing.T) {
 
 	_, values, _ := parseArtifact(t, artifact)
 	assert.NotContains(t, values, "current_database")
-	assert.NotContains(t, values, "log_access",
-		"with no connection the mode is unknown by construction, and the closing block "+
-			"says connect_failed about the capture rather than about the server")
 	assert.Equal(t, "orders_db", values["target_database"],
 		"the block a reader can rely on is the one that is always there")
 
+	assert.Equal(t, LogAccessUnknown, values["log_access"], "with no connection, nothing names the log")
+	assert.Equal(t, reasonSettingsUnread, values["log_access_reason"])
+	assert.Equal(t, OnDBHostUnknown, values["agent_on_db_host"], "and nothing to check the host over")
+	assert.Equal(t, hostReasonNoConnection, values["agent_on_db_host_reason"])
+	assert.Equal(t, HostArtifactsSkipped, values["host_artifacts"])
+
 	headers := headersOf(t, results[0])
-	require.Len(t, headers, 3)
-	assert.Contains(t, headers[2], "status=connect_failed samples_expected=1 samples_written=0 samples_skipped=0 "+
+	require.Len(t, headers, 4)
+	assert.Contains(t, headers[2], "source=pg_metadata_agent v=1 format=csv scope=cluster db=orders_db dbid= ts=")
+	assert.Contains(t, headers[3], "status=connect_failed samples_expected=1 samples_written=0 samples_skipped=0 "+
 		"connect_error=too_many_connections")
 }
 
 func TestMetadataArtifactParsesByTheDocumentedRule(t *testing.T) {
-	clock := newScriptedClock(t,
-		metadataAt(12, 49, 201),
-		metadataAt(12, 49, 202),
-		metadataAt(12, 54, 215),
-	)
+	clock := connectFailureClock(t)
 
 	refused := errors.New("failed to connect to `user=ycrash_monitor database=orders_db`: " +
 		"hostname resolving error: lookup db-prod-01.internal: no such host")
@@ -199,8 +204,8 @@ func TestMetadataArtifactParsesByTheDocumentedRule(t *testing.T) {
 
 	headers, values, _ := parseArtifact(t, artifact)
 
-	require.Len(t, headers, 3, "preamble, target block, closing block")
-	assert.Contains(t, headers[2], "connect_error=")
+	require.Len(t, headers, 4, "preamble, target block, the block written once the connection was refused, closing block")
+	assert.Contains(t, headers[3], "connect_error=")
 	assert.Equal(t, "orders_db", values["target_database"],
 		"the body parses whatever the headers carry")
 

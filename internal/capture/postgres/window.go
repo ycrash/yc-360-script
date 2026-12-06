@@ -82,6 +82,10 @@ type Window struct {
 	// Dir is the directory the artifacts are created in; empty is the working directory.
 	Dir string
 
+	// AfterDial, unless nil, runs once every connection is dialled and before any sample,
+	// with each refused file's Status, Err and ConnectErr already set.
+	AfterDial func(results []ArtifactResult)
+
 	// Test seams, zero in production: now/after skip real waits, connect skips a server, grace shortens the deadline,
 	// statementClock times each sample's statements from its clock read.
 	now            func() time.Time
@@ -101,6 +105,7 @@ func (w *Window) core() *dbcore.Window[RowQuerier, Facts] {
 		TargetID:   w.Target.id(),
 		Database:   w.Target.Database,
 		Dir:        w.Dir,
+		AfterDial:  w.AfterDial,
 		Seams: dbcore.Seams{
 			Now:            w.now,
 			After:          w.after,

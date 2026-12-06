@@ -174,6 +174,10 @@ type PostgresCapture struct {
 	// RunCtx ends the window early, like Kill but also before Run starts. nil never ends.
 	RunCtx context.Context
 
+	// LastKnown is what the M3 cycles that started the capture last read of the
+	// database, used where the run cannot read it itself; zero otherwise.
+	LastKnown postgres.LastKnown
+
 	// mu guards cancel, set by Run and read by Kill from another goroutine.
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -221,9 +225,8 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 	var hostCollectors []hostCollector
 	hostStarted := false
 
-	// Host capture starts from inside the window, at the moment the probe's answer
-	// is known, so its readings cover the same span as the database artifacts
-	// rather than a burst before them.
+	// Host capture starts inside the window, once the same-host answer is known, so its
+	// readings cover the same span as the database artifacts.
 	metadata.AfterCollect(func(m postgres.Metadata) {
 		hostStarted = true
 		hostCollectors = p.startHostCapture(ctx, cctx, m, duration, true)
@@ -241,6 +244,13 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 		Target:   target,
 		Duration: duration,
 		Dir:      cctx.Dir,
+
+		// Logged once dialled, before a host capture a refused pg_metadata may start.
+		AfterDial: func(results []postgres.ArtifactResult) {
+			logConnectFailures("PostgreSQL", results, func(err error) dbcore.ConnectFailure {
+				return postgres.DescribeConnectFailure(err, target)
+			})
+		},
 
 		// Each artifact names its connection, the one for its speed, and the three
 		// connections' timelines run at the same time. Within one, registration
@@ -280,18 +290,14 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 		},
 	}
 
-	results := window.Run(ctx)
+	postgres.SetLastKnown(window.Collectors, p.LastKnown)
 
-	logConnectFailures("PostgreSQL", results, func(err error) dbcore.ConnectFailure {
-		return postgres.DescribeConnectFailure(err, target)
-	})
+	results := window.Run(ctx)
 
 	collected := metadata.ResolveHostDecision()
 
-	// The window never reached the server, so the probe never ran and the operator's
-	// declaration is the only thing that can authorise host capture. That is the
-	// case it exists for: a database that is down cannot be asked which machine it
-	// runs on, and it is down exactly when the host readings matter most.
+	// Host capture did not start in the window: the decision skips it, which is
+	// logged here, after any refused connection, or the run stopped before deciding.
 	if !hostStarted {
 		hostCollectors = p.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
 	}

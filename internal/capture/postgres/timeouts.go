@@ -1,14 +1,9 @@
 package postgres
 
-import (
-	"context"
-	"io"
-)
-
 // Timeouts copies every logged statement timeout, lock timeout and idle-in-transaction
 // termination, its values replaced as in Errors.
 type Timeouts struct {
-	tail logTail
+	tailCollector
 }
 
 // NewTimeouts constructs the collector.
@@ -16,7 +11,7 @@ func NewTimeouts() *Timeouts {
 	tail := newLogTail("pg_timeouts", timeoutMatch)
 	tail.redaction = &logRedaction{}
 
-	return &Timeouts{tail: tail}
+	return &Timeouts{tailCollector{tail: tail}}
 }
 
 func (*Timeouts) Artifact() Artifact {
@@ -32,14 +27,6 @@ func (*Timeouts) Artifact() Artifact {
 
 		SampleBudget: LogDrainBudget,
 	}
-}
-
-func (t *Timeouts) Sample(ctx context.Context, q RowQuerier, w io.Writer, s SampleContext) error {
-	return t.tail.sample(ctx, q, w, s)
-}
-
-func (t *Timeouts) WriteClosing(w io.Writer, s SampleContext) error {
-	return t.tail.writeClosing(w, s)
 }
 
 // 57014 and 55P03 are shared with other events (cancellation, NOWAIT), so both are paired with

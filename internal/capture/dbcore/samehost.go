@@ -28,8 +28,8 @@ const HostReasonProbeTimeout = "probe_timeout"
 // answered yes.
 const OnDBHostByConfigured = "configured"
 
-// OnDBHostByCarried is agent_on_db_host_by= where the cycle's check reached no answer
-// and the sample writes the yes or no last measured in this process.
+// OnDBHostByCarried is agent_on_db_host_by= where a check reached no answer and the
+// yes or no the M3 cycles last measured in this process is written in its place.
 const OnDBHostByCarried = "carried"
 
 // agentCPUInterval is the window agent_cpu_pct is measured over. A figure since the
@@ -53,13 +53,14 @@ type SameHostAnswer struct {
 	Reason string
 }
 
-func (a SameHostAnswer) measured() bool {
+// Measured reports whether a is a yes or a no.
+func (a SameHostAnswer) Measured() bool {
 	return a.OnDBHost == OnDBHostYes || a.OnDBHost == OnDBHostNo
 }
 
-// carried returns the answer a cycle writes when its check reached none: a's yes or
-// no and reason, by=carried, and no evidence, since the cycle saw none.
-func (a SameHostAnswer) carried() SameHostAnswer {
+// Carried returns the answer written where a check reached none: a's yes or no and
+// reason, by=carried, and no evidence, since that check saw none.
+func (a SameHostAnswer) Carried() SameHostAnswer {
 	return SameHostAnswer{OnDBHost: a.OnDBHost, By: OnDBHostByCarried, Reason: a.Reason}
 }
 
@@ -117,6 +118,10 @@ type SameHostBlock[Q, E any] struct {
 // Info implements SampleBlock.
 func (b *SameHostBlock[Q, E]) Info() BlockInfo { return BlockInfo{Source: agentSource} }
 
+// LastMeasured returns the last yes or no measured in this process; its OnDBHost is
+// empty until one has been. Call it between cycles.
+func (b *SameHostBlock[Q, E]) LastMeasured() SameHostAnswer { return b.lastMeasured }
+
 // Read checks whether the agent is on the database's host and writes the block.
 // Where the check's statement failed, the block says so and is still written.
 func (b *SameHostBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], body io.Writer) (SampleHeader, error) {
@@ -136,11 +141,11 @@ func (b *SameHostBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], body io.W
 	}
 
 	switch {
-	case answer.measured():
+	case answer.Measured():
 		b.lastMeasured = answer
-	case !checkAnswered && b.lastMeasured.measured():
-		answer = b.lastMeasured.carried()
-	case b.DeclaredOnDBHost && !b.lastMeasured.measured():
+	case !checkAnswered && b.lastMeasured.Measured():
+		answer = b.lastMeasured.Carried()
+	case b.DeclaredOnDBHost && !b.lastMeasured.Measured():
 		answer.OnDBHost, answer.By, answer.Reason = OnDBHostYes, OnDBHostByConfigured, ""
 	}
 

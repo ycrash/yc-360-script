@@ -24,6 +24,7 @@ import (
 	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/capture/java"
+	"yc-agent/internal/capture/postgres"
 	runtimedetect "yc-agent/internal/capture/runtime"
 	"yc-agent/internal/config"
 	"yc-agent/internal/logger"
@@ -82,6 +83,10 @@ type CaptureOptions struct {
 	// SkipPostgres and SkipMySQL suppress the database capture for this call.
 	SkipPostgres bool
 	SkipMySQL    bool
+
+	// PostgresLastKnown is what the M3 cycles that start the capture last read of the
+	// database, used where the capture cannot read it itself.
+	PostgresLastKnown postgres.LastKnown
 }
 
 // withSkipDatabase merges both flags into opts rather than replacing it, so M3's
@@ -182,6 +187,11 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 	}
 	defer Wg.Done()
 
+	var opt CaptureOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
 	var err error
 	defer func() {
 		if err != nil {
@@ -224,11 +234,6 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 		// was changed here.
 		// TODO: This has a similar functionality with m3. It might be good to extract this to a common reusable function.
 		{
-			var opt CaptureOptions
-			if len(opts) > 0 {
-				opt = opts[0]
-			}
-
 			captureDir := "yc-" + timestamp
 			if len(config.GlobalConfig.StoragePath) > 0 {
 				captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
@@ -666,9 +671,12 @@ Ignored errors: %v
 	// No pid relationship, like ping; the postgres: block's presence is the switch.
 	// Holds its window open for captureDuration, which is why a database-only run takes minutes.
 	var pgCapture chan capture.Result
-	skipPostgres := len(opts) > 0 && opts[0].SkipPostgres
-	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() && !skipPostgres {
-		pgCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.PostgresCapture{Target: pg, RunCtx: stopping}))
+	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() && !opt.SkipPostgres {
+		pgCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.PostgresCapture{
+			Target:    pg,
+			RunCtx:    stopping,
+			LastKnown: opt.PostgresLastKnown,
+		}))
 	}
 
 	// ------------------------------------------------------------------------------
@@ -676,8 +684,7 @@ Ignored errors: %v
 	// ------------------------------------------------------------------------------
 	// The same switch for a mysql: block; validation refuses a file with both.
 	var myCapture chan capture.Result
-	skipMySQL := len(opts) > 0 && opts[0].SkipMySQL
-	if my := config.GlobalConfig.MySQL; my.IsConfigured() && !skipMySQL {
+	if my := config.GlobalConfig.MySQL; my.IsConfigured() && !opt.SkipMySQL {
 		myCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.MySQLCapture{Target: my, RunCtx: stopping}))
 	}
 

@@ -69,6 +69,10 @@ type database struct {
 	// concurrently with the cycles started, zero while none runs.
 	fullCaptureMu      sync.Mutex
 	fullCaptureStarted time.Time
+
+	// lastKnown returns what the cycles last read of the database, for the full capture
+	// they start; nil gives nothing. Called between cycles.
+	lastKnown func() postgres.LastKnown
 }
 
 func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database {
@@ -84,7 +88,8 @@ func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database 
 		cancel:          cancel,
 		stopWait:        dbcore.DeadlineMargin(interval),
 	}
-	d.sampler = capture.NewPostgresSampler(pg, interval, d.fullCaptureStartedAt)
+	sampler := capture.NewPostgresSampler(pg, interval, d.fullCaptureStartedAt)
+	d.sampler, d.lastKnown = sampler, sampler.LastKnown
 
 	return d
 }

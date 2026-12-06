@@ -227,6 +227,10 @@ type logSource struct {
 	format     logFormat
 	resolvedBy string
 
+	// route is the route that found a file taken from the M3 cycles; empty where
+	// resolvedBy names the route.
+	route string
+
 	// available is every destination the cluster writes, so a bundle says what
 	// it could have read as well as what it did.
 	available []logFormat
@@ -242,6 +246,9 @@ type logSource struct {
 	// execute pg_current_logfile.
 	functionSkipped bool
 }
+
+// rotationRoute is the route a rotation is checked through: the one that found the file.
+func (s logSource) rotationRoute() string { return cmp.Or(s.route, s.resolvedBy) }
 
 func (s logSource) formatNames() string {
 	names := make([]string, len(s.available))
@@ -780,6 +787,11 @@ type logTail struct {
 	settings     logSettings
 	haveSettings bool
 
+	// knownSettings and knownFile are what the M3 cycles last read, used only by a tail
+	// without a connection: the settings until it has some, the file at its first open.
+	knownSettings logSettings
+	knownFile     logSource
+
 	// tried is whether the tail has tried to open its source before, so that a first
 	// open after that says the interval before it was never read.
 	tried bool
@@ -825,6 +837,15 @@ type logTail struct {
 func newLogTail(name string, match eventMatch) logTail {
 	return logTail{name: name, scope: "cluster", match: match}
 }
+
+// setLastKnown gives the tail the log settings and the file the M3 cycles last read.
+func (t *logTail) setLastKnown(k LastKnown) {
+	t.knownSettings, t.knownFile = k.logSettings, k.logFile
+}
+
+// readsWithoutConnection reports whether the tail has log settings to read the log by
+// without a connection.
+func (t *logTail) readsWithoutConnection() bool { return t.knownSettings.read }
 
 // consumed excludes carried bytes, which belong to whichever block finally writes
 // them — keeping from_offset/to_offset free of gaps and double-counting.
@@ -960,7 +981,14 @@ func (t *logTail) resolveOnce(ctx context.Context, q Querier, errorText func(err
 	tried := t.tried
 	t.tried = true
 
-	source := resolveLogSource(ctx, q, t.settings, errorText)
+	// Without a connection, the M3 cycles' file is tried once, where it can be read,
+	// before the routes.
+	source := t.knownFile
+	t.knownFile = logSource{}
+
+	if q != nil || source.path == "" || !isReadable(source.path) {
+		source = resolveLogSource(ctx, q, t.settings, errorText)
+	}
 
 	// Settings-read failure wins over a route's error: it's the root cause, and
 	// reporting a route's denial would misdirect the operator toward a grant issue.
@@ -1025,8 +1053,8 @@ func (t *logTail) readEvents(ctx context.Context, q Querier, deadline time.Time)
 func (t *logTail) writeClosing(w io.Writer, sc SampleContext) error {
 	read, ok := t.readDrain()
 	if !ok {
-		// Never resolved. The connect-failure path lands here, and the artifact
-		// keeps its preamble-plus-closing-block shape.
+		// Never resolved, as with a refused connection and no log settings: the
+		// artifact keeps its preamble-plus-closing-block shape.
 		return nil
 	}
 
@@ -1228,8 +1256,12 @@ func readStateFields(read *tailRead) []headerField {
 
 // readSettings caches success only; a failure leaves settings.read false, which
 // separates reason=unresolved from reason=settings_unread. With no connection to read
-// them over, the settings last read hold.
+// them over, the settings last read are kept, or where none were, the M3 cycles' are used.
 func (t *logTail) readSettings(ctx context.Context, q Querier) error {
+	if q == nil && !t.haveSettings && t.knownSettings.read {
+		t.settings, t.haveSettings = t.knownSettings, true
+	}
+
 	if q == nil || (t.haveSettings && !t.rereadSettings) {
 		return nil
 	}
@@ -1428,7 +1460,7 @@ func (t *logTail) followRotation(ctx context.Context, q Querier, read *tailRead)
 // recheckLogSource asks one route - the one that answered - where the current
 // file is now. With a nil q the function route cannot be asked.
 func recheckLogSource(ctx context.Context, q Querier, s logSettings, source logSource) (string, logFormat, bool) {
-	switch source.resolvedBy {
+	switch source.rotationRoute() {
 	case resolvedByCurrentLogfiles:
 		raw, format, _, ok := resolveFromCurrentLogfiles(s)
 		if !ok {

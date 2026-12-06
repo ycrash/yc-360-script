@@ -178,7 +178,10 @@ which is exactly when `dmesg` holds the kill and `df` holds the full disk.
 It never overrides a measurement. A run that establishes the database is
 elsewhere skips host capture anyway and logs the disagreement;
 `pg_metadata.txt` records `agent_on_db_host_by=configured` whenever the
-declaration, rather than a reading, is what authorised the capture. Omitting it
+declaration, rather than a reading, is what authorised the capture. Under
+`-m3`, the yes or no a cycle last measured decides in its place where a cycle,
+or a full capture the server asks for, cannot check, and a carried no is not
+reported as a disagreement (see *Monitoring a database with `-m3`*). Omitting it
 is the default, and setting it on a machine that is not the database host files
 that machine's readings under the database's name.
 
@@ -280,7 +283,11 @@ the driver's error names the user and the database, as it does in the
 The run itself still completes. Every `pg_*.txt` file closes with
 `status=connect_failed`, the bundle is uploaded, and the agent exits as usual,
 because the bundle's record of the failed attempt is what tells a database that
-could not be reached apart from one that was never configured. Host capture is
+could not be reached apart from one that was never configured. In place of the
+server block, `pg_metadata.txt` has a `pg_metadata_agent` block: the rows of the
+server block the agent can fill without the server, which here say there was
+nothing to go on (`log_access=unknown`, `agent_on_db_host=unknown` with
+`agent_on_db_host_reason=no_connection`). Host capture is
 skipped, since no connection means the agent cannot confirm it runs on the
 database's machine. The host lines say so after the error, and they point to
 `agentOnDbHost` only for a database that is down on this machine. When some
@@ -587,6 +594,26 @@ held connection. Every other action is ignored, with a console line: a
 captured by its application's own installation (see [A database capture is its
 own run](#a-database-capture-is-its-own-run)).
 
+**The full capture takes what the cycles know.** It is started with what the
+cycles last read that it may not be able to read itself, since a full capture
+is usually asked for while something is wrong: the yes or no a cycle last
+measured, the log settings and the log file the cycles read, and the log's
+language and time zone. Where its own same-host check reaches no answer
+(no connection, a failed statement, or out of time), `pg_metadata.txt` writes
+the cycles' answer as `agent_on_db_host_by=carried`, with no evidence, and a yes
+captures host data over the window, as a measured one does. A carried no stops
+host capture, and is not reported as contradicting `agentOnDbHost`. Where its
+connections are refused, `pg_deadlocks.txt`, `pg_timeouts.txt`,
+`pg_checkpoint_log.txt` and `pg_errors.txt` still read the log, from its end
+when the window opens: the file the cycles read, where the agent can still open
+it (`log_resolved_by=m3`), or else the file `current_logfiles` or the log
+directory names under the cycles' settings. They follow a rotation the same
+way, except where the cycles found the file through `pg_current_logfile()`,
+which needs a connection; and they close `connect_failed` with the samples they
+took. `pg_metadata_agent` names the file, the log settings, the data directory,
+`lc_messages` and `log_timezone`. A full capture whose connections open reads the database as a
+one-shot capture does: its own check and its own log settings decide.
+
 **`-onlyCapture` is ignored under `-m3`.** It is cleared at startup, with a
 warning that says so, and every cycle uploads. A database capture that has to
 stay local is the one-shot run: `./yc -c db.yaml -onlyCapture`.
@@ -601,7 +628,10 @@ own. Read once, at the start:
 - `pg_metadata.txt` — the target as configured, its `id` and `tls:` settings included;
   the server's version, settings and capabilities; its uptime as
   `uptime_seconds`; the same-host verdict and what it decided; and the
-  tablespace locations.
+  tablespace locations. Where its connection was refused, the
+  `pg_metadata_agent` block takes the place of the server's: the log's settings
+  and location and the same-host verdict, as far as the agent knows them without
+  the server.
 - `pg_catalog_map.txt` — the names the OIDs in `pg_locks` resolve to:
   `pg_class` (tables, indexes, materialized views and partitioned tables),
   `pg_namespace` and `pg_database`, every row, unsorted and uncapped. The first

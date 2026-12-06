@@ -8,6 +8,8 @@ import (
 
 	"yc-agent/internal/agent/common"
 	"yc-agent/internal/agent/ondemand"
+	"yc-agent/internal/capture/dbcore"
+	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
 
@@ -256,6 +258,26 @@ func TestProcessFinResponseStartsTheFullCaptureInADirectoryOfItsOwnAndReturns(t 
 
 	assert.Equal(t, []string{"info: The full capture of the database orders-primary has ended."},
 		messagesContaining(logs(), "has ended"))
+}
+
+func TestProcessFinResponseGivesTheFullCaptureWhatTheCyclesLastReadBeforeItReturns(t *testing.T) {
+	useStoragePath(t, t.TempDir())
+
+	lastKnown := postgres.LastKnown{SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostYes, By: "backend_pid"}}
+	reads := 0
+
+	d := testDatabase(&fakeSampler{})
+	d.lastKnown = func() postgres.LastKnown {
+		reads++
+
+		return lastKnown
+	}
+	held := holdFullCaptures(t, d)
+
+	require.NoError(t, d.processFinResponse([]byte(`{"actions":["capture-db orders-primary"]}`), time.Now()))
+	assert.Equal(t, 1, reads, "read while no cycle runs, since the next cycle changes it")
+
+	assert.Equal(t, lastKnown, waitFor(t, held.started).PostgresLastKnown)
 }
 
 func TestProcessFinResponseIgnoresACaptureDBWhileTheFullCaptureRuns(t *testing.T) {

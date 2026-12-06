@@ -10,7 +10,9 @@ import (
 
 	"yc-agent/internal/agent/common"
 	"yc-agent/internal/capture"
+	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/executils"
+	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
 
@@ -134,8 +136,10 @@ func TestFullCaptureUnderM3RemovesOnlyADirectoryItCreated(t *testing.T) {
 	}
 }
 
-func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T) {
-	const password = "s3cr3t-do-not-log"
+// captureUnreachableDatabase configures a one-second capture of a postgres: block whose
+// port nothing listens on, uploading to the fake server it returns.
+func captureUnreachableDatabase(t *testing.T, password string) *fakeserver.Server {
+	t.Helper()
 
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: "orders-primary", Secrets: []string{password}})
 	useFakeServer(t, srv)
@@ -159,6 +163,12 @@ func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T)
 	previousPing := executils.Ping
 	executils.Ping = nil
 	t.Cleanup(func() { executils.Ping = previousPing })
+
+	return srv
+}
+
+func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T) {
+	srv := captureUnreachableDatabase(t, "s3cr3t-do-not-log")
 
 	start := t.TempDir()
 	chdirTo(t, start)
@@ -190,6 +200,30 @@ func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T)
 	entries, err := os.ReadDir(start)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "the capture's directory is removed with -d")
+}
+
+func TestADatabaseCaptureWritesTheM3CyclesAnswerWhereItCannotCheck(t *testing.T) {
+	srv := captureUnreachableDatabase(t, "s3cr3t-do-not-log")
+	chdirTo(t, t.TempDir())
+
+	FullCapture(0, "", false, "", "", CaptureOptions{PostgresLastKnown: postgres.LastKnown{
+		SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: "title_mismatch"},
+	}})
+
+	var metadata []string
+
+	for _, r := range srv.Requests() {
+		if r.Path == string(fakeserver.Receiver) && r.DT == "pgMeta" {
+			body, err := r.Body()
+			require.NoError(t, err)
+
+			metadata = append(metadata, string(body))
+		}
+	}
+
+	require.Len(t, metadata, 1)
+	assert.Contains(t, metadata[0], "agent_on_db_host,no\nagent_on_db_host_by,carried\n")
+	assert.Empty(t, srv.Violations())
 }
 
 func TestAnOnlyCaptureRunsInItsOwnDirectoryAndPacksIt(t *testing.T) {

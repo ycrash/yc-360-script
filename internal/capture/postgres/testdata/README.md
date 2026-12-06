@@ -59,9 +59,22 @@ The goldens:
   file stays `v=1`.
 - `pg_metadata_connect_failure.txt` — a run that never reached the server. The
   absence of the server block is the discriminator, and `connect_error=` in the
-  closing block's header says why. There is no `log_access` row: with no
-  connection it would be `unknown` by construction, and the closing block says
-  the same thing about the capture rather than about the server.
+  closing block's header says why. In its place is the `pg_metadata_agent`
+  block, written once the window has dialled: the server block's rows the agent
+  can fill without the server, in the server block's order and under its names,
+  the log's settings and location and the same-host decision. With nothing to
+  go on they say so: `log_access=unknown` with `settings_unread`, and
+  `agent_on_db_host=unknown` with `no_connection`. Its header carries no `sample=`, since it is no sample.
+  It was added as a block under a new `source=`, so the file stays `v=1`.
+- `pg_metadata_from_m3.txt` — the same refused run, started by the M3
+  cycles of a sampler on the database's host whose first cycle had opened the
+  log: the `pg_metadata_agent` block from what they last read. The log file
+  their tail reads, `log_resolved_by=m3`, `log_access=direct` because this
+  process can read it, the log settings, language and time zone as their server
+  block last read them, and the data directory; the yes they measured as
+  `agent_on_db_host_by=carried`, with no evidence, since this run saw none, and
+  host artifacts captured. The temporary data directory is written as
+  `/var/lib/postgresql/17/main`.
 - `pg_metadata_probe_timeout.txt` — `pg_metadata_full.txt` on a server address
   of `127.0.0.1`, with a same-host check whose process reads never return. A
   check that does not finish within its 10-second limit is no answer, whatever
@@ -637,6 +650,15 @@ The goldens:
   fields are replaced whole, `redacted=3`.
 - `pg_errors_unreadable.txt` — the remote regime, three samples with
   `reason=unreadable` and no `matched=` anywhere, as the other tails.
+- `pg_errors_from_m3.txt` — a capture whose connection was refused, started
+  by M3 cycles that had the log open: the tail reads the file they read,
+  without a connection, from its end at the start of the window,
+  `log_resolved_by=m3` on every block and no `dbid`, since no connection named
+  it. A unique violation logged in the window is held until the next entry
+  proves its end and written redacted, as on a connected run. The closing block
+  says `status=connect_failed` with `samples_written=3`: the samples were taken,
+  and the connection was still refused. The temporary data directory is written
+  as `/var/lib/postgresql/17/main`.
 - `pg_m3_connect_failed.txt` — an M3 sample, one file per cycle, from a cycle
   whose connection was refused for want of a slot. The opening line has
   `schedule=periodic`, the cycle's period as `interval=` and

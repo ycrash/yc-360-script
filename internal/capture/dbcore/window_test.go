@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,11 +72,21 @@ func testEngine(dial func(context.Context) (*fakeQuerier, Closer, error)) Engine
 
 func runTestWindow(t *testing.T, engine Engine[*fakeQuerier, fakeFacts], collectors ...Collector[*fakeQuerier, fakeFacts]) []ArtifactResult {
 	t.Helper()
+
+	return runWindow(t, context.Background(), testWindow(t, engine, collectors...))
+}
+
+// testWindow is a 10-second window over collectors in a directory of the test's own, on
+// a clock that moves only when a timeline waits, shared by every timeline.
+func testWindow(t *testing.T, engine Engine[*fakeQuerier, fakeFacts], collectors ...Collector[*fakeQuerier, fakeFacts]) *Window[*fakeQuerier, fakeFacts] {
+	t.Helper()
 	t.Chdir(t.TempDir())
+
+	var mu sync.Mutex
 
 	now := testStart
 
-	window := &Window[*fakeQuerier, fakeFacts]{
+	return &Window[*fakeQuerier, fakeFacts]{
 		Engine:     engine,
 		Duration:   10 * time.Second,
 		Collectors: collectors,
@@ -82,18 +94,30 @@ func runTestWindow(t *testing.T, engine Engine[*fakeQuerier, fakeFacts], collect
 		TargetID:   "orders-primary",
 		Database:   "configured",
 		Seams: Seams{
-			Now: func() time.Time { return now },
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+
+				return now
+			},
 			After: func(d time.Duration) <-chan time.Time {
+				mu.Lock()
 				now = now.Add(d)
 				ch := make(chan time.Time, 1)
 				ch <- now
+				mu.Unlock()
 
 				return ch
 			},
 		},
 	}
+}
 
-	results := window.Run(context.Background())
+// runWindow runs window under ctx and closes its files when the test ends.
+func runWindow(t *testing.T, ctx context.Context, window *Window[*fakeQuerier, fakeFacts]) []ArtifactResult {
+	t.Helper()
+
+	results := window.Run(ctx)
 	for _, result := range results {
 		if result.File != nil {
 			t.Cleanup(func() { result.File.Close() })
@@ -222,4 +246,208 @@ func TestWindowKeepsAFileFinishedBeforeALossCompleteOnlyWhereTheEngineSaysSo(t *
 		assert.Contains(t, once[len(once)-1], "status=complete samples_expected=1 samples_written=1")
 		assert.NotContains(t, once[len(once)-1], "connection_error=")
 	}
+}
+
+type optionalCollector struct {
+	fakeCollector
+
+	withoutConnection bool
+	queriers          *[]*fakeQuerier
+	onSample          func()
+}
+
+func (c optionalCollector) SamplesWithoutConnection() bool { return c.withoutConnection }
+
+func (c optionalCollector) Sample(ctx context.Context, q *fakeQuerier, w io.Writer, s SampleContext[fakeFacts]) error {
+	*c.queriers = append(*c.queriers, q)
+
+	if c.onSample != nil {
+		c.onSample()
+	}
+
+	return c.fakeCollector.Sample(ctx, q, w, s)
+}
+
+func TestWindowSamplesOnlyTheCollectorsThatNeedNoConnectionWhereItWasRefused(t *testing.T) {
+	refused := errors.New("connection refused")
+	engine := testEngine(func(context.Context) (*fakeQuerier, Closer, error) { return nil, nil, refused })
+
+	var optional, required []*fakeQuerier
+
+	every := func(name string) fakeCollector {
+		return fakeCollector{artifact: Artifact{Name: name, FileName: name + ".txt", Scope: "cluster", Schedule: Every(5 * time.Second)}}
+	}
+
+	results := runTestWindow(t, engine,
+		optionalCollector{fakeCollector: every("t_optional"), withoutConnection: true, queriers: &optional},
+		optionalCollector{fakeCollector: every("t_required"), queriers: &required},
+	)
+
+	assert.Equal(t, []*fakeQuerier{nil, nil}, optional, "sampled at each offset, with no connection to query")
+	assert.Empty(t, required, "a collector that needs its connection does not sample without it")
+
+	for _, result := range results {
+		assert.Equal(t, StatusConnectFailed, result.Status, result.Artifact.Name)
+		assert.ErrorIs(t, result.ConnectErr, refused, result.Artifact.Name)
+	}
+
+	assert.Equal(t, 2, results[0].SamplesWritten)
+	assert.Equal(t, 0, results[1].SamplesWritten)
+
+	lines := fileLines(t, results[0])
+	assert.Equal(t, "# engine=testdb source=t_optional v=1 format=csv scope=cluster db=configured schema= "+
+		"status=connect_failed samples_expected=2 samples_written=2 samples_skipped=0 connect_error=refused "+
+		"ts=2026-10-27T09:00:10.000Z", lines[len(lines)-1],
+		"the file closes at the window's end, as a connected one does, and still says the connection was refused")
+}
+
+type unconnectedCollector struct {
+	fakeCollector
+
+	calls *int
+}
+
+func (c unconnectedCollector) WriteUnconnected(w io.Writer, s SampleContext[fakeFacts]) error {
+	*c.calls++
+
+	_, err := io.WriteString(w, "unconnected at "+s.At.Format(time.RFC3339)+"\n")
+
+	return err
+}
+
+func TestWindowCallsWriteUnconnectedOnlyForTheCollectorsWhoseConnectionWasRefused(t *testing.T) {
+	conn := &fakeQuerier{}
+	slotRefused := errors.New("too many connections")
+	dials := 0
+
+	engine := testEngine(func(context.Context) (*fakeQuerier, Closer, error) {
+		dials++
+		if dials == 1 {
+			return conn, conn, nil
+		}
+
+		return nil, nil, slotRefused
+	})
+	engine.SlotRefused = func(err error) bool { return errors.Is(err, slotRefused) }
+
+	var connectedCalls, refusedCalls int
+
+	results := runTestWindow(t, engine,
+		unconnectedCollector{
+			fakeCollector: fakeCollector{artifact: Artifact{Name: "t_fast", FileName: "t_fast.txt", Schedule: Once(), Connection: ConnectionFast}},
+			calls:         &connectedCalls,
+		},
+		unconnectedCollector{
+			fakeCollector: fakeCollector{artifact: Artifact{Name: "t_slow", FileName: "t_slow.txt", Schedule: Once(), Connection: ConnectionExpensive}},
+			calls:         &refusedCalls,
+		},
+	)
+
+	assert.Equal(t, 0, connectedCalls, "an opened connection's collector samples instead")
+	assert.Equal(t, 1, refusedCalls)
+	assert.Equal(t, StatusComplete, results[0].Status)
+	assert.Equal(t, StatusConnectFailed, results[1].Status)
+
+	lines := fileLines(t, results[1])
+	require.Len(t, lines, 3, "preamble, what the collector wrote, closing block")
+	assert.Equal(t, "unconnected at 2026-10-27T09:00:00Z", lines[1])
+	assert.Contains(t, lines[2], "status=connect_failed samples_expected=1 samples_written=0")
+}
+
+func TestWindowCallsAfterDialOnceWithTheRefusedConnectionsBeforeAnySample(t *testing.T) {
+	conn := &fakeQuerier{}
+	slotRefused := errors.New("too many connections")
+	dials := 0
+
+	engine := testEngine(func(context.Context) (*fakeQuerier, Closer, error) {
+		dials++
+		if dials == 1 {
+			return conn, conn, nil
+		}
+
+		return nil, nil, slotRefused
+	})
+	engine.SlotRefused = func(err error) bool { return errors.Is(err, slotRefused) }
+
+	every := func(name, connection string) fakeCollector {
+		return fakeCollector{artifact: Artifact{
+			Name: name, FileName: name + ".txt", Scope: "cluster", Schedule: Every(5 * time.Second), Connection: connection,
+		}}
+	}
+
+	var connected, unconnected []*fakeQuerier
+
+	window := testWindow(t, engine,
+		optionalCollector{fakeCollector: every("t_fast", ConnectionFast), queriers: &connected},
+		optionalCollector{fakeCollector: every("t_normal", ConnectionNormal), withoutConnection: true, queriers: &unconnected},
+	)
+
+	var calls [][]ArtifactResult
+
+	window.AfterDial = func(results []ArtifactResult) {
+		assert.Empty(t, connected, "before any sample")
+		assert.Empty(t, unconnected)
+
+		calls = append(calls, results)
+	}
+
+	results := runWindow(t, context.Background(), window)
+
+	require.Len(t, calls, 1)
+	assert.Empty(t, calls[0][0].Status, "a connection that opened has no outcome yet")
+	assert.Equal(t, StatusConnectFailed, calls[0][1].Status)
+	assert.ErrorIs(t, calls[0][1].ConnectErr, slotRefused)
+	assert.Equal(t, "too many connections", calls[0][1].Err, "the error as the closing pass records it")
+
+	assert.Equal(t, []*fakeQuerier{conn, conn}, connected)
+	assert.Equal(t, []*fakeQuerier{nil, nil}, unconnected, "the refused timeline samples concurrently with the connected one")
+	assert.Equal(t, StatusComplete, results[0].Status)
+	assert.Equal(t, StatusConnectFailed, results[1].Status)
+	assert.Equal(t, 2, results[1].SamplesWritten)
+}
+
+func TestWindowStopsATimelineWithoutAConnectionWithoutWaitingForTheWindowsEnd(t *testing.T) {
+	engine := testEngine(func(context.Context) (*fakeQuerier, Closer, error) {
+		return nil, nil, errors.New("connection refused")
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var queriers []*fakeQuerier
+
+	results := runWindow(t, ctx, testWindow(t, engine, optionalCollector{
+		fakeCollector: fakeCollector{artifact: Artifact{
+			Name: "t_optional", FileName: "t_optional.txt", Scope: "cluster", Schedule: Every(5 * time.Second),
+		}},
+		withoutConnection: true,
+		queriers:          &queriers,
+		onSample:          cancel,
+	}))
+
+	assert.Len(t, queriers, 1)
+	assert.Equal(t, StatusConnectFailed, results[0].Status, "the refusal still says why the file is short")
+
+	lines := fileLines(t, results[0])
+	assert.Equal(t, "# engine=testdb source=t_optional v=1 format=csv scope=cluster db=configured schema= "+
+		"status=connect_failed samples_expected=2 samples_written=1 samples_skipped=0 connect_error=refused "+
+		"ts=2026-10-27T09:00:00.000Z", lines[len(lines)-1])
+}
+
+func TestWindowSkipsWriteUnconnectedForAFileThatCouldNotBeCreated(t *testing.T) {
+	engine := testEngine(func(context.Context) (*fakeQuerier, Closer, error) {
+		return nil, nil, errors.New("connection refused")
+	})
+
+	calls := 0
+
+	results := runTestWindow(t, engine, unconnectedCollector{
+		fakeCollector: fakeCollector{artifact: Artifact{
+			Name: "t_lost", FileName: filepath.Join("missing", "t_lost.txt"), Schedule: Once(),
+		}},
+		calls: &calls,
+	})
+
+	assert.Zero(t, calls)
+	assert.ErrorContains(t, results[0].IOErr, "failed to create")
 }

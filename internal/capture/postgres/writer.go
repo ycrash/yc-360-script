@@ -87,10 +87,47 @@ func serverBlockFields(m Metadata) []field {
 	}, serverFields(m)...)
 }
 
+// agentBlockFields are the server block's log and same-host rows, in its order: those
+// known without the server, written in its place where the connection was refused.
+func agentBlockFields(m Metadata) []field {
+	return append([]field{
+		{"log_access", m.LogAccess},
+		{"log_access_reason", m.LogAccessReason},
+		{"logging_collector", m.LoggingCollector},
+		{"log_destination", m.LogDestination},
+		{"log_directory", m.LogDirectory},
+		{"log_filename", m.LogFilename},
+		{"log_line_prefix", m.LogLinePrefix},
+		{"log_timezone", m.LogTimezone},
+		{"lc_messages", m.LcMessages},
+		{"data_directory", m.DataDirectory},
+		{"current_logfile", m.CurrentLogfile},
+		{"current_logfile_resolved", m.CurrentLogfileResolved},
+		{"log_resolved_by", m.LogResolvedBy},
+		{"log_formats", m.LogFormats},
+	}, sameHostFields(m)...)
+}
+
+// sameHostFields are the rows of the same-host decision.
+func sameHostFields(m Metadata) []field {
+	return []field{
+		{"agent_on_db_host", m.AgentOnDBHost},
+		{"agent_on_db_host_by", m.AgentOnDBHostBy},
+		{"agent_on_db_host_evidence", m.AgentOnDBHostEvidence},
+		{"agent_on_db_host_reason", m.AgentOnDBHostReason},
+		{"host_artifacts", m.HostArtifacts},
+
+		// host_artifacts said again as a true|false flag: whether this capture's
+		// host files describe the database's machine. Derived here, so the two
+		// cannot disagree.
+		{"host_metrics_available", strconv.FormatBool(m.HostArtifacts == HostArtifactsCaptured)},
+	}
+}
+
 // serverFields is every row requiring a connection, written whether or not the
 // statement behind it succeeded.
 func serverFields(m Metadata) []field {
-	return []field{
+	fields := []field{
 		{"current_database", m.CurrentDatabase},
 		{"current_user", m.CurrentUser},
 		{"backend_pid", m.BackendPID},
@@ -140,18 +177,11 @@ func serverFields(m Metadata) []field {
 		{"current_logfile_resolved", m.CurrentLogfileResolved},
 		{"log_resolved_by", m.LogResolvedBy},
 		{"log_formats", m.LogFormats},
+	}
 
-		{"agent_on_db_host", m.AgentOnDBHost},
-		{"agent_on_db_host_by", m.AgentOnDBHostBy},
-		{"agent_on_db_host_evidence", m.AgentOnDBHostEvidence},
-		{"agent_on_db_host_reason", m.AgentOnDBHostReason},
-		{"host_artifacts", m.HostArtifacts},
+	fields = append(fields, sameHostFields(m)...)
 
-		// host_artifacts said again as a true|false flag: whether this capture's
-		// host files describe the database's machine. Derived here, so the two
-		// cannot disagree.
-		{"host_metrics_available", strconv.FormatBool(m.HostArtifacts == HostArtifactsCaptured)},
-
+	return append(fields, []field{
 		{"has_pg_monitor_role", m.HasPgMonitorRole},
 		{"has_pg_read_all_stats", m.HasPgReadAllStats},
 		{"has_pg_stat_statements", m.HasPgStatStatements},
@@ -170,7 +200,7 @@ func serverFields(m Metadata) []field {
 		{"agent_ts_at_clock_read", clockRead(m.AgentTSAtClockRead)},
 		{"clock_read_rtt_ms", m.ClockReadRTTMS},
 		{"connect_ms", m.ConnectMS},
-	}
+	}...)
 }
 
 // tablespaceLocationColumns heads pg_metadata.txt's one tabular block: a

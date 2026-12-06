@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/logger"
 )
@@ -49,11 +50,19 @@ func (p *PostgresCapture) startHostCapture(ctx context.Context, cctx CaptureCont
 		return nil
 	}
 
-	logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
-		m.AgentOnDBHostBy, window)
+	if m.AgentOnDBHostBy == dbcore.OnDBHostByCarried {
+		logger.Log("This run could not check which machine runs the database; the M3 cycles last found it is "+
+			"this one, so host data is captured over the %s window.", window)
+	} else {
+		logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
+			m.AgentOnDBHostBy, window)
+	}
 
-	return runHostCollectors(ctx, cctx, p.Endpoint(), window)
+	return startHostCollectors(ctx, cctx, p.Endpoint(), window)
 }
+
+// startHostCollectors starts a PostgreSQL capture's host collectors; replaced in tests.
+var startHostCollectors = runHostCollectors
 
 // runHostCollectors starts the host collectors over the window. The caller must
 // drain what it returns.
@@ -84,8 +93,13 @@ func runHostCollectors(ctx context.Context, cctx CaptureContext, endpoint string
 // logHostCaptureSkipped states the skip and, where one exists, the deployment
 // change that would lift it. Informational, not a warning: nothing failed.
 func (p *PostgresCapture) logHostCaptureSkipped(m postgres.Metadata, connected bool) {
-	logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
-		"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
+	if m.AgentOnDBHostBy == dbcore.OnDBHostByCarried {
+		logger.Log("Host capture skipped: this run could not check which machine runs the database, and the M3 "+
+			"cycles last found it runs on another machine (reason=%s).", m.AgentOnDBHostReason)
+	} else {
+		logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
+			"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
+	}
 
 	hint := postgres.HostCaptureHint(m.AgentOnDBHostReason)
 	if connected {

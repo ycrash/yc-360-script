@@ -229,6 +229,18 @@ type Closing[E any] interface {
 	WriteClosing(w io.Writer, s SampleContext[E]) error
 }
 
+// Unconnected is a collector whose WriteUnconnected the window calls once, after
+// dialling, where its connection could not be opened.
+type Unconnected[E any] interface {
+	WriteUnconnected(w io.Writer, s SampleContext[E]) error
+}
+
+// ConnectionOptional is a collector that, where SamplesWithoutConnection is true, still
+// samples with a zero querier when its connection was refused; its file closes connect_failed.
+type ConnectionOptional interface {
+	SamplesWithoutConnection() bool
+}
+
 // SampleContext is what one sample knows about its run, its connection and itself.
 type SampleContext[E any] struct {
 	// At is one clock read shared by every block in a sample; equal ts= is by construction.
@@ -409,6 +421,10 @@ type Window[Q, E any] struct {
 	// Dir is the directory the artifacts are created in; empty is the working directory.
 	Dir string
 
+	// AfterDial, unless nil, runs once every connection is dialled and before any sample,
+	// with each refused file's Status, Err and ConnectErr already set.
+	AfterDial func(results []ArtifactResult)
+
 	Seams Seams
 }
 
@@ -546,7 +562,13 @@ func (w *Window[Q, E]) Run(ctx context.Context) []ArtifactResult {
 		}
 	}
 
-	if slices.ContainsFunc(lines, func(line *connectionTimeline[Q, E]) bool { return line.conn != nil }) {
+	if w.AfterDial != nil {
+		w.AfterDial(dialResults(results, owner))
+	}
+
+	w.writeUnconnected(results, owner)
+
+	if slices.ContainsFunc(lines, w.hasSamples) {
 		w.runTimelines(ctx, lines, owner, results)
 	}
 
@@ -555,7 +577,8 @@ func (w *Window[Q, E]) Run(ctx context.Context) []ArtifactResult {
 	return results
 }
 
-// runTimelines samples every connected timeline at once and returns when all have ended.
+// runTimelines samples every timeline that has a sample to take at once, and returns
+// when all have ended.
 func (w *Window[Q, E]) runTimelines(
 	ctx context.Context, lines, owner []*connectionTimeline[Q, E], results []ArtifactResult,
 ) {
@@ -569,20 +592,85 @@ func (w *Window[Q, E]) runTimelines(
 	var wg sync.WaitGroup
 
 	for _, line := range lines {
-		if line.conn == nil {
+		if !w.hasSamples(line) {
 			continue
 		}
 
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			line.stopped, line.lostErr = w.sample(ctx, line, start, owner, results)
-		}()
+
+			// Without a connection, the closing reads still wait for the window's end.
+			if line.conn == nil && line.stopped == "" {
+				w.waitUntilEnd(ctx, start)
+			}
+		})
 	}
 
 	wg.Wait()
+}
+
+// hasSamples reports whether line has samples to take: it has its connection, or one
+// of its collectors samples without one.
+func (w *Window[Q, E]) hasSamples(line *connectionTimeline[Q, E]) bool {
+	return line.conn != nil || slices.ContainsFunc(line.collectors, w.samplesWithoutConnection)
+}
+
+// samplesWithoutConnection reports whether the collector at i samples when its
+// connection could not be opened.
+func (w *Window[Q, E]) samplesWithoutConnection(i int) bool {
+	optional, ok := w.Collectors[i].(ConnectionOptional)
+
+	return ok && optional.SamplesWithoutConnection()
+}
+
+// waitUntilEnd waits for the end of the window that started at start, or for ctx to end.
+func (w *Window[Q, E]) waitUntilEnd(ctx context.Context, start time.Time) {
+	wait := start.Add(w.Duration).Sub(w.clock())
+	if wait <= 0 {
+		return
+	}
+
+	select {
+	case <-ctx.Done():
+	case <-w.timer(wait):
+	}
+}
+
+// dialResults returns results with each refused file's connection outcome set, as the
+// closing pass sets it.
+func dialResults[Q, E any](results []ArtifactResult, owner []*connectionTimeline[Q, E]) []ArtifactResult {
+	out := slices.Clone(results)
+
+	for i, line := range owner {
+		if line.connectErr != "" {
+			out[i].Status = StatusConnectFailed
+			out[i].Err = line.connectDetail
+			out[i].ConnectErr = line.dialErr
+		}
+	}
+
+	return out
+}
+
+// writeUnconnected calls WriteUnconnected on each collector whose connection could
+// not be opened and whose file was created.
+func (w *Window[Q, E]) writeUnconnected(results []ArtifactResult, owner []*connectionTimeline[Q, E]) {
+	for i := range results {
+		unconnected, ok := w.Collectors[i].(Unconnected[E])
+		if !ok || owner[i].conn != nil || !results[i].writable() {
+			continue
+		}
+
+		at := owner[i].sampleCtx
+		at.At = w.clock()
+
+		if err := unconnected.WriteUnconnected(results[i].File, at); err != nil {
+			results[i].IOErr = fmt.Errorf("failed to write %s: %w", results[i].Artifact.FileName, err)
+			continue
+		}
+
+		SyncArtifact(results[i].File)
+	}
 }
 
 // dialAll dials each timeline in turn. A slot refusal fails only that timeline;
@@ -809,6 +897,10 @@ func (w *Window[Q, E]) sample(
 
 	for _, event := range Timeline(w.Collectors, w.Duration) {
 		if owner[event.Collector] != line {
+			continue
+		}
+
+		if line.conn == nil && !w.samplesWithoutConnection(event.Collector) {
 			continue
 		}
 

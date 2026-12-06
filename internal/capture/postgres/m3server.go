@@ -47,11 +47,13 @@ var m3ServerStateTypes = []valueType{boolValue, timeValue, timeValue, boolValue}
 
 // m3ServerBlock is the sample's pg_metadata_server block, one key a row. It tells the
 // cycle's later reads whether the server is a standby, names the directories
-// host_volumes measures, and the language the log block reads messages in.
+// host_volumes measures, and the language the log block reads messages in, and keeps
+// log_timezone for a full capture the cycles start.
 type m3ServerBlock struct {
 	facts       *m3CycleFacts
 	directories *dbcore.VolumeDirectories
 	language    *logLanguage
+	logTimezone *string
 }
 
 // Info implements dbcore.SampleBlock.
@@ -73,6 +75,10 @@ func (b m3ServerBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer)
 
 		if row, ok := findSetting(settings, "lc_messages"); ok {
 			b.language.set(row[1], row[2])
+		}
+
+		if timezone, ok := settingValue(settings, "log_timezone"); ok {
+			*b.logTimezone = timezone
 		}
 	}
 

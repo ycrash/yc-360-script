@@ -396,17 +396,39 @@ func collectSameHost(ctx context.Context, m *Metadata, target Target, sys proces
 	m.HostArtifacts = hostArtifactsDecision(*m)
 }
 
+// applyCarriedAnswer writes the M3 cycles' last yes or no where this run's check reached
+// no answer (no connection, a failed statement, a timeout); a measured unknown is kept.
+func applyCarriedAnswer(m *Metadata, last dbcore.SameHostAnswer) {
+	if !last.Measured() || m.AgentOnDBHost != OnDBHostUnknown {
+		return
+	}
+
+	switch m.AgentOnDBHostReason {
+	case hostReasonNoConnection, hostReasonBackendPIDUnread, hostReasonProbeTimeout:
+	default:
+		return
+	}
+
+	carried := last.Carried()
+
+	m.AgentOnDBHost = carried.OnDBHost
+	m.AgentOnDBHostBy = carried.By
+	m.AgentOnDBHostEvidence = carried.Evidence
+	m.AgentOnDBHostReason = carried.Reason
+}
+
 // applyOnDBHostDeclaration folds postgres.agentOnDbHost into the measured verdict
 // and reports a disagreement. A measurement always wins, so the declaration
 // decides only what the probe left unknown - a database that never answered
-// cannot be asked which machine it runs on.
+// cannot be asked which machine it runs on. A carried answer wins too, and a
+// carried no is no disagreement: this run measured nothing.
 func applyOnDBHostDeclaration(m *Metadata, declared bool) (contradicted bool) {
 	if !declared || m.AgentOnDBHost == OnDBHostYes {
 		return false
 	}
 
 	if m.AgentOnDBHost == OnDBHostNo {
-		return true
+		return m.AgentOnDBHostBy != dbcore.OnDBHostByCarried
 	}
 
 	m.AgentOnDBHost = OnDBHostYes

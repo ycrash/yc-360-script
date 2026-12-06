@@ -1,15 +1,10 @@
 package postgres
 
-import (
-	"context"
-	"io"
-)
-
 // Errors copies every entry the server logged at ERROR, FATAL or PANIC during the
 // window, less what pg_deadlocks.txt and pg_timeouts.txt copy, with the values in its
 // statements and the values an entry quotes replaced.
 type Errors struct {
-	tail logTail
+	tailCollector
 }
 
 // NewErrors constructs the collector.
@@ -17,7 +12,7 @@ func NewErrors() *Errors {
 	tail := newLogTail("pg_errors", errorMatch)
 	tail.redaction = &logRedaction{}
 
-	return &Errors{tail: tail}
+	return &Errors{tailCollector{tail: tail}}
 }
 
 func (*Errors) Artifact() Artifact {
@@ -33,14 +28,6 @@ func (*Errors) Artifact() Artifact {
 
 		SampleBudget: LogDrainBudget,
 	}
-}
-
-func (e *Errors) Sample(ctx context.Context, q RowQuerier, w io.Writer, s SampleContext) error {
-	return e.tail.sample(ctx, q, w, s)
-}
-
-func (e *Errors) WriteClosing(w io.Writer, s SampleContext) error {
-	return e.tail.writeClosing(w, s)
 }
 
 // errorMatch takes every entry logged at ERROR, FATAL or PANIC, with the rest of its

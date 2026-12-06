@@ -2,6 +2,7 @@ package capture
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -194,6 +195,96 @@ func TestTheHostHintAfterAPartialConnectDoesNotCallTheDatabaseDown(t *testing.T)
 		require.Len(t, hint, 1)
 		assert.Equal(t, tt.hint, hint[0].Message, "connected=%t", tt.connected)
 	}
+}
+
+func TestPostgresCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testing.T) {
+	chdirToCaptureDir(t)
+	logs := captureLogOutput(t)
+
+	task := &PostgresCapture{
+		Target: withWindow(t, time.Second),
+		LastKnown: postgres.LastKnown{SameHost: dbcore.SameHostAnswer{
+			OnDBHost: postgres.OnDBHostNo, Reason: "title_mismatch",
+		}},
+	}
+
+	_, err := task.Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Contains(t, readSampledArtifact(t, PostgresMetadataFileName),
+		"agent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,title_mismatch\n"+
+			"host_artifacts,skipped\n")
+
+	skipped := entriesContaining(logEntries(t, logs), "Host capture skipped")
+	require.Len(t, skipped, 1)
+	assert.Equal(t, "Host capture skipped: this run could not check which machine runs the database, and the M3 "+
+		"cycles last found it runs on another machine (reason=title_mismatch).", skipped[0].Message)
+}
+
+// countHostCaptures replaces the PostgreSQL capture's host collectors with a stub that
+// counts how often they are started.
+func countHostCaptures(t *testing.T) *int {
+	t.Helper()
+
+	previous := startHostCollectors
+	t.Cleanup(func() { startHostCollectors = previous })
+
+	started := new(int)
+	startHostCollectors = func(context.Context, CaptureContext, string, time.Duration) []hostCollector {
+		*started++
+
+		return nil
+	}
+
+	return started
+}
+
+func TestPostgresCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusal(t *testing.T) {
+	chdirToCaptureDir(t)
+	logs := captureLogOutput(t)
+	started := countHostCaptures(t)
+
+	task := &PostgresCapture{
+		Target: withWindow(t, time.Second),
+		LastKnown: postgres.LastKnown{SameHost: dbcore.SameHostAnswer{
+			OnDBHost: postgres.OnDBHostYes, By: "backend_pid",
+		}},
+	}
+
+	_, err := task.Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, *started, "started once, when the connection was refused, and not again after the window")
+	assert.Contains(t, readSampledArtifact(t, PostgresMetadataFileName),
+		"agent_on_db_host,yes\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,\n"+
+			"host_artifacts,captured\n")
+
+	entries := logEntries(t, logs)
+	require.Len(t, entriesContaining(entries, "connection failed"), 1)
+
+	carried := entriesContaining(entries, "could not check which machine runs the database")
+	require.Len(t, carried, 1)
+	assert.Equal(t, "This run could not check which machine runs the database; the M3 cycles last found it is "+
+		"this one, so host data is captured over the 1s window.", carried[0].Message)
+
+	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "could not check"),
+		"the cause comes before what follows from it")
+}
+
+func TestPostgresCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows(t *testing.T) {
+	chdirToCaptureDir(t)
+	logs := captureLogOutput(t)
+	started := countHostCaptures(t)
+
+	target := withWindow(t, time.Second)
+	target.AgentOnDBHost = true
+
+	_, err := (&PostgresCapture{Target: target}).Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, *started)
+	assert.Less(t, strings.Index(logs.String(), "connection failed"),
+		strings.Index(logs.String(), "Confirmed this machine runs the database (configured)"))
 }
 
 func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
