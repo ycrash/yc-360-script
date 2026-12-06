@@ -653,3 +653,341 @@ func TestRedactParameterValuesClosesOnlyAValueTheTextCloses(t *testing.T) {
 	assert.Equal(t, "$1 = '<redacted>", got, "a value the text leaves open gets no closing quote")
 	assert.Equal(t, 1, redacted)
 }
+
+func TestLogRedactionAtEveryLevel(t *testing.T) {
+	r := &logRedaction{allLevels: true}
+
+	for _, tt := range []struct {
+		name     string
+		kind     logField
+		text     string
+		cut      bool
+		want     string
+		redacted int
+	}{
+		{
+			name:     "a statement",
+			kind:     fieldMessage,
+			text:     "statement: SELECT * FROM t WHERE secret = 'paid'",
+			want:     "statement: SELECT * FROM t WHERE secret = '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a statement after its duration",
+			kind:     fieldMessage,
+			text:     "duration: 0.159 ms  statement: SELECT 'paid'",
+			want:     "duration: 0.159 ms  statement: SELECT '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a statement over several lines",
+			kind:     fieldMessage,
+			text:     "statement: UPDATE t\nSET note = 'line one\nline two'\nWHERE id = 7",
+			want:     "statement: UPDATE t\nSET note = '<redacted>'\nWHERE id = <redacted>",
+			redacted: 2,
+		},
+		{
+			name:     "a parse with its duration",
+			kind:     fieldMessage,
+			text:     "duration: 0.239 ms  parse <unnamed>: SELECT * FROM t WHERE a = $1 OR b = 'paid'",
+			want:     "duration: 0.239 ms  parse <unnamed>: SELECT * FROM t WHERE a = $1 OR b = '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a bind of a portal",
+			kind:     fieldMessage,
+			text:     "duration: 0.527 ms  bind S_1/C_2: SELECT id FROM t WHERE b <> 'paid'",
+			want:     "duration: 0.527 ms  bind S_1/C_2: SELECT id FROM t WHERE b <> '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "an execute of a portal",
+			kind:     fieldMessage,
+			text:     "execute S_1/C_2: SELECT id FROM t WHERE b <> 'paid'",
+			want:     "execute S_1/C_2: SELECT id FROM t WHERE b <> '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a fetch from a portal",
+			kind:     fieldMessage,
+			text:     "execute fetch from S_1/C_2: SELECT id FROM t WHERE b <> 'paid'",
+			want:     "execute fetch from S_1/C_2: SELECT id FROM t WHERE b <> '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a statement name that holds a colon",
+			kind:     fieldMessage,
+			text:     "execute a:b: SELECT 'paid'",
+			want:     "execute a:b: SELECT '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a statement name that holds a colon and a space",
+			kind:     fieldMessage,
+			text:     "execute a: b: SELECT 'paid'",
+			want:     "execute a: b: SELECT '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a statement cut inside a string",
+			kind:     fieldMessage,
+			text:     "statement: SELECT 'paid and more",
+			cut:      true,
+			want:     "statement: SELECT '<redacted>",
+			redacted: 1,
+		},
+		{
+			name: "a duration alone",
+			kind: fieldMessage,
+			text: "duration: 0.159 ms",
+			want: "duration: 0.159 ms",
+		},
+		{
+			name: "a message in no shape",
+			kind: fieldMessage,
+			text: "connection authorized: user=app database=orders application_name=psql",
+			want: "connection authorized: user=app database=orders application_name=psql",
+		},
+		{
+			name:     "a plan",
+			kind:     fieldMessage,
+			text:     "duration: 0.006 ms  plan:\nQuery Text: SELECT * FROM t WHERE b = 'paid'\nSeq Scan on t  (cost=0.00..25.88 rows=6 width=36)\n  Filter: (b = 'paid'::text)",
+			want:     "duration: 0.006 ms  plan:\nQuery Text: SELECT * FROM t WHERE b = '<redacted>'\nSeq Scan on t  (cost=0.00..25.88 rows=6 width=36)\n  Filter: (b = '<redacted>'::text)",
+			redacted: 2,
+		},
+		{
+			name:     "a changed setting",
+			kind:     fieldMessage,
+			text:     `parameter "primary_conninfo" changed to "host=primary password=paid"`,
+			want:     `parameter "primary_conninfo" changed to "<redacted>"`,
+			redacted: 1,
+		},
+		{
+			name:     "a changed setting that holds a quote",
+			kind:     fieldMessage,
+			text:     `parameter "application_name" changed to "a" and "b"`,
+			want:     `parameter "application_name" changed to "<redacted>"`,
+			redacted: 1,
+		},
+		{
+			name: "a setting reset",
+			kind: fieldMessage,
+			text: `parameter "primary_conninfo" removed from configuration file, reset to default`,
+			want: `parameter "primary_conninfo" removed from configuration file, reset to default`,
+		},
+		{
+			name:     "bind values",
+			kind:     fieldDetail,
+			text:     "Parameters: $1 = 'paid', $2 = NULL, $3 = '7'",
+			want:     "Parameters: $1 = '<redacted>', $2 = NULL, $3 = '<redacted>'",
+			redacted: 2,
+		},
+		{
+			name:     "bind values in lower case",
+			kind:     fieldDetail,
+			text:     "parameters: $1 = 'paid'",
+			want:     "parameters: $1 = '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a bind value that holds the list's separator",
+			kind:     fieldDetail,
+			text:     "Parameters: $1 = 'a'', $2 = ''b', $2 = 'c'",
+			want:     "Parameters: $1 = '<redacted>', $2 = '<redacted>'",
+			redacted: 2,
+		},
+		{
+			name:     "a function's variables",
+			kind:     fieldDetail,
+			text:     "parameters: v_id = '7', v_note = 'paid'",
+			want:     "parameters: v_id = '<redacted>', v_note = '<redacted>'",
+			redacted: 2,
+		},
+		{
+			name:     "a prepared statement's text",
+			kind:     fieldDetail,
+			text:     "prepare: PREPARE p(text) AS SELECT * FROM t WHERE b = $1 OR b = 'paid';",
+			want:     "prepare: PREPARE p(text) AS SELECT * FROM t WHERE b = $1 OR b = '<redacted>';",
+			redacted: 1,
+		},
+		{
+			name:     "a conflict's rows on one line",
+			kind:     fieldDetail,
+			text:     "Could not find the row to be updated: Remote row (2, paid), replica identity (id)=(2).",
+			want:     "Could not find the row to be updated: Remote row (<redacted>).",
+			redacted: 1,
+		},
+		{
+			name: "a conflict's rows on the line after it",
+			kind: fieldDetail,
+			text: "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 10:26:07.214322+00.\n" +
+				"Key (id)=(1); existing local row (1, paid); remote row (1, due).",
+			want:     "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 10:26:07.214322+00.\nKey (<redacted>).",
+			redacted: 1,
+		},
+		{
+			name:     "a conflict's row that holds a parenthesis and a line break",
+			kind:     fieldDetail,
+			text:     "Could not find the row to be updated: remote row (2, a)\nKey (b); replica identity (id)=(2).",
+			want:     "Could not find the row to be updated: remote row (<redacted>).",
+			redacted: 1,
+		},
+		{
+			name:     "a conflict's row cut",
+			kind:     fieldDetail,
+			text:     "Could not find the row to be updated: remote row (2, paid), replica identity (id)=(2, pa",
+			cut:      true,
+			want:     "Could not find the row to be updated: remote row (<redacted>",
+			redacted: 1,
+		},
+		{
+			name: "a conflict that shows no row",
+			kind: fieldDetail,
+			text: "Could not apply remote change.",
+			want: "Could not apply remote change.",
+		},
+		{
+			name:     "a key the error rules read",
+			kind:     fieldDetail,
+			text:     "Key (id)=(42) already exists.",
+			want:     "Key (id)=(<redacted>) already exists.",
+			redacted: 1,
+		},
+		{
+			name:     "a conflict's row under replica identity full",
+			kind:     fieldDetail,
+			text:     "Could not find the row to be deleted: replica identity full (1, paid).",
+			want:     "Could not find the row to be deleted: replica identity full (<redacted>).",
+			redacted: 1,
+		},
+		{
+			name:     "a statement in a verbose log",
+			kind:     fieldMessage,
+			text:     "00000: statement: SELECT 'paid'",
+			want:     "00000: statement: SELECT '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a plan in a verbose log",
+			kind:     fieldMessage,
+			text:     "00000: duration: 0.051 ms  plan:\nQuery Text: SELECT 'paid'\nResult  (cost=0.00..0.01 rows=1 width=32)",
+			want:     "00000: duration: 0.051 ms  plan:\nQuery Text: SELECT '<redacted>'\nResult  (cost=0.00..0.01 rows=1 width=32)",
+			redacted: 1,
+		},
+		{
+			name:     "a changed setting in a verbose log",
+			kind:     fieldMessage,
+			text:     `00000: parameter "primary_conninfo" changed to "password=hunter2"`,
+			want:     `00000: parameter "primary_conninfo" changed to "<redacted>"`,
+			redacted: 1,
+		},
+		{
+			name:     "a statement name over two lines",
+			kind:     fieldMessage,
+			text:     "execute zz\nname: SELECT 'paid'",
+			want:     "execute zz\nname: SELECT '<redacted>'",
+			redacted: 1,
+		},
+		{
+			name:     "a statement name that holds a quote",
+			kind:     fieldMessage,
+			text:     "execute zz: ': SELECT 'paid'",
+			want:     "execute zz: <redacted>",
+			redacted: 1,
+		},
+		{
+			name:     "a statement whose text holds the name's separator",
+			kind:     fieldMessage,
+			text:     `execute S_1: SELECT '{"a": 1}', 'paid'`,
+			want:     "execute S_1: SELECT '<redacted>', '<redacted>'",
+			redacted: 2,
+		},
+		{
+			name:     "a configuration file's token",
+			kind:     fieldMessage,
+			text:     `syntax error in file "/etc/postgresql/postgresql.conf" line 851, near token "paid"`,
+			want:     `syntax error in file "/etc/postgresql/postgresql.conf" line 851, near token "<redacted>"`,
+			redacted: 1,
+		},
+		{
+			name: "a deadlock report",
+			kind: fieldDetail,
+			text: "Process 42 waits for ShareLock on transaction 7; blocked by process 43.\n" +
+				"Process 43 waits for ShareLock on transaction 8; blocked by process 42.\n" +
+				"Process 42: UPDATE dl SET v = 'one' WHERE id = 2\n" +
+				"Process 43: UPDATE dl SET v = 'two' WHERE id = 1",
+			want: "Process 42 waits for ShareLock on transaction 7; blocked by process 43.\n" +
+				"Process 43 waits for ShareLock on transaction 8; blocked by process 42.\n" +
+				"Process 42: UPDATE dl SET v = '<redacted>' WHERE id = <redacted>\n" +
+				"Process 43: UPDATE dl SET v = '<redacted>' WHERE id = <redacted>",
+			redacted: 4,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			redact := r.field
+			if tt.cut {
+				redact = r.cutField
+			}
+
+			got, n := redact("", tt.kind, tt.text)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.redacted, n, "values replaced")
+		})
+	}
+}
+
+func TestLogRedactionAtEveryLevelReplacesTheLinesOfOtherEntries(t *testing.T) {
+	r := &logRedaction{allLevels: true}
+
+	for _, tt := range []struct {
+		name     string
+		event    string
+		want     string
+		redacted int
+	}{
+		{
+			// measured on postgres:17 when log_destination changed to csvlog
+			name: "a csvlog record written before its file opened",
+			event: "2026-12-06 05:37:03.747 EST [1] LOG:  parameter \"log_timezone\" changed to \"America/New_York\"\n" +
+				"2026-12-06 05:37:03.747 EST,,,1,,6b0f4a7b.1,135,,2026-12-01 22:30:19 UTC,,0,LOG,00000," +
+				"\"parameter \"\"primary_conninfo\"\" changed to \"\"password=hunter2\"\"\",,,,,,,,,\"\",\"postmaster\",,0\n",
+			want: "2026-12-06 05:37:03.747 EST [1] LOG:  parameter \"log_timezone\" changed to \"<redacted>\"\n" +
+				"\t<redacted>\n",
+			redacted: 2,
+		},
+		{
+			name: "a command's output after a statement",
+			event: "2026-12-06 05:37:03.747 EST [42] LOG:  statement: SELECT 'paid'\n" +
+				"\tFROM orders\n" +
+				"cp: cannot stat '/archive/000000010000000000000042': No such file or directory\n",
+			want: "2026-12-06 05:37:03.747 EST [42] LOG:  statement: SELECT '<redacted>'\n" +
+				"\tFROM orders\n" +
+				"\t<redacted>\n",
+			redacted: 2,
+		},
+		{
+			name: "a csvlog record that holds a field's keyword",
+			event: "2026-12-06 05:37:03.747 EST [1] LOG:  checkpoint starting: time\n" +
+				"2026-12-06 05:37:03.747 EST,,,1,,6b0f4a7b.1,136,,2026-12-01 22:30:19 UTC,,0,LOG,00000," +
+				"\"statement: SELECT 'paid', 'LOCATION: Paris'\",,,,,,,,,\"\",\"client backend\",,0\n",
+			want: "2026-12-06 05:37:03.747 EST [1] LOG:  checkpoint starting: time\n" +
+				"\t<redacted>\n",
+			redacted: 1,
+		},
+		{
+			name: "an entry's own lines",
+			event: "2026-12-06 05:37:03.747 EST [42] LOG:  checkpoint starting: time\n" +
+				"2026-12-06 05:37:03.747 EST [42] DETAIL:  first line\n" +
+				"\tsecond line\n",
+			want: "2026-12-06 05:37:03.747 EST [42] LOG:  checkpoint starting: time\n" +
+				"2026-12-06 05:37:03.747 EST [42] DETAIL:  first line\n" +
+				"\tsecond line\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, n := r.stderrEvent([]byte(tt.event), endWhole)
+			assert.Equal(t, tt.want, string(got))
+			assert.Equal(t, tt.redacted, n, "values replaced")
+		})
+	}
+}

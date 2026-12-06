@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -207,7 +208,18 @@ func historyGolden(t *testing.T) string {
 	t.Helper()
 
 	log := newHistoryLog(t, logFormatStderr, beforeTheWindow+inTheWindow)
-	log.rotate("2026-08-15 10:14:00.000 UTC [25611] LOG:  automatic vacuum of table \"orders\": index scans: 0\n" + lastEntry)
+	log.rotate("2026-08-15 10:14:00.000 UTC [25611] LOG:  automatic vacuum of table \"orders\": index scans: 0\n" +
+		"2026-08-15 10:14:30.000 UTC [51039] LOG:  duration: 0.412 ms  execute S_1: UPDATE orders SET status = $1 WHERE id = $2 AND note <> 'gift'\n" +
+		"2026-08-15 10:14:30.000 UTC [51039] DETAIL:  Parameters: $1 = 'shipped', $2 = '42'\n" +
+		"2026-08-15 10:14:30.000 UTC [51039] LOG:  duration: 0.398 ms  plan:\n" +
+		"\tQuery Text: UPDATE orders SET status = $1 WHERE id = $2 AND note <> 'gift'\n" +
+		"\tQuery Parameters: $1 = 'shipped', $2 = '42'\n" +
+		"\tUpdate on orders  (cost=0.15..8.17 rows=0 width=0)\n" +
+		"\t  ->  Index Scan using orders_pkey on orders  (cost=0.15..8.17 rows=1 width=38)\n" +
+		"\t        Index Cond: (id = 42)\n" +
+		"\t        Filter: (note <> 'gift'::text)\n" +
+		"2026-08-15 10:15:10.000 UTC [1] LOG:  parameter \"primary_conninfo\" changed to \"host=primary password=hunter2\"\n" +
+		lastEntry)
 
 	t.Chdir(t.TempDir())
 
@@ -1070,4 +1082,50 @@ func TestLogHistorySaysWhereReadingTheEntriesFailed(t *testing.T) {
 
 	assert.Equal(t, os.ErrPermission.Error(), blocks[0].fields["error"])
 	assert.Equal(t, "0", blocks[0].fields["matched"])
+}
+
+// measuredLogValue is a value planted in testdata/logshapes: entries copied from the logs
+// of PostgreSQL 14 to 19 with log_statement = all, log_min_duration_statement = 0 and
+// auto_explain, the "-de" ones German, the "-verbose" one with log_error_verbosity =
+// verbose, each holding a value in a statement, a bind, a portal, a cursor, a plan, a
+// deadlock, a changed setting or a replication conflict.
+var measuredLogValue = regexp.MustCompile(`secret-[a-z-]+`)
+
+func TestLogHistoryReplacesEveryValueInTheMeasuredLogs(t *testing.T) {
+	files, err := filepath.Glob("testdata/logshapes/*")
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+
+	formats := map[string]logFormat{".log": logFormatStderr, ".csv": logFormatCSV, ".json": logFormatJSON}
+
+	for _, path := range files {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Regexp(t, measuredLogValue, string(data))
+
+			settings := logSettings{lcMessages: "en_US.UTF-8", lcMessagesSource: "configuration file", read: true}
+			if strings.Contains(path, "-de") {
+				settings.lcMessages = "de_DE.UTF-8"
+			}
+
+			rules := newLogHistory(historyIncident).tail.redaction.(*logRedaction).inLanguage(settings)
+			read := readEntries(bytes.NewReader(data), 0, int64(len(data)), formats[filepath.Ext(path)], rules, readWhole)
+			written := string(bytes.Join(read.events, nil))
+
+			assert.Empty(t, measuredLogValue.FindAllString(written, -1), "no planted value is left")
+
+			if !settings.english() {
+				return
+			}
+
+			assert.Equal(t, bytes.Count(data, newline), bytes.Count([]byte(written), newline), "every line is kept")
+
+			if !strings.Contains(path, "subscriber") {
+				assert.Contains(t, written, "raised shown-raise-log", "text a function builds is written as read")
+				assert.Contains(t, written, "execute fetch from named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id")
+				assert.Regexp(t, `parameter \\?"+primary_conninfo\\?"+ changed to \\?"+<redacted>\\?"+`, written)
+			}
+		})
+	}
 }

@@ -87,7 +87,7 @@ type LogHistory struct {
 
 func newLogHistory(incident time.Time) *LogHistory {
 	tail := newLogTail("pg_log_history", eventMatch{every: true})
-	tail.redaction = &logRedaction{}
+	tail.redaction = &logRedaction{allLevels: true}
 
 	return &LogHistory{
 		tail:       tail,

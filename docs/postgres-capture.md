@@ -1160,13 +1160,58 @@ control for a bundle that must not leave your perimeter.
 
 **`pg_log_history.txt` keeps every level,** where the log tails keep only what
 they match, so it carries what the server logs below `ERROR` too. Its entries
-take the log tails' rules above. A `LOG` entry's own message is in no shape
-those rules know, and is written as the server wrote it: the SQL that
-`log_statement` and `log_min_duration_statement` write there (`statement: …`,
-`duration: … statement: …`, `execute <name>: …`), with its values, and the new
-value a reload logs for a changed setting (`parameter "…" changed to "…"`), a
-connection string's password among them. A `parameters:` `DETAIL` has its
-values replaced.
+take the log tails' rules above, a deadlock report's statements included at
+whatever level it is logged, and these for the places entries below `ERROR`
+carry values in, after the error code a verbose stderr log writes first:
+
+- the SQL in the message itself, after `statement:` (`log_statement`),
+  `duration: … statement:` (`log_min_duration_statement`), and a prepared
+  statement's `parse`, `bind` or `execute <name>:`, which can name a portal
+  (`<name>/<portal>:`) or fetch from one (`execute fetch from …`): its values
+  are replaced as a `STATEMENT` field's are, the names kept. A name runs to its
+  first `: `; where the SQL after it then ends inside a string or a quoted name,
+  as it does when the name holds a quote, the SQL is replaced as one
+  `<redacted>`;
+- a `DETAIL` with a prepared statement's bind values, `parameters:` (up to 16)
+  or `Parameters:` (from 17): each quoted value is replaced, `NULL` kept;
+- a `DETAIL` that begins `prepare:`, the text of a statement prepared with SQL's
+  `PREPARE`, logged after its `EXECUTE`: its values are replaced;
+- `auto_explain`'s plans, `duration: … plan:`, in any of its four formats: the
+  plan rules `pg_explain.txt` uses replace the constants, the query's text and,
+  from 16, its `Query Parameters`;
+- a setting a reload changed, `parameter "…" changed to "…"`: the new value,
+  which can be a connection string with its password; and a configuration file
+  a reload could not read, `syntax error in file "…" line …, near token "…"`:
+  the token;
+- a logical replication conflict's `DETAIL` (from 18): from the first key or row
+  it names to its last parenthesis, as one `<redacted>`. A row's values are
+  written unquoted and can hold any text, so where one ends cannot be told;
+- in stderr, a line that is no entry's own: one without the TAB that begins
+  each later line of an entry, which opens none of its fields with the prefix
+  and a field's keyword. Such lines are a csvlog or jsonlog record written into
+  the stderr file at a `log_destination` change, before its own file opened, or
+  a command's output (`archive_command`). They are read with the entry before
+  them and replaced as one `<redacted>`, as is a `BACKTRACE:` line
+  (`backtrace_functions`). One that holds a level's keyword and a colon,
+  `ERROR:` say, is read as an entry of its own instead, and what comes before
+  the keyword is written as read.
+
+Text a function builds, `RAISE LOG` or `RAISE WARNING`, has no shape to split,
+and is written as the server wrote it, as a `RAISE EXCEPTION`'s message is in
+`pg_errors.txt`. So is any other message in English that is in none of the
+shapes above, an extension's included: pgaudit's `AUDIT:` lines and pg_cron's
+`cron job … starting:` carry the statement they log as it was written (from
+their documented formats). Where `lc_messages` is not English (above), the shapes are
+translated, so the history replaces every entry's message (a plan's too),
+`DETAIL`, `HINT` and `CONTEXT` whole, and redacts as SQL only the fields that hold
+nothing but SQL. Measured on 14 to 19 in every log format each writes, in German,
+and on 17 with `log_error_verbosity = verbose`, with `log_statement = all`,
+`log_min_duration_statement = 0` and `auto_explain`: no value planted in a simple
+query, a `DO` body, a password, a bind, a portal, a cursor, an `EXECUTE` sent as
+SQL, a plan, a deadlock, a reloaded setting or a conflict was left. Settings that print a statement's tree (`debug_print_parse`,
+`debug_print_rewritten`, `debug_print_plan`) write its constants as byte values in
+a `DETAIL` that is in none of these shapes, so they are written as read (measured
+on 18); they are for debugging the server and should be off.
 
 Three things follow:
 

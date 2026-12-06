@@ -5,8 +5,18 @@
 2026-08-15 10:05:12.410 UTC [51022] DETAIL:  Key (id)=(<redacted>) already exists.
 2026-08-15 10:05:12.410 UTC [51022] STATEMENT:  INSERT INTO orders VALUES (<redacted>, '<redacted>')
 2026-08-15 10:12:30.000 UTC [25610] LOG:  checkpoint complete: wrote 12 buffers (0.1%)
-# engine=postgres source=pg_log_history v=1 format=text scope=cluster db=orders_db dbid=16401 sample=1 log_format=stderr log_path=/var/lib/postgresql/17/main/log/postgresql-2026-08-15_101000.log log_resolved_by=current_logfiles log_access=direct window_start=2026-08-15T10:00:00.000Z window_end=2026-08-15T10:16:30.007Z from_offset=0 to_offset=250 matched=2 redacted=1 bytes=258 ts=2026-08-15T10:16:30.003Z
+# engine=postgres source=pg_log_history v=1 format=text scope=cluster db=orders_db dbid=16401 sample=1 log_format=stderr log_path=/var/lib/postgresql/17/main/log/postgresql-2026-08-15_101000.log log_resolved_by=current_logfiles log_access=direct window_start=2026-08-15T10:00:00.000Z window_end=2026-08-15T10:16:30.007Z from_offset=0 to_offset=974 matched=5 redacted=10 bytes=1011 ts=2026-08-15T10:16:30.003Z
 2026-08-15 10:14:00.000 UTC [25611] LOG:  automatic vacuum of table "orders": index scans: 0
+2026-08-15 10:14:30.000 UTC [51039] LOG:  duration: 0.412 ms  execute S_1: UPDATE orders SET status = $1 WHERE id = $2 AND note <> '<redacted>'
+2026-08-15 10:14:30.000 UTC [51039] DETAIL:  Parameters: $1 = '<redacted>', $2 = '<redacted>'
+2026-08-15 10:14:30.000 UTC [51039] LOG:  duration: 0.398 ms  plan:
+	Query Text: UPDATE orders SET status = $1 WHERE id = $2 AND note <> '<redacted>'
+	Query Parameters: $1 = '<redacted>', $2 = '<redacted>'
+	Update on orders  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using orders_pkey on orders  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = <redacted>)
+	        Filter: (note <> '<redacted>'::text)
+2026-08-15 10:15:10.000 UTC [1] LOG:  parameter "primary_conninfo" changed to "<redacted>"
 2026-08-15 10:16:20.000 UTC [51040] ERROR:  canceling statement due to statement timeout
 2026-08-15 10:16:20.000 UTC [51040] STATEMENT:  SELECT pg_sleep(<redacted>)
 # engine=postgres source=pg_log_history v=1 format=text scope=cluster db=orders_db dbid=16401 status=complete samples_expected=1 samples_written=1 samples_skipped=0 ts=2026-08-15T10:16:30.004Z

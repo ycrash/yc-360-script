@@ -5,3 +5,5 @@ internal/capture/testdata/wmic/** -text
 # them: a core.autocrlf=true checkout would rewrite them to CRLF and fail the
 # golden comparisons.
 internal/capture/postgres/testdata/*.txt -text
+# Measured server logs, read as the server wrote them.
+internal/capture/postgres/testdata/logshapes/** -text

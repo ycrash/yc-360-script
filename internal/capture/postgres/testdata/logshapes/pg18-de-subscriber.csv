@@ -1,0 +1,17 @@
+2026-12-06 11:50:49.720 UTC,"postgres","postgres",88,"192.168.65.1:56393",6b154c19.58,4,"idle",2026-12-06 11:50:49 UTC,6/3,0,LOG,00000,"Anweisung: UPDATE c SET v = 'secret-local-differ' WHERE id = 4",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:50:49.720 UTC,"postgres","postgres",88,"192.168.65.1:56393",6b154c19.58,5,"UPDATE",2026-12-06 11:50:49 UTC,6/3,762,LOG,00000,"duration: 0.019 ms  plan:
+Query Text: UPDATE c SET v = 'secret-local-differ' WHERE id = 4
+Update on c  (cost=0.15..8.17 rows=0 width=0)
+  ->  Index Scan using c_pkey on c  (cost=0.15..8.17 rows=1 width=38)
+        Index Cond: (id = 4)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:50:49.739 UTC,,,86,,6b154c16.56,2,,2026-12-06 11:50:46 UTC,119/11,0,LOG,40001,"Konflikt entdeckt für Relation »public.c«: Konflikt=update_missing","Konnte die zu aktualisierende Zeile nicht finden.
+Entfernte Zeile (2, secret-update-missing); Replika-Identität (id)=(2).",,,,"Verarbeiten empfangener Daten für Replication-Origin »pg_16392« bei Nachrichtentyp »UPDATE« für Replikationszielrelation »public.c« in Transaktion 761, beendet bei 0/17C24B8",,,,"","logical replication apply worker",,0
+2026-12-06 11:50:49.739 UTC,,,86,,6b154c16.56,4,,2026-12-06 11:50:46 UTC,119/13,763,LOG,40001,"Konflikt entdeckt für Relation »public.c«: Konflikt=update_origin_differs","Aktualisiere die Zeile, die lokal in Transaktion 762 um 2026-12-06 11:50:49.720833+00 modifiziert wurde.
+Bestehende lokale Zeile (4, secret-local-differ); entfernte Zeile (4, secret-remote-differ); Replika-Identität (id)=(4).",,,,"Verarbeiten empfangener Daten für Replication-Origin »pg_16392« bei Nachrichtentyp »UPDATE« für Replikationszielrelation »public.c« in Transaktion 763, beendet bei 0/17C25B8",,,,"","logical replication apply worker",,0
+2026-12-06 11:50:51.297 UTC,"postgres","postgres",89,"192.168.65.1:56066",6b154c1b.59,1,"idle",2026-12-06 11:50:51 UTC,7/2,0,LOG,00000,"Anweisung: INSERT INTO c VALUES (1, 'secret-local-row')",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:50:51.298 UTC,"postgres","postgres",89,"192.168.65.1:56066",6b154c1b.59,2,"INSERT",2026-12-06 11:50:51 UTC,7/2,764,LOG,00000,"duration: 0.217 ms  plan:
+Query Text: INSERT INTO c VALUES (1, 'secret-local-row')
+Insert on c  (cost=0.00..0.01 rows=0 width=0)
+  ->  Result  (cost=0.00..0.01 rows=1 width=36)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:50:51.331 UTC,,,86,,6b154c16.56,5,,2026-12-06 11:50:46 UTC,119/14,765,FEHLER,23505,"Konflikt entdeckt für Relation »public.c«: Konflikt=insert_exists","Schlüssel existiert bereits in Unique Index »c_pkey«, lokal modifiziert in Transaktion 764 um 2026-12-06 11:50:51.298992+00.
+Schlüssel (id)=(1); bestehende lokale Zeile (1, secret-local-row); entfernte Zeile (1, secret-remote-row).",,,,"Verarbeiten empfangener Daten für Replication-Origin »pg_16392« bei Nachrichtentyp »INSERT« für Replikationszielrelation »public.c« in Transaktion 764, beendet bei 0/17C2678",,,,"","logical replication apply worker",,0

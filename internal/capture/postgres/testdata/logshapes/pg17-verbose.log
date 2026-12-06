@@ -1,0 +1,303 @@
+2026-12-06 11:51:10.803 UTC [73] LOG:  00000: statement: SELECT * FROM t WHERE secret = 'secret-simple'
+2026-12-06 11:51:10.803 UTC [73] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:10.803 UTC [73] LOG:  00000: duration: 0.011 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = 'secret-simple'
+	Seq Scan on t  (cost=0.00..25.88 rows=6 width=36)
+	  Filter: (secret = 'secret-simple'::text)
+2026-12-06 11:51:10.803 UTC [73] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.826 UTC [74] LOG:  00000: statement: DO $$ BEGIN PERFORM count(*) FROM t WHERE secret = 'secret-do-body'; END $$
+2026-12-06 11:51:10.826 UTC [74] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:10.827 UTC [74] LOG:  00000: duration: 0.011 ms  plan:
+	Query Text: SELECT count(*) FROM t WHERE secret = 'secret-do-body'
+	Aggregate  (cost=25.89..25.90 rows=1 width=8)
+	  ->  Seq Scan on t  (cost=0.00..25.88 rows=6 width=0)
+	        Filter: (secret = 'secret-do-body'::text)
+2026-12-06 11:51:10.827 UTC [74] CONTEXT:  SQL statement "SELECT count(*) FROM t WHERE secret = 'secret-do-body'"
+	PL/pgSQL function inline_code_block line 1 at PERFORM
+2026-12-06 11:51:10.827 UTC [74] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.849 UTC [75] LOG:  00000: statement: ALTER ROLE app2 PASSWORD 'secret-password'
+2026-12-06 11:51:10.849 UTC [75] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:10.872 UTC [76] LOG:  00000: statement: SELECT 'secret-error-literal'::int
+2026-12-06 11:51:10.872 UTC [76] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:10.873 UTC [76] ERROR:  22P02: invalid input syntax for type integer: "secret-error-literal" at character 8
+2026-12-06 11:51:10.873 UTC [76] LOCATION:  pg_strtoint32_safe, numutils.c:616
+2026-12-06 11:51:10.873 UTC [76] STATEMENT:  SELECT 'secret-error-literal'::int
+2026-12-06 11:51:10.893 UTC [77] LOG:  00000: duration: 0.179 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 
+2026-12-06 11:51:10.893 UTC [77] DETAIL:  Parameters: $1 = 'secret-bind-unnamed'
+2026-12-06 11:51:10.893 UTC [77] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:10.893 UTC [77] LOG:  00000: execute <unnamed>: SELECT * FROM t WHERE secret = $1 
+2026-12-06 11:51:10.893 UTC [77] DETAIL:  Parameters: $1 = 'secret-bind-unnamed'
+2026-12-06 11:51:10.893 UTC [77] LOCATION:  exec_execute_message, postgres.c:2217
+2026-12-06 11:51:10.893 UTC [77] LOG:  00000: duration: 0.009 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = $1 
+	Query Parameters: $1 = 'secret-bind-unnamed'
+	Seq Scan on t  (cost=0.00..25.88 rows=6 width=36)
+	  Filter: (secret = 'secret-bind-unnamed'::text)
+2026-12-06 11:51:10.893 UTC [77] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.911 UTC [78] LOG:  00000: duration: 0.172 ms  bind named_bind: SELECT * FROM t WHERE secret = $1 AND id > $2 
+2026-12-06 11:51:10.911 UTC [78] DETAIL:  Parameters: $1 = 'secret-bind-named', $2 = '0'
+2026-12-06 11:51:10.911 UTC [78] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:10.911 UTC [78] LOG:  00000: execute named_bind: SELECT * FROM t WHERE secret = $1 AND id > $2 
+2026-12-06 11:51:10.911 UTC [78] DETAIL:  Parameters: $1 = 'secret-bind-named', $2 = '0'
+2026-12-06 11:51:10.911 UTC [78] LOCATION:  exec_execute_message, postgres.c:2217
+2026-12-06 11:51:10.911 UTC [78] LOG:  00000: duration: 0.011 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = $1 AND id > $2 
+	Query Parameters: $1 = 'secret-bind-named', $2 = '0'
+	Bitmap Heap Scan on t  (cost=7.33..23.67 rows=2 width=36)
+	  Recheck Cond: (id > 0)
+	  Filter: (secret = 'secret-bind-named'::text)
+	  ->  Bitmap Index Scan on t_pkey  (cost=0.00..7.33 rows=423 width=0)
+	        Index Cond: (id > 0)
+2026-12-06 11:51:10.911 UTC [78] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.930 UTC [79] ERROR:  22P02: invalid input syntax for type integer: "secret-bind-error"
+2026-12-06 11:51:10.930 UTC [79] CONTEXT:  unnamed portal parameter $1 = 'secret-bind-error'
+2026-12-06 11:51:10.930 UTC [79] LOCATION:  pg_strtoint32_safe, numutils.c:616
+2026-12-06 11:51:10.930 UTC [79] STATEMENT:  SELECT $1::int 
+2026-12-06 11:51:10.939 UTC [80] LOG:  00000: duration: 0.271 ms  bind named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+2026-12-06 11:51:10.939 UTC [80] DETAIL:  Parameters: $1 = 'secret-portal-param'
+2026-12-06 11:51:10.939 UTC [80] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:10.939 UTC [80] LOG:  00000: execute named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+2026-12-06 11:51:10.939 UTC [80] DETAIL:  Parameters: $1 = 'secret-portal-param'
+2026-12-06 11:51:10.939 UTC [80] LOCATION:  exec_execute_message, postgres.c:2217
+2026-12-06 11:51:10.939 UTC [80] LOG:  00000: execute fetch from named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+2026-12-06 11:51:10.939 UTC [80] DETAIL:  Parameters: $1 = 'secret-portal-param'
+2026-12-06 11:51:10.939 UTC [80] LOCATION:  exec_execute_message, postgres.c:2217
+2026-12-06 11:51:10.939 UTC [80] LOG:  00000: duration: 0.022 ms  plan:
+	Query Text: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+	Query Parameters: $1 = 'secret-portal-param'
+	Index Scan using t_pkey on t  (cost=0.15..70.38 rows=1264 width=36)
+	  Filter: (secret <> 'secret-portal-param'::text)
+2026-12-06 11:51:10.939 UTC [80] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.957 UTC [81] LOG:  00000: statement: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';
+2026-12-06 11:51:10.957 UTC [81] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:10.957 UTC [81] LOG:  00000: statement: EXECUTE prep_text('secret-execute-arg');
+2026-12-06 11:51:10.957 UTC [81] DETAIL:  prepare: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';
+2026-12-06 11:51:10.957 UTC [81] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:10.957 UTC [81] LOG:  00000: duration: 0.006 ms  plan:
+	Query Text: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';
+	Query Parameters: $1 = 'secret-execute-arg'
+	Seq Scan on t  (cost=0.00..29.05 rows=13 width=36)
+	  Filter: ((secret = 'secret-execute-arg'::text) OR (secret = 'secret-prepare-literal'::text))
+2026-12-06 11:51:10.957 UTC [81] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.974 UTC [82] LOG:  00000: statement: DECLARE shape_cursor CURSOR FOR SELECT * FROM t WHERE secret <> 'secret-cursor-literal';
+2026-12-06 11:51:10.974 UTC [82] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:10.975 UTC [82] LOG:  00000: duration: 0.008 ms  plan:
+	Query Text: DECLARE shape_cursor CURSOR FOR SELECT * FROM t WHERE secret <> 'secret-cursor-literal';
+	Seq Scan on t  (cost=0.00..25.88 rows=1264 width=36)
+	  Filter: (secret <> 'secret-cursor-literal'::text)
+2026-12-06 11:51:10.975 UTC [82] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.993 UTC [83] LOG:  00000: duration: 0.004 ms  plan:
+	Query Text: SELECT 'secret-duration-statement'
+	Result  (cost=0.00..0.01 rows=1 width=32)
+2026-12-06 11:51:10.993 UTC [83] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:10.993 UTC [83] LOG:  00000: duration: 0.136 ms  statement: SELECT 'secret-duration-statement'
+2026-12-06 11:51:10.993 UTC [83] LOCATION:  exec_simple_query, postgres.c:1374
+2026-12-06 11:51:11.011 UTC [84] LOG:  00000: duration: 0.048 ms  bind <unnamed>: SELECT $1::text 
+2026-12-06 11:51:11.011 UTC [84] DETAIL:  Parameters: $1 = 'secret-duration-bind'
+2026-12-06 11:51:11.011 UTC [84] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:11.011 UTC [84] LOG:  00000: duration: 0.005 ms  execute <unnamed>: SELECT $1::text 
+2026-12-06 11:51:11.011 UTC [84] DETAIL:  Parameters: $1 = 'secret-duration-bind'
+2026-12-06 11:51:11.011 UTC [84] LOCATION:  exec_execute_message, postgres.c:2342
+2026-12-06 11:51:11.011 UTC [84] LOG:  00000: duration: 0.002 ms  plan:
+	Query Text: SELECT $1::text 
+	Query Parameters: $1 = 'secret-duration-bind'
+	Result  (cost=0.00..0.01 rows=1 width=32)
+2026-12-06 11:51:11.011 UTC [84] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:11.030 UTC [85] LOG:  00000: duration: 0.502 ms  statement: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';
+2026-12-06 11:51:11.030 UTC [85] LOCATION:  exec_simple_query, postgres.c:1374
+2026-12-06 11:51:11.030 UTC [85] LOG:  00000: duration: 0.002 ms  plan:
+	Query Text: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';
+	Query Parameters: $1 = 'secret-duration-execute'
+	Result  (cost=0.00..0.01 rows=1 width=32)
+2026-12-06 11:51:11.030 UTC [85] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:11.030 UTC [85] LOG:  00000: duration: 0.101 ms  statement: EXECUTE prep_duration('secret-duration-execute');
+2026-12-06 11:51:11.030 UTC [85] DETAIL:  prepare: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';
+2026-12-06 11:51:11.030 UTC [85] LOCATION:  exec_simple_query, postgres.c:1374
+2026-12-06 11:51:11.046 UTC [86] LOG:  00000: duration: 0.148 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+2026-12-06 11:51:11.046 UTC [86] LOCATION:  exec_parse_message, postgres.c:1610
+2026-12-06 11:51:11.047 UTC [86] LOG:  00000: duration: 0.117 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+2026-12-06 11:51:11.047 UTC [86] DETAIL:  Parameters: $1 = 'secret-plan-text-param'
+2026-12-06 11:51:11.047 UTC [86] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:11.047 UTC [86] LOG:  00000: duration: 0.008 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+2026-12-06 11:51:11.047 UTC [86] DETAIL:  Parameters: $1 = 'secret-plan-text-param'
+2026-12-06 11:51:11.047 UTC [86] LOCATION:  exec_execute_message, postgres.c:2342
+2026-12-06 11:51:11.047 UTC [86] LOG:  00000: duration: 0.005 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+	Query Parameters: $1 = 'secret-plan-text-param'
+	Seq Scan on public.t  (cost=0.00..29.05 rows=13 width=36)
+	  Output: id, secret
+	  Filter: ((t.secret = 'secret-plan-text-param'::text) OR (t.secret = 'secret-plan-text-literal'::text))
+2026-12-06 11:51:11.047 UTC [86] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:11.064 UTC [87] LOG:  00000: duration: 0.314 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' 
+2026-12-06 11:51:11.064 UTC [87] LOCATION:  exec_parse_message, postgres.c:1610
+2026-12-06 11:51:11.065 UTC [87] LOG:  00000: duration: 0.312 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' 
+2026-12-06 11:51:11.065 UTC [87] DETAIL:  Parameters: $1 = 'secret-plan-json-param'
+2026-12-06 11:51:11.065 UTC [87] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:11.065 UTC [87] LOG:  00000: duration: 0.020 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' 
+2026-12-06 11:51:11.065 UTC [87] DETAIL:  Parameters: $1 = 'secret-plan-json-param'
+2026-12-06 11:51:11.065 UTC [87] LOCATION:  exec_execute_message, postgres.c:2342
+2026-12-06 11:51:11.065 UTC [87] LOG:  00000: duration: 0.014 ms  plan:
+	{
+	  "Query Text": "SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' ",
+	  "Query Parameters": "$1 = 'secret-plan-json-param'",
+	  "Plan": {
+	    "Node Type": "Seq Scan",
+	    "Parallel Aware": false,
+	    "Async Capable": false,
+	    "Relation Name": "t",
+	    "Schema": "public",
+	    "Alias": "t",
+	    "Startup Cost": 0.00,
+	    "Total Cost": 29.05,
+	    "Plan Rows": 13,
+	    "Plan Width": 36,
+	    "Output": ["id", "secret"],
+	    "Filter": "((t.secret = 'secret-plan-json-param'::text) OR (t.secret = 'secret-plan-json-literal'::text))"
+	  }
+	}
+2026-12-06 11:51:11.065 UTC [87] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:11.083 UTC [88] LOG:  00000: duration: 0.131 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' 
+2026-12-06 11:51:11.083 UTC [88] LOCATION:  exec_parse_message, postgres.c:1610
+2026-12-06 11:51:11.083 UTC [88] LOG:  00000: duration: 0.117 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' 
+2026-12-06 11:51:11.083 UTC [88] DETAIL:  Parameters: $1 = 'secret-plan-xml-param'
+2026-12-06 11:51:11.083 UTC [88] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:11.083 UTC [88] LOG:  00000: duration: 0.007 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' 
+2026-12-06 11:51:11.083 UTC [88] DETAIL:  Parameters: $1 = 'secret-plan-xml-param'
+2026-12-06 11:51:11.083 UTC [88] LOCATION:  exec_execute_message, postgres.c:2342
+2026-12-06 11:51:11.083 UTC [88] LOG:  00000: duration: 0.005 ms  plan:
+	<explain xmlns="http://www.postgresql.org/2009/explain">
+	  <Query-Text>SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' </Query-Text>
+	  <Query-Parameters>$1 = 'secret-plan-xml-param'</Query-Parameters>
+	  <Plan>
+	    <Node-Type>Seq Scan</Node-Type>
+	    <Parallel-Aware>false</Parallel-Aware>
+	    <Async-Capable>false</Async-Capable>
+	    <Relation-Name>t</Relation-Name>
+	    <Schema>public</Schema>
+	    <Alias>t</Alias>
+	    <Startup-Cost>0.00</Startup-Cost>
+	    <Total-Cost>29.05</Total-Cost>
+	    <Plan-Rows>13</Plan-Rows>
+	    <Plan-Width>36</Plan-Width>
+	    <Output>
+	      <Item>id</Item>
+	      <Item>secret</Item>
+	    </Output>
+	    <Filter>((t.secret = 'secret-plan-xml-param'::text) OR (t.secret = 'secret-plan-xml-literal'::text))</Filter>
+	  </Plan>
+	</explain>
+2026-12-06 11:51:11.083 UTC [88] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:11.099 UTC [89] LOG:  00000: duration: 0.140 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' 
+2026-12-06 11:51:11.099 UTC [89] LOCATION:  exec_parse_message, postgres.c:1610
+2026-12-06 11:51:11.099 UTC [89] LOG:  00000: duration: 0.114 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' 
+2026-12-06 11:51:11.099 UTC [89] DETAIL:  Parameters: $1 = 'secret-plan-yaml-param'
+2026-12-06 11:51:11.099 UTC [89] LOCATION:  exec_bind_message, postgres.c:2080
+2026-12-06 11:51:11.099 UTC [89] LOG:  00000: duration: 0.008 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' 
+2026-12-06 11:51:11.099 UTC [89] DETAIL:  Parameters: $1 = 'secret-plan-yaml-param'
+2026-12-06 11:51:11.099 UTC [89] LOCATION:  exec_execute_message, postgres.c:2342
+2026-12-06 11:51:11.099 UTC [89] LOG:  00000: duration: 0.005 ms  plan:
+	Query Text: "SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' "
+	Query Parameters: "$1 = 'secret-plan-yaml-param'"
+	Plan: 
+	  Node Type: "Seq Scan"
+	  Parallel Aware: false
+	  Async Capable: false
+	  Relation Name: "t"
+	  Schema: "public"
+	  Alias: "t"
+	  Startup Cost: 0.00
+	  Total Cost: 29.05
+	  Plan Rows: 13
+	  Plan Width: 36
+	  Output: 
+	    - "id"
+	    - "secret"
+	  Filter: "((t.secret = 'secret-plan-yaml-param'::text) OR (t.secret = 'secret-plan-yaml-literal'::text))"
+2026-12-06 11:51:11.099 UTC [89] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:11.117 UTC [90] LOG:  00000: statement: DO $$ BEGIN RAISE LOG 'raised %', 'shown-raise-log'; RAISE WARNING 'raised %', 'shown-raise-warning'; END $$
+2026-12-06 11:51:11.117 UTC [90] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:11.118 UTC [90] LOG:  00000: raised shown-raise-log
+2026-12-06 11:51:11.118 UTC [90] CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+2026-12-06 11:51:11.118 UTC [90] LOCATION:  exec_stmt_raise, pl_exec.c:3913
+2026-12-06 11:51:11.118 UTC [90] STATEMENT:  DO $$ BEGIN RAISE LOG 'raised %', 'shown-raise-log'; RAISE WARNING 'raised %', 'shown-raise-warning'; END $$
+2026-12-06 11:51:11.118 UTC [90] WARNING:  01000: raised shown-raise-warning
+2026-12-06 11:51:11.118 UTC [90] CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+2026-12-06 11:51:11.118 UTC [90] LOCATION:  exec_stmt_raise, pl_exec.c:3913
+2026-12-06 11:51:11.136 UTC [91] LOG:  00000: statement: UPDATE t SET secret = 'secret-holder' WHERE id = 1
+2026-12-06 11:51:11.136 UTC [91] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:11.137 UTC [91] LOG:  00000: duration: 0.030 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-holder' WHERE id = 1
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 1)
+2026-12-06 11:51:11.137 UTC [91] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:11.661 UTC [92] LOG:  00000: statement: UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+2026-12-06 11:51:11.661 UTC [92] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:11.964 UTC [92] LOG:  00000: process 92 still waiting for ShareLock on transaction 741 after 302.313 ms
+2026-12-06 11:51:11.964 UTC [92] DETAIL:  Process holding the lock: 91. Wait queue: 92.
+2026-12-06 11:51:11.964 UTC [92] CONTEXT:  while updating tuple (0,1) in relation "t"
+2026-12-06 11:51:11.964 UTC [92] LOCATION:  ProcSleep, proc.c:1605
+2026-12-06 11:51:11.964 UTC [92] STATEMENT:  UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+2026-12-06 11:51:12.642 UTC [92] LOG:  00000: process 92 acquired ShareLock on transaction 741 after 979.948 ms
+2026-12-06 11:51:12.642 UTC [92] CONTEXT:  while updating tuple (0,1) in relation "t"
+2026-12-06 11:51:12.642 UTC [92] LOCATION:  ProcSleep, proc.c:1612
+2026-12-06 11:51:12.642 UTC [92] STATEMENT:  UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+2026-12-06 11:51:12.642 UTC [92] LOG:  00000: duration: 980.134 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 1)
+2026-12-06 11:51:12.642 UTC [92] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:14.189 UTC [93] LOG:  00000: statement: UPDATE t SET secret = 'secret-dl-one' WHERE id = 1
+2026-12-06 11:51:14.189 UTC [93] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:14.190 UTC [93] LOG:  00000: duration: 0.037 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-dl-one' WHERE id = 1
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 1)
+2026-12-06 11:51:14.190 UTC [93] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:14.514 UTC [94] LOG:  00000: statement: UPDATE t SET secret = 'secret-dl-two' WHERE id = 2
+2026-12-06 11:51:14.514 UTC [94] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:14.515 UTC [94] LOG:  00000: duration: 0.171 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-dl-two' WHERE id = 2
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 2)
+2026-12-06 11:51:14.515 UTC [94] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:15.196 UTC [93] LOG:  00000: statement: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+2026-12-06 11:51:15.196 UTC [93] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:15.499 UTC [93] LOG:  00000: process 93 still waiting for ShareLock on transaction 744 after 301.997 ms
+2026-12-06 11:51:15.499 UTC [93] DETAIL:  Process holding the lock: 94. Wait queue: 93.
+2026-12-06 11:51:15.499 UTC [93] CONTEXT:  while updating tuple (0,2) in relation "t"
+2026-12-06 11:51:15.499 UTC [93] LOCATION:  ProcSleep, proc.c:1605
+2026-12-06 11:51:15.499 UTC [93] STATEMENT:  UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+2026-12-06 11:51:15.519 UTC [94] LOG:  00000: statement: UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+2026-12-06 11:51:15.519 UTC [94] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:15.821 UTC [94] LOG:  00000: process 94 detected deadlock while waiting for ShareLock on transaction 743 after 301.402 ms
+2026-12-06 11:51:15.821 UTC [94] DETAIL:  Process holding the lock: 93. Wait queue: .
+2026-12-06 11:51:15.821 UTC [94] CONTEXT:  while updating tuple (0,4) in relation "t"
+2026-12-06 11:51:15.821 UTC [94] LOCATION:  ProcSleep, proc.c:1596
+2026-12-06 11:51:15.821 UTC [94] STATEMENT:  UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+2026-12-06 11:51:15.821 UTC [94] ERROR:  40P01: deadlock detected
+2026-12-06 11:51:15.821 UTC [94] DETAIL:  Process 94 waits for ShareLock on transaction 743; blocked by process 93.
+	Process 93 waits for ShareLock on transaction 744; blocked by process 94.
+	Process 94: UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+	Process 93: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+2026-12-06 11:51:15.821 UTC [94] HINT:  See server log for query details.
+2026-12-06 11:51:15.821 UTC [94] CONTEXT:  while updating tuple (0,4) in relation "t"
+2026-12-06 11:51:15.821 UTC [94] LOCATION:  DeadLockReport, deadlock.c:1130
+2026-12-06 11:51:15.821 UTC [94] STATEMENT:  UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+2026-12-06 11:51:15.822 UTC [93] LOG:  00000: process 93 acquired ShareLock on transaction 744 after 624.580 ms
+2026-12-06 11:51:15.822 UTC [93] CONTEXT:  while updating tuple (0,2) in relation "t"
+2026-12-06 11:51:15.822 UTC [93] LOCATION:  ProcSleep, proc.c:1612
+2026-12-06 11:51:15.822 UTC [93] STATEMENT:  UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+2026-12-06 11:51:15.822 UTC [93] LOG:  00000: duration: 624.819 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 2)
+2026-12-06 11:51:15.822 UTC [93] LOCATION:  explain_ExecutorEnd, auto_explain.c:431
+2026-12-06 11:51:16.872 UTC [95] LOG:  00000: statement: ALTER SYSTEM SET primary_conninfo = 'host=primary-host password=secret-reload-password'
+2026-12-06 11:51:16.872 UTC [95] LOCATION:  exec_simple_query, postgres.c:1076
+2026-12-06 11:51:16.879 UTC [1] LOG:  00000: parameter "primary_conninfo" changed to "host=primary-host password=secret-reload-password"
+2026-12-06 11:51:16.879 UTC [1] LOCATION:  ProcessConfigFileInternal, guc.c:570

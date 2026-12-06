@@ -46,6 +46,16 @@ func TestMatrixLogHistory(t *testing.T) {
 				require.Error(t, matrixLogExec(t, worker, fmt.Sprintf(`SELECT 1 FROM "%s" WHERE id = 42`, before)))
 				matrixLogMarker(t, server)
 
+				// The SQL, bind values and plans the server logs below ERROR.
+				logged := fmt.Sprintf("logged value %d", run)
+				for _, setting := range []string{"SET log_statement = 'all'", "LOAD 'auto_explain'", "SET auto_explain.log_min_duration = 0"} {
+					require.NoError(t, matrixLogExec(t, worker, setting))
+				}
+
+				require.NoError(t, matrixLogExec(t, worker, fmt.Sprintf("SELECT '%s' AS logged", logged)))
+				matrixExecParams(t, worker, "SELECT $1::text AS bound", logged)
+				require.NoError(t, matrixLogExec(t, worker, "RESET ALL"))
+
 				seam := fmt.Sprintf("yc-360 log history seam %d", run)
 				require.Error(t, matrixLogExec(t, worker, fmt.Sprintf(`SELECT 1 FROM "%s"`, seam)))
 
@@ -91,6 +101,10 @@ func TestMatrixLogHistory(t *testing.T) {
 				assert.Contains(t, read.String(), before, "an entry written in EST is placed in the window")
 				assert.NotContains(t, read.String(), "WHERE id = 42", "its values are replaced")
 				assert.Contains(t, read.String(), "yc-360 log tail marker", "every level is kept")
+				assert.NotContains(t, read.String(), logged, "the values logged below ERROR are replaced")
+				assert.Contains(t, read.String(), "statement: SELECT '<redacted>' AS logged")
+				assert.Regexp(t, `[Pp]arameters: \$1 = '<redacted>'`, read.String())
+				assert.Contains(t, read.String(), "Query Text: SELECT $1::text AS bound")
 
 				errors := newMatrixTail(t, matrixTarget(server, superuser), collectors[1].(*Errors))
 

@@ -659,6 +659,13 @@ The goldens:
   says `status=connect_failed` with `samples_written=3`: the samples were taken,
   and the connection was still refused. The temporary data directory is written
   as `/var/lib/postgresql/17/main`.
+- `logshapes/` — inputs, not goldens: entries copied byte for byte from the logs
+  of PostgreSQL 14 to 19 with `log_statement = all`, `log_min_duration_statement
+  = 0` and `auto_explain`, from a German 17 and 18 (`-de`), and from a 17 with
+  `log_error_verbosity = verbose` (`-verbose`), in each format, with a value
+  planted in a statement, a bind, a portal, a cursor, a plan, a deadlock, a
+  changed setting or a replication conflict (on the subscriber of 18 and 19).
+  `loghistory_test.go` checks that the history's rules leave none of them.
 - `pg_log_history.txt` — the log before an incident, uploading under
   `dt=pgLogHistory`, which only a full capture that `capture-db` starts writes:
   read once, at the window's opening (`schedule=once`), from 15 minutes before
@@ -666,7 +673,10 @@ The goldens:
   crosses a rotation, so the file before it, found by listing `log_directory`
   under `log_filename`'s pattern (`log_resolved_by=glob`), comes first, then the
   current file. Every level is kept, each entry whole and redacted as
-  `pg_errors.txt`'s are. The entry logged before the window is left out. The
+  `pg_errors.txt`'s are, and with the rules for the values entries below
+  `ERROR` carry: here a prepared statement's `execute` with its `Parameters:`,
+  the `auto_explain` plan logged after it, and a setting a reload changed. The
+  entry logged before the window is left out. The
   current file is read to its end, `to_offset=`, where the log tails open; only
   an entry whose last line has not ended would be left to them. `window_end=` is
   when the history read the log's end. Where the caps cut a block, it says

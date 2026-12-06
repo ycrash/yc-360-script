@@ -1,0 +1,23 @@
+2026-12-06 11:50:02.865 UTC [86] LOG:  statement: UPDATE c SET v = 'secret-local-differ' WHERE id = 4
+2026-12-06 11:50:02.865 UTC [86] LOG:  duration: 0.066 ms  plan:
+	Query Text: UPDATE c SET v = 'secret-local-differ' WHERE id = 4
+	Update on c  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using c_pkey on c  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 4)
+2026-12-06 11:50:02.897 UTC [84] LOG:  conflict detected on relation "public.c": conflict=update_missing
+2026-12-06 11:50:02.897 UTC [84] DETAIL:  Could not find the row to be updated.
+	Remote row (2, secret-update-missing); replica identity (id)=(2).
+2026-12-06 11:50:02.897 UTC [84] CONTEXT:  processing remote data for replication origin "pg_16392" during message type "UPDATE" for replication target relation "public.c" in transaction 761, finished at 0/17C2160
+2026-12-06 11:50:02.899 UTC [84] LOG:  conflict detected on relation "public.c": conflict=update_origin_differs
+2026-12-06 11:50:02.899 UTC [84] DETAIL:  Updating the row that was modified locally in transaction 762 at 2026-12-06 11:50:02.865556+00.
+	Existing local row (4, secret-local-differ); remote row (4, secret-remote-differ); replica identity (id)=(4).
+2026-12-06 11:50:02.899 UTC [84] CONTEXT:  processing remote data for replication origin "pg_16392" during message type "UPDATE" for replication target relation "public.c" in transaction 763, finished at 0/17C2260
+2026-12-06 11:50:04.455 UTC [87] LOG:  statement: INSERT INTO c VALUES (1, 'secret-local-row')
+2026-12-06 11:50:04.455 UTC [87] LOG:  duration: 0.197 ms  plan:
+	Query Text: INSERT INTO c VALUES (1, 'secret-local-row')
+	Insert on c  (cost=0.00..0.01 rows=0 width=0)
+	  ->  Result  (cost=0.00..0.01 rows=1 width=36)
+2026-12-06 11:50:04.483 UTC [84] ERROR:  conflict detected on relation "public.c": conflict=insert_exists
+2026-12-06 11:50:04.483 UTC [84] DETAIL:  Key already exists in unique index "c_pkey", modified locally in transaction 764 at 2026-12-06 11:50:04.456011+00.
+	Key (id)=(1); existing local row (1, secret-local-row); remote row (1, secret-remote-row).
+2026-12-06 11:50:04.483 UTC [84] CONTEXT:  processing remote data for replication origin "pg_16392" during message type "INSERT" for replication target relation "public.c" in transaction 764, finished at 0/17C2320

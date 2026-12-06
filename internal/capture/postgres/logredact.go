@@ -28,6 +28,11 @@ type logRedaction struct {
 	// translated replaces every field but the SQL and a logged plan whole, since the
 	// rules that find values in a message know English only.
 	translated bool
+
+	// allLevels also reads the shapes entries below ERROR carry values in: logged SQL,
+	// a prepared statement's parameters and text, a plan, a changed setting, and a
+	// replication conflict's rows.
+	allLevels bool
 }
 
 // inLanguage returns a copy of the rules for a log whose settings are s.
@@ -104,6 +109,12 @@ func (r *logRedaction) redactField(sqlstate string, kind logField, text string, 
 
 	case r.translated:
 		return wholeField(sqlstate, kind, text)
+	}
+
+	if r.allLevels {
+		if redacted, n, ok := redactLoggedField(kind, text, cut); ok {
+			return redacted, n
+		}
 	}
 
 	switch kind {
@@ -375,6 +386,135 @@ func redactDetail(sqlstate, text string, cut bool) (string, int) {
 	}
 
 	return redacted, quoted + key
+}
+
+// loggedSQL is a message that carries SQL after its opening: log_statement's, and
+// log_min_duration_statement's with a duration before it, a prepared statement's
+// parse, bind or execute, which can name a portal or fetch from one. A name runs to
+// its first ": ", over a line break too, and what follows goes through the SQL rules
+// either way.
+var loggedSQL = regexp.MustCompile(`(?s)^(?:duration: \S+ ms +)?(?:statement|(?:execute|parse|bind) (.*?)): (.*)$`)
+
+// planMessage opens auto_explain's message, whose plan follows on the next line.
+var planMessage = regexp.MustCompile(`^duration: \S+ ms +plan:\n`)
+
+// settingValues are the messages a reload writes with a setting's new value, and with
+// the token a configuration file could not be read at.
+var settingValues = []*regexp.Regexp{
+	regexp.MustCompile(`(?s)^parameter "[^"]*" changed to "(.*)"$`),
+	regexp.MustCompile(`(?s)^syntax error in file "[^"]*" line \d+, near token "(.*)"$`),
+}
+
+// conflictDetail opens the DETAIL of a logical replication conflict, and conflictValues
+// the first key or row it names. A row's values are written unquoted and can hold any
+// text, so they run to the DETAIL's last parenthesis.
+var (
+	conflictDetail = regexp.MustCompile(`^(?:Could not (?:apply remote change|find the row to be (?:updated|deleted))|` +
+		`(?:Updating|Deleting) the row that was modified|The row to be updated was deleted|Key already exists in unique index )`)
+	conflictValues = regexp.MustCompile(`(?i)(?:key|local row|remote row|replica identity(?: full)?) \(`)
+)
+
+// Prepared statements' DETAILs: the bind values, "Parameters:" from 17, and the text a
+// prepared statement was made from, after an EXECUTE sent as SQL.
+const (
+	parameterList         = "Parameters: "
+	preparedStatementText = "prepare: "
+)
+
+// redactLoggedField applies the rules for the shapes entries below ERROR carry values
+// in, and reports whether text is in one of them.
+func redactLoggedField(kind logField, text string, cut bool) (string, int, bool) {
+	switch kind {
+	case fieldMessage:
+		// A verbose stderr log writes the code before the message.
+		code := verbosePrefix.FindString(text)
+
+		redacted, n, ok := redactLoggedMessage(text[len(code):])
+
+		return code + redacted, n, ok
+
+	case fieldDetail:
+		if deadlockWait.MatchString(firstLine(text)) {
+			redacted, n := redactDeadlockReport(text)
+
+			return redacted, n, true
+		}
+
+		for _, opening := range []string{parameterList, strictParameters} {
+			if list, found := strings.CutPrefix(text, opening); found {
+				values, n := redactAssigned(variableName, list)
+
+				return opening + values, n, true
+			}
+		}
+
+		if sql, found := strings.CutPrefix(text, preparedStatementText); found {
+			redacted, n := redactLiterals(sql)
+
+			return preparedStatementText + redacted, n, true
+		}
+
+		if conflictDetail.MatchString(text) {
+			redacted, n := redactRows(text, cut)
+
+			return redacted, n, true
+		}
+	}
+
+	return text, 0, false
+}
+
+// redactLoggedMessage is redactLoggedField for a message, after its code.
+func redactLoggedMessage(text string) (string, int, bool) {
+	if planMessage.MatchString(text) {
+		redacted, n := redactPlanEntry(text)
+
+		return redacted, n, true
+	}
+
+	if at := loggedSQL.FindStringSubmatchIndex(text); at != nil {
+		named, head, sql := at[2] >= 0, text[:at[4]], text[at[4]:]
+
+		// A quote in a statement's name can pair with a value's, so SQL that ends open
+		// after a name is replaced whole.
+		if named && endsOpen(sql) {
+			return head + redactedValue, 1, true
+		}
+
+		redacted, n := redactLiterals(sql)
+
+		return head + redacted, n, true
+	}
+
+	if redacted, n := redactShapes(settingValues, text); n > 0 {
+		return redacted, n, true
+	}
+
+	return text, 0, false
+}
+
+// firstLine is text up to its first line break.
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+
+	return line
+}
+
+// redactRows replaces a conflict's keys and rows: from the first one's opening
+// parenthesis to the last parenthesis, or to the end where there is none after it or
+// the text was cut.
+func redactRows(text string, cut bool) (string, int) {
+	at := conflictValues.FindStringIndex(text)
+	if at == nil {
+		return text, 0
+	}
+
+	end := strings.LastIndexByte(text, ')')
+	if cut || end < at[1] {
+		return text[:at[1]] + redactedValue, 1
+	}
+
+	return text[:at[1]] + redactedValue + text[end:], 1
 }
 
 // redactKey replaces a key's values: from the first ")=(" to the last ")", or to the end
@@ -845,13 +985,15 @@ func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f st
 	return redacted
 }
 
-// redactStderrField redacts one field of a stderr entry. In another language the matcher
-// reads a line at a level it does not know as part of the field before it, so the
-// lines of other entries in a field kept as SQL or as a plan are replaced as one.
+// redactStderrField redacts one field of a stderr entry. Lines without the TAB the server
+// writes before an entry's own are another entry's, such as a csvlog record written before
+// its file opened: replaced as one in SQL and plans in another language, and in every
+// field with allLevels.
 func (r *logRedaction) redactStderrField(sqlstate string, f stderrField, cut bool) (string, int) {
 	sqlOrPlan := f.kind == fieldStatement || f.kind == fieldInternalQuery || (f.kind == fieldMessage && r.plans)
+	otherLines := f.otherEntryLine > 0 && ((r.translated && sqlOrPlan) || (!r.translated && r.allLevels))
 
-	if !r.translated || !sqlOrPlan || f.otherEntryLine == 0 {
+	if !otherLines {
 		return r.redactField(sqlstate, f.kind, strings.Join(f.text, "\n"), cut)
 	}
 
@@ -860,10 +1002,10 @@ func (r *logRedaction) redactStderrField(sqlstate string, f stderrField, cut boo
 	return own + "\n" + redactedValue, redacted + 1
 }
 
-// fieldLine is stderrFieldLine, but in another language a line without the entry's
-// prefix opens no field: it is another session's, read as part of this entry.
+// fieldLine is stderrFieldLine, but in another language, and with allLevels, a line
+// without the entry's prefix opens no field: it is another entry's, read as part of this one.
 func (r *logRedaction) fieldLine(body, prefix string) (logField, string, string, bool) {
-	if r.translated && prefixLength(body, prefix) < 0 {
+	if (r.translated || r.allLevels) && prefixLength(body, prefix) < 0 {
 		return 0, "", "", false
 	}
 

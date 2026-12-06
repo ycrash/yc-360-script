@@ -1,0 +1,191 @@
+2026-12-06 11:49:36.977 UTC,"app","postgres",72,"192.168.65.1:38207",6b154bd0.48,1,"idle",2026-12-06 11:49:36 UTC,5/2,0,LOG,00000,"statement: SELECT * FROM t WHERE secret = 'secret-simple'",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:36.977 UTC,"app","postgres",72,"192.168.65.1:38207",6b154bd0.48,2,"SELECT",2026-12-06 11:49:36 UTC,5/2,0,LOG,00000,"duration: 0.009 ms  plan:
+Query Text: SELECT * FROM t WHERE secret = 'secret-simple'
+Seq Scan on t  (cost=0.00..25.88 rows=6 width=36)
+  Filter: (secret = 'secret-simple'::text)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:36.996 UTC,"app","postgres",73,"192.168.65.1:32625",6b154bd0.49,1,"idle",2026-12-06 11:49:36 UTC,6/2,0,LOG,00000,"statement: DO $$ BEGIN PERFORM count(*) FROM t WHERE secret = 'secret-do-body'; END $$",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:36.997 UTC,"app","postgres",73,"192.168.65.1:32625",6b154bd0.49,2,"DO",2026-12-06 11:49:36 UTC,6/2,0,LOG,00000,"duration: 0.010 ms  plan:
+Query Text: SELECT count(*) FROM t WHERE secret = 'secret-do-body'
+Aggregate  (cost=25.89..25.90 rows=1 width=8)
+  ->  Seq Scan on t  (cost=0.00..25.88 rows=6 width=0)
+        Filter: (secret = 'secret-do-body'::text)",,,,,"SQL statement ""SELECT count(*) FROM t WHERE secret = 'secret-do-body'""
+PL/pgSQL function inline_code_block line 1 at PERFORM",,,,"psql","client backend",,0
+2026-12-06 11:49:37.017 UTC,"app2","postgres",74,"192.168.65.1:46972",6b154bd1.4a,1,"idle",2026-12-06 11:49:37 UTC,7/2,0,LOG,00000,"statement: ALTER ROLE app2 PASSWORD 'secret-password'",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.040 UTC,"app","postgres",75,"192.168.65.1:30430",6b154bd1.4b,1,"idle",2026-12-06 11:49:37 UTC,8/2,0,LOG,00000,"statement: SELECT 'secret-error-literal'::int",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.040 UTC,"app","postgres",75,"192.168.65.1:30430",6b154bd1.4b,2,"SELECT",2026-12-06 11:49:37 UTC,8/2,0,ERROR,22P02,"invalid input syntax for type integer: ""secret-error-literal""",,,,,,"SELECT 'secret-error-literal'::int",8,,"psql","client backend",,0
+2026-12-06 11:49:37.059 UTC,"app","postgres",76,"192.168.65.1:54401",6b154bd1.4c,2,"BIND",2026-12-06 11:49:37 UTC,9/2,0,LOG,00000,"duration: 0.179 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 ","Parameters: $1 = 'secret-bind-unnamed'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.059 UTC,"app","postgres",76,"192.168.65.1:54401",6b154bd1.4c,3,"SELECT",2026-12-06 11:49:37 UTC,9/2,0,LOG,00000,"execute <unnamed>: SELECT * FROM t WHERE secret = $1 ","Parameters: $1 = 'secret-bind-unnamed'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.059 UTC,"app","postgres",76,"192.168.65.1:54401",6b154bd1.4c,5,"SELECT",2026-12-06 11:49:37 UTC,9/2,0,LOG,00000,"duration: 0.008 ms  plan:
+Query Text: SELECT * FROM t WHERE secret = $1 
+Query Parameters: $1 = 'secret-bind-unnamed'
+Seq Scan on t  (cost=0.00..25.88 rows=6 width=36)
+  Filter: (secret = 'secret-bind-unnamed'::text)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.080 UTC,"app","postgres",77,"192.168.65.1:52982",6b154bd1.4d,2,"BIND",2026-12-06 11:49:37 UTC,10/3,0,LOG,00000,"duration: 0.176 ms  bind named_bind: SELECT * FROM t WHERE secret = $1 AND id > $2 ","Parameters: $1 = 'secret-bind-named', $2 = '0'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.080 UTC,"app","postgres",77,"192.168.65.1:52982",6b154bd1.4d,3,"SELECT",2026-12-06 11:49:37 UTC,10/3,0,LOG,00000,"execute named_bind: SELECT * FROM t WHERE secret = $1 AND id > $2 ","Parameters: $1 = 'secret-bind-named', $2 = '0'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.080 UTC,"app","postgres",77,"192.168.65.1:52982",6b154bd1.4d,5,"SELECT",2026-12-06 11:49:37 UTC,10/3,0,LOG,00000,"duration: 0.010 ms  plan:
+Query Text: SELECT * FROM t WHERE secret = $1 AND id > $2 
+Query Parameters: $1 = 'secret-bind-named', $2 = '0'
+Bitmap Heap Scan on t  (cost=7.33..23.67 rows=2 width=36)
+  Recheck Cond: (id > 0)
+  Filter: (secret = 'secret-bind-named'::text)
+  ->  Bitmap Index Scan on t_pkey  (cost=0.00..7.33 rows=423 width=0)
+        Index Cond: (id > 0)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.099 UTC,"app","postgres",78,"192.168.65.1:26061",6b154bd1.4e,2,"BIND",2026-12-06 11:49:37 UTC,11/2,0,ERROR,22P02,"invalid input syntax for type integer: ""secret-bind-error""",,,,,"unnamed portal parameter $1 = 'secret-bind-error'","SELECT $1::int ",,,"psql","client backend",,0
+2026-12-06 11:49:37.109 UTC,"app","postgres",79,"192.168.65.1:63545",6b154bd1.4f,2,"BIND",2026-12-06 11:49:37 UTC,12/2,0,LOG,00000,"duration: 0.165 ms  bind named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id","Parameters: $1 = 'secret-portal-param'",,,,,,,,"","client backend",,0
+2026-12-06 11:49:37.109 UTC,"app","postgres",79,"192.168.65.1:63545",6b154bd1.4f,3,"SELECT",2026-12-06 11:49:37 UTC,12/2,0,LOG,00000,"execute named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id","Parameters: $1 = 'secret-portal-param'",,,,,,,,"","client backend",,0
+2026-12-06 11:49:37.109 UTC,"app","postgres",79,"192.168.65.1:63545",6b154bd1.4f,5,"SELECT",2026-12-06 11:49:37 UTC,12/2,0,LOG,00000,"execute fetch from named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id","Parameters: $1 = 'secret-portal-param'",,,,,,,,"","client backend",,0
+2026-12-06 11:49:37.109 UTC,"app","postgres",79,"192.168.65.1:63545",6b154bd1.4f,7,"SELECT",2026-12-06 11:49:37 UTC,12/2,0,LOG,00000,"duration: 0.010 ms  plan:
+Query Text: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+Query Parameters: $1 = 'secret-portal-param'
+Index Scan using t_pkey on t  (cost=0.15..70.38 rows=1264 width=36)
+  Filter: (secret <> 'secret-portal-param'::text)",,,,,,,,,"","client backend",,0
+2026-12-06 11:49:37.126 UTC,"app","postgres",80,"192.168.65.1:53502",6b154bd1.50,1,"idle",2026-12-06 11:49:37 UTC,13/2,0,LOG,00000,"statement: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.126 UTC,"app","postgres",80,"192.168.65.1:53502",6b154bd1.50,3,"idle",2026-12-06 11:49:37 UTC,13/3,0,LOG,00000,"statement: EXECUTE prep_text('secret-execute-arg');","prepare: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.127 UTC,"app","postgres",80,"192.168.65.1:53502",6b154bd1.50,4,"EXECUTE",2026-12-06 11:49:37 UTC,13/3,0,LOG,00000,"duration: 0.006 ms  plan:
+Query Text: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';
+Query Parameters: $1 = 'secret-execute-arg'
+Seq Scan on t  (cost=0.00..29.05 rows=13 width=36)
+  Filter: ((secret = 'secret-execute-arg'::text) OR (secret = 'secret-prepare-literal'::text))",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.144 UTC,"app","postgres",81,"192.168.65.1:35420",6b154bd1.51,3,"idle in transaction",2026-12-06 11:49:37 UTC,14/2,0,LOG,00000,"statement: DECLARE shape_cursor CURSOR FOR SELECT * FROM t WHERE secret <> 'secret-cursor-literal';",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.145 UTC,"app","postgres",81,"192.168.65.1:35420",6b154bd1.51,8,"COMMIT",2026-12-06 11:49:37 UTC,14/2,0,LOG,00000,"duration: 0.007 ms  plan:
+Query Text: DECLARE shape_cursor CURSOR FOR SELECT * FROM t WHERE secret <> 'secret-cursor-literal';
+Seq Scan on t  (cost=0.00..25.88 rows=1264 width=36)
+  Filter: (secret <> 'secret-cursor-literal'::text)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.162 UTC,"postgres","postgres",82,"192.168.65.1:24729",6b154bd1.52,1,"SELECT",2026-12-06 11:49:37 UTC,15/2,0,LOG,00000,"duration: 0.004 ms  plan:
+Query Text: SELECT 'secret-duration-statement'
+Result  (cost=0.00..0.01 rows=1 width=32)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.162 UTC,"postgres","postgres",82,"192.168.65.1:24729",6b154bd1.52,2,"SELECT",2026-12-06 11:49:37 UTC,15/0,0,LOG,00000,"duration: 0.131 ms  statement: SELECT 'secret-duration-statement'",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.179 UTC,"postgres","postgres",83,"192.168.65.1:36672",6b154bd1.53,2,"BIND",2026-12-06 11:49:37 UTC,16/2,0,LOG,00000,"duration: 0.054 ms  bind <unnamed>: SELECT $1::text ","Parameters: $1 = 'secret-duration-bind'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.179 UTC,"postgres","postgres",83,"192.168.65.1:36672",6b154bd1.53,3,"SELECT",2026-12-06 11:49:37 UTC,16/2,0,LOG,00000,"duration: 0.007 ms  execute <unnamed>: SELECT $1::text ","Parameters: $1 = 'secret-duration-bind'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.179 UTC,"postgres","postgres",83,"192.168.65.1:36672",6b154bd1.53,4,"SELECT",2026-12-06 11:49:37 UTC,16/2,0,LOG,00000,"duration: 0.003 ms  plan:
+Query Text: SELECT $1::text 
+Query Parameters: $1 = 'secret-duration-bind'
+Result  (cost=0.00..0.01 rows=1 width=32)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.198 UTC,"postgres","postgres",84,"192.168.65.1:62333",6b154bd1.54,1,"PREPARE",2026-12-06 11:49:37 UTC,17/0,0,LOG,00000,"duration: 0.460 ms  statement: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.199 UTC,"postgres","postgres",84,"192.168.65.1:62333",6b154bd1.54,2,"EXECUTE",2026-12-06 11:49:37 UTC,17/3,0,LOG,00000,"duration: 0.002 ms  plan:
+Query Text: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';
+Query Parameters: $1 = 'secret-duration-execute'
+Result  (cost=0.00..0.01 rows=1 width=32)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.199 UTC,"postgres","postgres",84,"192.168.65.1:62333",6b154bd1.54,3,"EXECUTE",2026-12-06 11:49:37 UTC,17/0,0,LOG,00000,"duration: 0.126 ms  statement: EXECUTE prep_duration('secret-duration-execute');","prepare: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.217 UTC,"postgres","postgres",85,"192.168.65.1:64912",6b154bd1.55,1,"PARSE",2026-12-06 11:49:37 UTC,18/2,0,LOG,00000,"duration: 0.215 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' ",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.218 UTC,"postgres","postgres",85,"192.168.65.1:64912",6b154bd1.55,2,"BIND",2026-12-06 11:49:37 UTC,18/2,0,LOG,00000,"duration: 0.324 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' ","Parameters: $1 = 'secret-plan-text-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.218 UTC,"postgres","postgres",85,"192.168.65.1:64912",6b154bd1.55,3,"SELECT",2026-12-06 11:49:37 UTC,18/2,0,LOG,00000,"duration: 0.122 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' ","Parameters: $1 = 'secret-plan-text-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.218 UTC,"postgres","postgres",85,"192.168.65.1:64912",6b154bd1.55,4,"SELECT",2026-12-06 11:49:37 UTC,18/2,0,LOG,00000,"duration: 0.111 ms  plan:
+Query Text: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+Query Parameters: $1 = 'secret-plan-text-param'
+Seq Scan on public.t  (cost=0.00..29.05 rows=13 width=36)
+  Output: id, secret
+  Filter: ((t.secret = 'secret-plan-text-param'::text) OR (t.secret = 'secret-plan-text-literal'::text))",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.242 UTC,"postgres","postgres",86,"192.168.65.1:19456",6b154bd1.56,1,"PARSE",2026-12-06 11:49:37 UTC,19/2,0,LOG,00000,"duration: 0.260 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' ",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.243 UTC,"postgres","postgres",86,"192.168.65.1:19456",6b154bd1.56,2,"BIND",2026-12-06 11:49:37 UTC,19/2,0,LOG,00000,"duration: 1.032 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' ","Parameters: $1 = 'secret-plan-json-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.243 UTC,"postgres","postgres",86,"192.168.65.1:19456",6b154bd1.56,3,"SELECT",2026-12-06 11:49:37 UTC,19/2,0,LOG,00000,"duration: 0.015 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' ","Parameters: $1 = 'secret-plan-json-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.243 UTC,"postgres","postgres",86,"192.168.65.1:19456",6b154bd1.56,4,"SELECT",2026-12-06 11:49:37 UTC,19/2,0,LOG,00000,"duration: 0.010 ms  plan:
+{
+  ""Query Text"": ""SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' "",
+  ""Query Parameters"": ""$1 = 'secret-plan-json-param'"",
+  ""Plan"": {
+    ""Node Type"": ""Seq Scan"",
+    ""Parallel Aware"": false,
+    ""Async Capable"": false,
+    ""Relation Name"": ""t"",
+    ""Schema"": ""public"",
+    ""Alias"": ""t"",
+    ""Startup Cost"": 0.00,
+    ""Total Cost"": 29.05,
+    ""Plan Rows"": 13,
+    ""Plan Width"": 36,
+    ""Output"": [""id"", ""secret""],
+    ""Filter"": ""((t.secret = 'secret-plan-json-param'::text) OR (t.secret = 'secret-plan-json-literal'::text))""
+  }
+}",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.271 UTC,"postgres","postgres",87,"192.168.65.1:49926",6b154bd1.57,1,"PARSE",2026-12-06 11:49:37 UTC,20/2,0,LOG,00000,"duration: 0.241 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' ",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.271 UTC,"postgres","postgres",87,"192.168.65.1:49926",6b154bd1.57,2,"BIND",2026-12-06 11:49:37 UTC,20/2,0,LOG,00000,"duration: 0.219 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' ","Parameters: $1 = 'secret-plan-xml-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.271 UTC,"postgres","postgres",87,"192.168.65.1:49926",6b154bd1.57,3,"SELECT",2026-12-06 11:49:37 UTC,20/2,0,LOG,00000,"duration: 0.011 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' ","Parameters: $1 = 'secret-plan-xml-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.271 UTC,"postgres","postgres",87,"192.168.65.1:49926",6b154bd1.57,4,"SELECT",2026-12-06 11:49:37 UTC,20/2,0,LOG,00000,"duration: 0.007 ms  plan:
+<explain xmlns=""http://www.postgresql.org/2009/explain"">
+  <Query-Text>SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' </Query-Text>
+  <Query-Parameters>$1 = 'secret-plan-xml-param'</Query-Parameters>
+  <Plan>
+    <Node-Type>Seq Scan</Node-Type>
+    <Parallel-Aware>false</Parallel-Aware>
+    <Async-Capable>false</Async-Capable>
+    <Relation-Name>t</Relation-Name>
+    <Schema>public</Schema>
+    <Alias>t</Alias>
+    <Startup-Cost>0.00</Startup-Cost>
+    <Total-Cost>29.05</Total-Cost>
+    <Plan-Rows>13</Plan-Rows>
+    <Plan-Width>36</Plan-Width>
+    <Output>
+      <Item>id</Item>
+      <Item>secret</Item>
+    </Output>
+    <Filter>((t.secret = 'secret-plan-xml-param'::text) OR (t.secret = 'secret-plan-xml-literal'::text))</Filter>
+  </Plan>
+</explain>",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.290 UTC,"postgres","postgres",88,"192.168.65.1:48443",6b154bd1.58,1,"PARSE",2026-12-06 11:49:37 UTC,21/2,0,LOG,00000,"duration: 0.138 ms  parse <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' ",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.291 UTC,"postgres","postgres",88,"192.168.65.1:48443",6b154bd1.58,2,"BIND",2026-12-06 11:49:37 UTC,21/2,0,LOG,00000,"duration: 0.127 ms  bind <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' ","Parameters: $1 = 'secret-plan-yaml-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.291 UTC,"postgres","postgres",88,"192.168.65.1:48443",6b154bd1.58,3,"SELECT",2026-12-06 11:49:37 UTC,21/2,0,LOG,00000,"duration: 0.008 ms  execute <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' ","Parameters: $1 = 'secret-plan-yaml-param'",,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.291 UTC,"postgres","postgres",88,"192.168.65.1:48443",6b154bd1.58,4,"SELECT",2026-12-06 11:49:37 UTC,21/2,0,LOG,00000,"duration: 0.006 ms  plan:
+Query Text: ""SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' ""
+Query Parameters: ""$1 = 'secret-plan-yaml-param'""
+Plan: 
+  Node Type: ""Seq Scan""
+  Parallel Aware: false
+  Async Capable: false
+  Relation Name: ""t""
+  Schema: ""public""
+  Alias: ""t""
+  Startup Cost: 0.00
+  Total Cost: 29.05
+  Plan Rows: 13
+  Plan Width: 36
+  Output: 
+    - ""id""
+    - ""secret""
+  Filter: ""((t.secret = 'secret-plan-yaml-param'::text) OR (t.secret = 'secret-plan-yaml-literal'::text))""",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.307 UTC,"app","postgres",89,"192.168.65.1:20761",6b154bd1.59,1,"idle",2026-12-06 11:49:37 UTC,22/2,0,LOG,00000,"statement: DO $$ BEGIN RAISE LOG 'raised %', 'shown-raise-log'; RAISE WARNING 'raised %', 'shown-raise-warning'; END $$",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.307 UTC,"app","postgres",89,"192.168.65.1:20761",6b154bd1.59,2,"DO",2026-12-06 11:49:37 UTC,22/2,0,LOG,00000,"raised shown-raise-log",,,,,"PL/pgSQL function inline_code_block line 1 at RAISE","DO $$ BEGIN RAISE LOG 'raised %', 'shown-raise-log'; RAISE WARNING 'raised %', 'shown-raise-warning'; END $$",,,"psql","client backend",,0
+2026-12-06 11:49:37.307 UTC,"app","postgres",89,"192.168.65.1:20761",6b154bd1.59,3,"DO",2026-12-06 11:49:37 UTC,22/2,0,WARNING,01000,"raised shown-raise-warning",,,,,"PL/pgSQL function inline_code_block line 1 at RAISE",,,,"psql","client backend",,0
+2026-12-06 11:49:37.323 UTC,"app","postgres",90,"192.168.65.1:59653",6b154bd1.5a,3,"idle in transaction",2026-12-06 11:49:37 UTC,23/2,0,LOG,00000,"statement: UPDATE t SET secret = 'secret-holder' WHERE id = 1",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.324 UTC,"app","postgres",90,"192.168.65.1:59653",6b154bd1.5a,4,"UPDATE",2026-12-06 11:49:37 UTC,23/2,741,LOG,00000,"duration: 0.021 ms  plan:
+Query Text: UPDATE t SET secret = 'secret-holder' WHERE id = 1
+Update on t  (cost=0.15..8.17 rows=0 width=0)
+  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+        Index Cond: (id = 1)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:37.864 UTC,"app","postgres",91,"192.168.65.1:49752",6b154bd1.5b,1,"idle",2026-12-06 11:49:37 UTC,24/2,0,LOG,00000,"statement: UPDATE t SET secret = 'secret-waiter' WHERE id = 1",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:38.166 UTC,"app","postgres",91,"192.168.65.1:49752",6b154bd1.5b,2,"UPDATE waiting",2026-12-06 11:49:37 UTC,24/2,742,LOG,00000,"process 91 still waiting for ShareLock on transaction 741 after 300.524 ms","Process holding the lock: 90. Wait queue: 91.",,,,"while updating tuple (0,1) in relation ""t""","UPDATE t SET secret = 'secret-waiter' WHERE id = 1",,,"psql","client backend",,0
+2026-12-06 11:49:38.832 UTC,"app","postgres",91,"192.168.65.1:49752",6b154bd1.5b,3,"UPDATE waiting",2026-12-06 11:49:37 UTC,24/2,742,LOG,00000,"process 91 acquired ShareLock on transaction 741 after 967.272 ms",,,,,"while updating tuple (0,1) in relation ""t""","UPDATE t SET secret = 'secret-waiter' WHERE id = 1",,,"psql","client backend",,0
+2026-12-06 11:49:38.833 UTC,"app","postgres",91,"192.168.65.1:49752",6b154bd1.5b,4,"UPDATE",2026-12-06 11:49:37 UTC,24/2,742,LOG,00000,"duration: 967.574 ms  plan:
+Query Text: UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+Update on t  (cost=0.15..8.17 rows=0 width=0)
+  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+        Index Cond: (id = 1)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:40.394 UTC,"app","postgres",92,"192.168.65.1:38614",6b154bd4.5c,3,"idle in transaction",2026-12-06 11:49:40 UTC,25/2,0,LOG,00000,"statement: UPDATE t SET secret = 'secret-dl-one' WHERE id = 1",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:40.395 UTC,"app","postgres",92,"192.168.65.1:38614",6b154bd4.5c,4,"UPDATE",2026-12-06 11:49:40 UTC,25/2,743,LOG,00000,"duration: 0.081 ms  plan:
+Query Text: UPDATE t SET secret = 'secret-dl-one' WHERE id = 1
+Update on t  (cost=0.15..8.17 rows=0 width=0)
+  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+        Index Cond: (id = 1)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:40.707 UTC,"app","postgres",93,"192.168.65.1:61082",6b154bd4.5d,3,"idle in transaction",2026-12-06 11:49:40 UTC,26/2,0,LOG,00000,"statement: UPDATE t SET secret = 'secret-dl-two' WHERE id = 2",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:40.708 UTC,"app","postgres",93,"192.168.65.1:61082",6b154bd4.5d,4,"UPDATE",2026-12-06 11:49:40 UTC,26/2,744,LOG,00000,"duration: 0.113 ms  plan:
+Query Text: UPDATE t SET secret = 'secret-dl-two' WHERE id = 2
+Update on t  (cost=0.15..8.17 rows=0 width=0)
+  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+        Index Cond: (id = 2)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:41.398 UTC,"app","postgres",92,"192.168.65.1:38614",6b154bd4.5c,9,"idle in transaction",2026-12-06 11:49:40 UTC,25/2,743,LOG,00000,"statement: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:41.701 UTC,"app","postgres",92,"192.168.65.1:38614",6b154bd4.5c,10,"UPDATE waiting",2026-12-06 11:49:40 UTC,25/2,743,LOG,00000,"process 92 still waiting for ShareLock on transaction 744 after 302.798 ms","Process holding the lock: 93. Wait queue: 92.",,,,"while updating tuple (0,2) in relation ""t""","UPDATE t SET secret = 'secret-dl-one' WHERE id = 2",,,"psql","client backend",,0
+2026-12-06 11:49:41.715 UTC,"app","postgres",93,"192.168.65.1:61082",6b154bd4.5d,9,"idle in transaction",2026-12-06 11:49:40 UTC,26/2,744,LOG,00000,"statement: UPDATE t SET secret = 'secret-dl-two' WHERE id = 1",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:42.017 UTC,"app","postgres",93,"192.168.65.1:61082",6b154bd4.5d,10,"UPDATE waiting",2026-12-06 11:49:40 UTC,26/2,744,LOG,00000,"process 93 detected deadlock while waiting for ShareLock on transaction 743 after 301.978 ms","Process holding the lock: 92. Wait queue: .",,,,"while updating tuple (0,4) in relation ""t""","UPDATE t SET secret = 'secret-dl-two' WHERE id = 1",,,"psql","client backend",,0
+2026-12-06 11:49:42.017 UTC,"app","postgres",93,"192.168.65.1:61082",6b154bd4.5d,11,"UPDATE",2026-12-06 11:49:40 UTC,26/2,744,ERROR,40P01,"deadlock detected","Process 93 waits for ShareLock on transaction 743; blocked by process 92.
+Process 92 waits for ShareLock on transaction 744; blocked by process 93.
+Process 93: UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+Process 92: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2","See server log for query details.",,,"while updating tuple (0,4) in relation ""t""","UPDATE t SET secret = 'secret-dl-two' WHERE id = 1",,,"psql","client backend",,0
+2026-12-06 11:49:42.018 UTC,"app","postgres",92,"192.168.65.1:38614",6b154bd4.5c,11,"UPDATE waiting",2026-12-06 11:49:40 UTC,25/2,743,LOG,00000,"process 92 acquired ShareLock on transaction 744 after 619.429 ms",,,,,"while updating tuple (0,2) in relation ""t""","UPDATE t SET secret = 'secret-dl-one' WHERE id = 2",,,"psql","client backend",,0
+2026-12-06 11:49:42.018 UTC,"app","postgres",92,"192.168.65.1:38614",6b154bd4.5c,12,"UPDATE",2026-12-06 11:49:40 UTC,25/2,743,LOG,00000,"duration: 619.911 ms  plan:
+Query Text: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+Update on t  (cost=0.15..8.17 rows=0 width=0)
+  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+        Index Cond: (id = 2)",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:43.084 UTC,"postgres","postgres",94,"192.168.65.1:23239",6b154bd7.5e,1,"idle",2026-12-06 11:49:43 UTC,27/2,0,LOG,00000,"statement: ALTER SYSTEM SET primary_conninfo = 'host=primary-host password=secret-reload-password'",,,,,,,,,"psql","client backend",,0
+2026-12-06 11:49:43.093 UTC,,,1,,6b154bcf.1,7,,2026-12-06 11:49:35 UTC,,0,LOG,00000,"parameter ""primary_conninfo"" changed to ""host=primary-host password=secret-reload-password""",,,,,,,,,"","postmaster",,0

@@ -1,0 +1,228 @@
+2026-12-06 11:50:59.040 UTC [75] LOG:  Anweisung: SELECT * FROM t WHERE secret = 'secret-simple'
+2026-12-06 11:50:59.041 UTC [75] LOG:  duration: 0.008 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = 'secret-simple'
+	Seq Scan on t  (cost=0.00..25.88 rows=6 width=36)
+	  Filter: (secret = 'secret-simple'::text)
+2026-12-06 11:50:59.057 UTC [76] LOG:  Anweisung: DO $$ BEGIN PERFORM count(*) FROM t WHERE secret = 'secret-do-body'; END $$
+2026-12-06 11:50:59.058 UTC [76] LOG:  duration: 0.007 ms  plan:
+	Query Text: SELECT count(*) FROM t WHERE secret = 'secret-do-body'
+	Aggregate  (cost=25.89..25.90 rows=1 width=8)
+	  ->  Seq Scan on t  (cost=0.00..25.88 rows=6 width=0)
+	        Filter: (secret = 'secret-do-body'::text)
+2026-12-06 11:50:59.058 UTC [76] ZUSAMMENHANG:  SQL-Anweisung »SELECT count(*) FROM t WHERE secret = 'secret-do-body'«
+	PL/pgSQL-Funktion inline_code_block Zeile 1 bei PERFORM
+2026-12-06 11:50:59.075 UTC [77] LOG:  Anweisung: ALTER ROLE app2 PASSWORD 'secret-password'
+2026-12-06 11:50:59.093 UTC [78] LOG:  Anweisung: SELECT 'secret-error-literal'::int
+2026-12-06 11:50:59.093 UTC [78] FEHLER:  ungültige Eingabesyntax für Typ integer: »secret-error-literal« bei Zeichen 8
+2026-12-06 11:50:59.093 UTC [78] ANWEISUNG:  SELECT 'secret-error-literal'::int
+2026-12-06 11:50:59.111 UTC [79] LOG:  Dauer: 0.157 ms  Binden <unnamed>: SELECT * FROM t WHERE secret = $1 
+2026-12-06 11:50:59.111 UTC [79] DETAIL:  Parameter: $1 = 'secret-bind-unnamed'
+2026-12-06 11:50:59.111 UTC [79] LOG:  Ausführen <unnamed>: SELECT * FROM t WHERE secret = $1 
+2026-12-06 11:50:59.111 UTC [79] DETAIL:  Parameter: $1 = 'secret-bind-unnamed'
+2026-12-06 11:50:59.111 UTC [79] LOG:  duration: 0.006 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = $1 
+	Query Parameters: $1 = 'secret-bind-unnamed'
+	Seq Scan on t  (cost=0.00..25.88 rows=6 width=36)
+	  Filter: (secret = 'secret-bind-unnamed'::text)
+2026-12-06 11:50:59.131 UTC [80] LOG:  Dauer: 0.177 ms  Binden named_bind: SELECT * FROM t WHERE secret = $1 AND id > $2 
+2026-12-06 11:50:59.131 UTC [80] DETAIL:  Parameter: $1 = 'secret-bind-named', $2 = '0'
+2026-12-06 11:50:59.131 UTC [80] LOG:  Ausführen named_bind: SELECT * FROM t WHERE secret = $1 AND id > $2 
+2026-12-06 11:50:59.131 UTC [80] DETAIL:  Parameter: $1 = 'secret-bind-named', $2 = '0'
+2026-12-06 11:50:59.131 UTC [80] LOG:  duration: 0.009 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = $1 AND id > $2 
+	Query Parameters: $1 = 'secret-bind-named', $2 = '0'
+	Bitmap Heap Scan on t  (cost=7.33..23.67 rows=2 width=36)
+	  Recheck Cond: (id > 0)
+	  Filter: (secret = 'secret-bind-named'::text)
+	  ->  Bitmap Index Scan on t_pkey  (cost=0.00..7.33 rows=423 width=0)
+	        Index Cond: (id > 0)
+2026-12-06 11:50:59.148 UTC [81] LOG:  Dauer: 0.091 ms  Parsen <unnamed>: SELECT $1::int 
+2026-12-06 11:50:59.149 UTC [81] FEHLER:  ungültige Eingabesyntax für Typ integer: »secret-bind-error«
+2026-12-06 11:50:59.149 UTC [81] ZUSAMMENHANG:  unbenanntes Portal Parameter $1 = 'secret-bind-error'
+2026-12-06 11:50:59.149 UTC [81] ANWEISUNG:  SELECT $1::int 
+2026-12-06 11:50:59.157 UTC [82] LOG:  Dauer: 0.124 ms  Binden named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+2026-12-06 11:50:59.157 UTC [82] DETAIL:  Parameter: $1 = 'secret-portal-param'
+2026-12-06 11:50:59.157 UTC [82] LOG:  Ausführen named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+2026-12-06 11:50:59.157 UTC [82] DETAIL:  Parameter: $1 = 'secret-portal-param'
+2026-12-06 11:50:59.157 UTC [82] LOG:  Ausführen Fetch von named_stmt/named_portal: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+2026-12-06 11:50:59.157 UTC [82] DETAIL:  Parameter: $1 = 'secret-portal-param'
+2026-12-06 11:50:59.157 UTC [82] LOG:  duration: 0.009 ms  plan:
+	Query Text: SELECT id, secret FROM t WHERE secret <> $1 ORDER BY id
+	Query Parameters: $1 = 'secret-portal-param'
+	Index Scan using t_pkey on t  (cost=0.15..70.38 rows=1264 width=36)
+	  Filter: (secret <> 'secret-portal-param'::text)
+2026-12-06 11:50:59.173 UTC [83] LOG:  Anweisung: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';
+2026-12-06 11:50:59.174 UTC [83] LOG:  Anweisung: EXECUTE prep_text('secret-execute-arg');
+2026-12-06 11:50:59.174 UTC [83] DETAIL:  Vorbereiten: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';
+2026-12-06 11:50:59.174 UTC [83] LOG:  duration: 0.005 ms  plan:
+	Query Text: PREPARE prep_text(text) AS SELECT * FROM t WHERE secret = $1 OR secret = 'secret-prepare-literal';
+	Query Parameters: $1 = 'secret-execute-arg'
+	Seq Scan on t  (cost=0.00..29.05 rows=13 width=36)
+	  Filter: ((secret = 'secret-execute-arg'::text) OR (secret = 'secret-prepare-literal'::text))
+2026-12-06 11:50:59.192 UTC [84] LOG:  Anweisung: DECLARE shape_cursor CURSOR FOR SELECT * FROM t WHERE secret <> 'secret-cursor-literal';
+2026-12-06 11:50:59.193 UTC [84] LOG:  duration: 0.008 ms  plan:
+	Query Text: DECLARE shape_cursor CURSOR FOR SELECT * FROM t WHERE secret <> 'secret-cursor-literal';
+	Seq Scan on t  (cost=0.00..25.88 rows=1264 width=36)
+	  Filter: (secret <> 'secret-cursor-literal'::text)
+2026-12-06 11:50:59.211 UTC [85] LOG:  duration: 0.004 ms  plan:
+	Query Text: SELECT 'secret-duration-statement'
+	Result  (cost=0.00..0.01 rows=1 width=32)
+2026-12-06 11:50:59.211 UTC [85] LOG:  Dauer: 0.133 ms  Anweisung: SELECT 'secret-duration-statement'
+2026-12-06 11:50:59.230 UTC [86] LOG:  Dauer: 0.108 ms  Binden <unnamed>: SELECT $1::text 
+2026-12-06 11:50:59.230 UTC [86] DETAIL:  Parameter: $1 = 'secret-duration-bind'
+2026-12-06 11:50:59.230 UTC [86] LOG:  Dauer: 0.014 ms  Ausführen <unnamed>: SELECT $1::text 
+2026-12-06 11:50:59.230 UTC [86] DETAIL:  Parameter: $1 = 'secret-duration-bind'
+2026-12-06 11:50:59.230 UTC [86] LOG:  duration: 0.004 ms  plan:
+	Query Text: SELECT $1::text 
+	Query Parameters: $1 = 'secret-duration-bind'
+	Result  (cost=0.00..0.01 rows=1 width=32)
+2026-12-06 11:50:59.247 UTC [87] LOG:  Dauer: 0.163 ms  Anweisung: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';
+2026-12-06 11:50:59.247 UTC [87] LOG:  duration: 0.002 ms  plan:
+	Query Text: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';
+	Query Parameters: $1 = 'secret-duration-execute'
+	Result  (cost=0.00..0.01 rows=1 width=32)
+2026-12-06 11:50:59.247 UTC [87] LOG:  Dauer: 0.088 ms  Anweisung: EXECUTE prep_duration('secret-duration-execute');
+2026-12-06 11:50:59.247 UTC [87] DETAIL:  Vorbereiten: PREPARE prep_duration(text) AS SELECT $1 || 'secret-duration-prepare';
+2026-12-06 11:50:59.265 UTC [88] LOG:  Dauer: 0.122 ms  Parsen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+2026-12-06 11:50:59.265 UTC [88] LOG:  Dauer: 0.111 ms  Binden <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+2026-12-06 11:50:59.265 UTC [88] DETAIL:  Parameter: $1 = 'secret-plan-text-param'
+2026-12-06 11:50:59.265 UTC [88] LOG:  Dauer: 0.007 ms  Ausführen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+2026-12-06 11:50:59.265 UTC [88] DETAIL:  Parameter: $1 = 'secret-plan-text-param'
+2026-12-06 11:50:59.265 UTC [88] LOG:  duration: 0.005 ms  plan:
+	Query Text: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-text-literal' 
+	Query Parameters: $1 = 'secret-plan-text-param'
+	Seq Scan on public.t  (cost=0.00..29.05 rows=13 width=36)
+	  Output: id, secret
+	  Filter: ((t.secret = 'secret-plan-text-param'::text) OR (t.secret = 'secret-plan-text-literal'::text))
+2026-12-06 11:50:59.284 UTC [89] LOG:  Dauer: 0.337 ms  Parsen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' 
+2026-12-06 11:50:59.284 UTC [89] LOG:  Dauer: 0.257 ms  Binden <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' 
+2026-12-06 11:50:59.284 UTC [89] DETAIL:  Parameter: $1 = 'secret-plan-json-param'
+2026-12-06 11:50:59.284 UTC [89] LOG:  Dauer: 0.013 ms  Ausführen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' 
+2026-12-06 11:50:59.284 UTC [89] DETAIL:  Parameter: $1 = 'secret-plan-json-param'
+2026-12-06 11:50:59.284 UTC [89] LOG:  duration: 0.008 ms  plan:
+	{
+	  "Query Text": "SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-json-literal' ",
+	  "Query Parameters": "$1 = 'secret-plan-json-param'",
+	  "Plan": {
+	    "Node Type": "Seq Scan",
+	    "Parallel Aware": false,
+	    "Async Capable": false,
+	    "Relation Name": "t",
+	    "Schema": "public",
+	    "Alias": "t",
+	    "Startup Cost": 0.00,
+	    "Total Cost": 29.05,
+	    "Plan Rows": 13,
+	    "Plan Width": 36,
+	    "Output": ["id", "secret"],
+	    "Filter": "((t.secret = 'secret-plan-json-param'::text) OR (t.secret = 'secret-plan-json-literal'::text))"
+	  }
+	}
+2026-12-06 11:50:59.303 UTC [90] LOG:  Dauer: 0.153 ms  Parsen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' 
+2026-12-06 11:50:59.303 UTC [90] LOG:  Dauer: 0.131 ms  Binden <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' 
+2026-12-06 11:50:59.303 UTC [90] DETAIL:  Parameter: $1 = 'secret-plan-xml-param'
+2026-12-06 11:50:59.303 UTC [90] LOG:  Dauer: 0.007 ms  Ausführen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' 
+2026-12-06 11:50:59.303 UTC [90] DETAIL:  Parameter: $1 = 'secret-plan-xml-param'
+2026-12-06 11:50:59.303 UTC [90] LOG:  duration: 0.005 ms  plan:
+	<explain xmlns="http://www.postgresql.org/2009/explain">
+	  <Query-Text>SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-xml-literal' </Query-Text>
+	  <Query-Parameters>$1 = 'secret-plan-xml-param'</Query-Parameters>
+	  <Plan>
+	    <Node-Type>Seq Scan</Node-Type>
+	    <Parallel-Aware>false</Parallel-Aware>
+	    <Async-Capable>false</Async-Capable>
+	    <Relation-Name>t</Relation-Name>
+	    <Schema>public</Schema>
+	    <Alias>t</Alias>
+	    <Startup-Cost>0.00</Startup-Cost>
+	    <Total-Cost>29.05</Total-Cost>
+	    <Plan-Rows>13</Plan-Rows>
+	    <Plan-Width>36</Plan-Width>
+	    <Output>
+	      <Item>id</Item>
+	      <Item>secret</Item>
+	    </Output>
+	    <Filter>((t.secret = 'secret-plan-xml-param'::text) OR (t.secret = 'secret-plan-xml-literal'::text))</Filter>
+	  </Plan>
+	</explain>
+2026-12-06 11:50:59.319 UTC [91] LOG:  Dauer: 0.121 ms  Parsen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' 
+2026-12-06 11:50:59.319 UTC [91] LOG:  Dauer: 0.132 ms  Binden <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' 
+2026-12-06 11:50:59.319 UTC [91] DETAIL:  Parameter: $1 = 'secret-plan-yaml-param'
+2026-12-06 11:50:59.320 UTC [91] LOG:  Dauer: 0.011 ms  Ausführen <unnamed>: SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' 
+2026-12-06 11:50:59.320 UTC [91] DETAIL:  Parameter: $1 = 'secret-plan-yaml-param'
+2026-12-06 11:50:59.320 UTC [91] LOG:  duration: 0.008 ms  plan:
+	Query Text: "SELECT * FROM t WHERE secret = $1 OR secret = 'secret-plan-yaml-literal' "
+	Query Parameters: "$1 = 'secret-plan-yaml-param'"
+	Plan: 
+	  Node Type: "Seq Scan"
+	  Parallel Aware: false
+	  Async Capable: false
+	  Relation Name: "t"
+	  Schema: "public"
+	  Alias: "t"
+	  Startup Cost: 0.00
+	  Total Cost: 29.05
+	  Plan Rows: 13
+	  Plan Width: 36
+	  Output: 
+	    - "id"
+	    - "secret"
+	  Filter: "((t.secret = 'secret-plan-yaml-param'::text) OR (t.secret = 'secret-plan-yaml-literal'::text))"
+2026-12-06 11:50:59.339 UTC [92] LOG:  Anweisung: DO $$ BEGIN RAISE LOG 'raised %', 'shown-raise-log'; RAISE WARNING 'raised %', 'shown-raise-warning'; END $$
+2026-12-06 11:50:59.340 UTC [92] LOG:  raised shown-raise-log
+2026-12-06 11:50:59.340 UTC [92] ZUSAMMENHANG:  PL/pgSQL-Funktion inline_code_block Zeile 1 bei RAISE
+2026-12-06 11:50:59.340 UTC [92] ANWEISUNG:  DO $$ BEGIN RAISE LOG 'raised %', 'shown-raise-log'; RAISE WARNING 'raised %', 'shown-raise-warning'; END $$
+2026-12-06 11:50:59.340 UTC [92] WARNUNG:  raised shown-raise-warning
+2026-12-06 11:50:59.340 UTC [92] ZUSAMMENHANG:  PL/pgSQL-Funktion inline_code_block Zeile 1 bei RAISE
+2026-12-06 11:50:59.356 UTC [93] LOG:  Anweisung: UPDATE t SET secret = 'secret-holder' WHERE id = 1
+2026-12-06 11:50:59.356 UTC [93] LOG:  duration: 0.019 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-holder' WHERE id = 1
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 1)
+2026-12-06 11:50:59.892 UTC [94] LOG:  Anweisung: UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+2026-12-06 11:51:00.195 UTC [94] LOG:  Prozess 94 wartet immer noch auf ShareLock-Sperre auf Transaktion 741 nach 301,679 ms
+2026-12-06 11:51:00.195 UTC [94] DETAIL:  Process holding the lock: 93. Wait queue: 94.
+2026-12-06 11:51:00.195 UTC [94] ZUSAMMENHANG:  beim Aktualisieren von Tupel (0,1) in Relation »t«
+2026-12-06 11:51:00.195 UTC [94] ANWEISUNG:  UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+2026-12-06 11:51:00.864 UTC [94] LOG:  Prozess 94 erlangte ShareLock-Sperre auf Transaktion 741 nach 970,740 ms
+2026-12-06 11:51:00.864 UTC [94] ZUSAMMENHANG:  beim Aktualisieren von Tupel (0,1) in Relation »t«
+2026-12-06 11:51:00.864 UTC [94] ANWEISUNG:  UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+2026-12-06 11:51:00.864 UTC [94] LOG:  duration: 971.051 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-waiter' WHERE id = 1
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 1)
+2026-12-06 11:51:02.436 UTC [95] LOG:  Anweisung: UPDATE t SET secret = 'secret-dl-one' WHERE id = 1
+2026-12-06 11:51:02.437 UTC [95] LOG:  duration: 0.084 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-dl-one' WHERE id = 1
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 1)
+2026-12-06 11:51:02.727 UTC [96] LOG:  Anweisung: UPDATE t SET secret = 'secret-dl-two' WHERE id = 2
+2026-12-06 11:51:02.727 UTC [96] LOG:  duration: 0.026 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-dl-two' WHERE id = 2
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 2)
+2026-12-06 11:51:03.447 UTC [95] LOG:  Anweisung: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+2026-12-06 11:51:03.732 UTC [96] LOG:  Anweisung: UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+2026-12-06 11:51:03.749 UTC [95] LOG:  Prozess 95 hat Verklemmung festgestellt beim Warten auf ShareLock-Sperre auf Transaktion 744 nach 302,011 ms
+2026-12-06 11:51:03.749 UTC [95] DETAIL:  Process holding the lock: 96. Wait queue: .
+2026-12-06 11:51:03.749 UTC [95] ZUSAMMENHANG:  beim Aktualisieren von Tupel (0,2) in Relation »t«
+2026-12-06 11:51:03.749 UTC [95] ANWEISUNG:  UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+2026-12-06 11:51:03.750 UTC [95] FEHLER:  Verklemmung (Deadlock) entdeckt
+2026-12-06 11:51:03.750 UTC [95] DETAIL:  Prozess 95 wartet auf ShareLock-Sperre auf Transaktion 744; blockiert von Prozess 96.
+	Prozess 96 wartet auf ShareLock-Sperre auf Transaktion 743; blockiert von Prozess 95.
+	Prozess 95: UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+	Prozess 96: UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+2026-12-06 11:51:03.750 UTC [95] TIPP:  Einzelheiten zur Anfrage finden Sie im Serverlog.
+2026-12-06 11:51:03.750 UTC [95] ZUSAMMENHANG:  beim Aktualisieren von Tupel (0,2) in Relation »t«
+2026-12-06 11:51:03.750 UTC [95] ANWEISUNG:  UPDATE t SET secret = 'secret-dl-one' WHERE id = 2
+2026-12-06 11:51:03.750 UTC [96] LOG:  duration: 17.581 ms  plan:
+	Query Text: UPDATE t SET secret = 'secret-dl-two' WHERE id = 1
+	Update on t  (cost=0.15..8.17 rows=0 width=0)
+	  ->  Index Scan using t_pkey on t  (cost=0.15..8.17 rows=1 width=38)
+	        Index Cond: (id = 1)
+2026-12-06 11:51:04.808 UTC [97] LOG:  Anweisung: ALTER SYSTEM SET primary_conninfo = 'host=primary-host password=secret-reload-password'
+2026-12-06 11:51:04.811 UTC [1] LOG:  Parameter »primary_conninfo« auf »host=primary-host password=secret-reload-password« gesetzt
