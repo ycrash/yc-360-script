@@ -262,8 +262,13 @@ The goldens:
   because it is a cluster GUC rather than a per-slot property, so a fixture
   showing one populated cell beside an empty one would depict something the
   server cannot produce.
-  The block carries **22 columns on every supported version**, the last six read
-  through `to_jsonb(s) ->> '...'` because 16, 17 and 18 each added some of them.
+  The block carries **23 columns on every supported version**, the last seven
+  read through `to_jsonb(s) ->> '...'` because 16, 17, 18 and 19 each added some
+  of them. The last, `slotsync_skip_reason` (19), says why the last sync of a
+  slot to a standby was skipped; the fixture's slots are 18's (the capture line's
+  `engine_version=170004` is the value every golden's fake reports), so it is
+  empty and not in `optional_columns=`. It is an added column, so `v=` did not
+  change.
   `retained_bytes`, beside `restart_lsn`, is the one column the view doesn't have:
   the WAL each slot holds back, measured against the current WAL position, or on a
   standby against the greater of the WAL received and the WAL replayed, because
@@ -271,7 +276,7 @@ The goldens:
   `restart_lsn` against the sender's `sent_lsn` in the same sample, and the
   abandoned logical slot's grows every sample, which is the urgency
   `active=false` alone can't show.
-  `optional_columns=` in the header is which of the six the *server* has, read
+  `optional_columns=` in the header is which of the seven the *server* has, read
   from `pg_attribute` in the same statement — not which are populated:
   `conflicting` is empty on the physical slot because it does not apply, and
   listed in the header because PostgreSQL 18 has the column. That distinction is
@@ -279,9 +284,10 @@ The goldens:
   does not have this column* from *this column does not apply here*.
 - `pg_replication_pre16.txt` — the same capture against 14 or 15, and the pair is
   the contract. **Exactly one structural difference is permitted**: the absent
-  `optional_columns=` key. The column header is identical and the last six cells
-  are empty, because the extraction yields NULL on a server without the column
-  rather than raising, which is what lets one statement cover all five versions.
+  `optional_columns=` key. The column header is identical and the last seven
+  cells are empty, because the extraction yields NULL on a server without the
+  column rather than raising, which is what lets one statement cover every
+  version.
   The key is *absent* rather than empty: `string_agg` over no matching rows is
   NULL, and a NULL header value is never written.
 - `pg_replication_none.txt` — a standalone server. Three samples of two

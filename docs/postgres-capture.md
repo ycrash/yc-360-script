@@ -700,6 +700,10 @@ closing one:
   restarts, the WAL received is behind what it has already replayed until the
   primary writes again, and there is none until it streams. On a primary and a
   standby alike, the column is empty only for a slot with no `restart_lsn`.
+  The slots carry the view's columns up to PostgreSQL 19's
+  `slotsync_skip_reason`, why the last sync of a slot to a standby was skipped.
+  A column the server is too old to have is empty, and on a block with slots
+  `optional_columns=` names the ones it has.
 - `pg_nondefault_settings.txt` — every setting not at its built-in default, with
   passwords replaced (see *What leaves the database*).
 - `pg_memory.txt` — `pg_shmem_allocations`, the server's shared memory by

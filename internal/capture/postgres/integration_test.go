@@ -2801,7 +2801,7 @@ var matrixOptionalColumns = map[int]string{
 	16: "conflicting",
 	17: "conflicting,failover,inactive_since,invalidation_reason,synced",
 	18: "conflicting,failover,inactive_since,invalidation_reason,synced,two_phase_at",
-	19: "conflicting,failover,inactive_since,invalidation_reason,synced,two_phase_at",
+	19: "conflicting,failover,inactive_since,invalidation_reason,slotsync_skip_reason,synced,two_phase_at",
 }
 
 func matrixSuperuser(t *testing.T) matrixRole {
@@ -3046,20 +3046,13 @@ var matrixSenderViewColumns = []string{
 	"sync_priority", "sync_state", "reply_time",
 }
 
-// matrixSlotColumnsNotTaken lists the columns a version's pg_replication_slots has that the
-// capture does not take yet. Each entry is a choice made on purpose, not a column gone unnoticed.
-var matrixSlotColumnsNotTaken = map[int][]string{
-	19: {"slotsync_skip_reason"},
-}
-
 func matrixSlotViewColumns(server matrixServer) []string {
-	columns := slices.Clone(stableSlotColumns)
-
-	if optional := matrixOptionalColumns[server.major]; optional != "" {
-		columns = append(columns, strings.Split(optional, ",")...)
+	optional := matrixOptionalColumns[server.major]
+	if optional == "" {
+		return stableSlotColumns
 	}
 
-	return append(columns, matrixSlotColumnsNotTaken[server.major]...)
+	return append(slices.Clone(stableSlotColumns), strings.Split(optional, ",")...)
 }
 
 const matrixViewColumnsSQL = `SELECT attname::text FROM pg_catalog.pg_attribute
@@ -3163,7 +3156,7 @@ func assertMatrixOptionalColumns(t *testing.T, block capacityMatrixBlock, server
 		"pg_replication_slots needs no grant, and the to_jsonb extraction of a column the "+
 			"server does not have yields NULL rather than raising")
 	assert.Equal(t, slotColumns, block.columns,
-		"21 columns on every version, which is the whole point of the union")
+		"the same columns on every version, which is the whole point of the union")
 
 	want, known := matrixOptionalColumns[server.major]
 	require.True(t, known, "pg%d has no expected optional set recorded", server.major)
@@ -3177,8 +3170,8 @@ func assertMatrixOptionalColumns(t *testing.T, block capacityMatrixBlock, server
 	}
 
 	assert.Contains(t, block.rawHead, "optional_columns="+want+" ",
-		"exactly the columns this version has - a new one in PostgreSQL 19 fails here rather "+
-			"than passing silently")
+		"exactly the columns this version has that the capture reads; a column the view gains "+
+			"is caught by assertMatrixViewColumns")
 }
 
 func assertMatrixSlotsRoundTrip(t *testing.T, block capacityMatrixBlock) {
