@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,9 +31,8 @@ func StartServer(t *testing.T, dir string, opts fakeserver.Options) *fakeserver.
 }
 
 // StartServerForContainers starts the fake where yc inside a container started with
-// ContainerHostOption reaches it, and returns that URL as the container sees it.
-// Docker Desktop forwards to this machine's loopback; elsewhere the fake listens on
-// every address, since the container reaches the host through Docker's bridge.
+// ContainerHostOption reaches it, on HostAddress, and returns that URL as the container
+// sees it.
 func StartServerForContainers(t *testing.T, dir string, opts fakeserver.Options) (*fakeserver.Server, string) {
 	t.Helper()
 
@@ -45,12 +43,7 @@ func StartServerForContainers(t *testing.T, dir string, opts fakeserver.Options)
 		t.Fatal(err)
 	}
 
-	bind := "0.0.0.0:0"
-	if runtime.GOOS == "darwin" {
-		bind = "127.0.0.1:0"
-	}
-
-	ln, err := net.Listen("tcp", bind)
+	ln, err := net.Listen("tcp", net.JoinHostPort(HostAddress(t), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}

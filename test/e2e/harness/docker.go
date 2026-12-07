@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -114,4 +115,32 @@ func FreePort(t *testing.T) int {
 	defer ln.Close()
 
 	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// HostAddress is the address on this machine that a container started with
+// ContainerHostOption reaches as host.docker.internal: the loopback, which Docker
+// Desktop forwards to, or on Linux the gateway of Docker's default bridge. A server for
+// containers listens there, and a container's port is published there.
+func HostAddress(t *testing.T) string {
+	t.Helper()
+
+	if runtime.GOOS == "darwin" {
+		return "127.0.0.1"
+	}
+
+	out, err := exec.Command("docker", "network", "inspect", "bridge",
+		"--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}").CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker network inspect bridge: %v\n%s", err, out)
+	}
+
+	for _, field := range strings.Fields(string(out)) {
+		if ip := net.ParseIP(field); ip != nil && ip.To4() != nil {
+			return field
+		}
+	}
+
+	t.Fatalf("Docker's default bridge has no IPv4 gateway: %q", out)
+
+	return ""
 }

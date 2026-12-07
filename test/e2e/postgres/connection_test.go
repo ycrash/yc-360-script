@@ -18,7 +18,7 @@ func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	dir := harness.TestDir(t)
 	srv := harness.StartServer(t, dir, serverOptions())
 	port := harness.FreePort(t)
-	config := writeConfig(t, dir, port, target{where: fromThisMachine})
+	config := writeConfig(t, dir, "127.0.0.1", port, "")
 
 	res := harness.Run(t, harness.Command{
 		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, srv.URL(), srv.APIKey()),
@@ -42,12 +42,11 @@ func TestAWrongPasswordIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	db := startDatabase(t, dir, databaseOptions{})
 	opts := serverOptions()
 	opts.Secrets = append(opts.Secrets, "not-the-password")
-	srv := harness.StartServer(t, dir, opts)
-	config := db.config(t, dir, target{where: fromThisMachine})
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	config := db.config(t, dir, target{where: fromAnotherMachine})
 
-	res := harness.Run(t, harness.Command{
-		Bin: yc, Dir: dir, Env: []string{"YC_PG_PASSWORD=not-the-password"}, Args: captureArgs(config, srv.URL(), srv.APIKey()),
-	})
+	res := startAgentElsewhere(t, dir, "YC_PG_PASSWORD=not-the-password",
+		captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	assert.Contains(t, res.Console,

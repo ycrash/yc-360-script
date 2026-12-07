@@ -39,8 +39,9 @@ func serverOptions() fakeserver.Options {
 // pg_monitor.
 type database struct {
 	container *harness.Container
-	// port is where the database listens on this machine's loopback. It is fixed, so it
-	// stays the same when the container is stopped and started again.
+	// port is where the database's port is published on this machine, at
+	// harness.HostAddress. It is fixed, so it stays the same when the container is
+	// stopped and started again.
 	port int
 }
 
@@ -61,7 +62,7 @@ func startDatabase(t *testing.T, dir string, opts databaseOptions) *database {
 	d := &database{port: harness.FreePort(t)}
 
 	dockerOptions := append([]string{
-		"-p", fmt.Sprintf("127.0.0.1:%d:5432", d.port),
+		"-p", fmt.Sprintf("%s:%d:5432", harness.HostAddress(t), d.port),
 		"-e", "POSTGRES_PASSWORD=" + superPassword,
 	}, opts.DockerOptions...)
 	command := append([]string{
@@ -101,8 +102,9 @@ func (d *database) exec(t *testing.T, statement string) string {
 type place int
 
 const (
-	// fromThisMachine is another machine than the database's: the published port.
-	fromThisMachine place = iota
+	// fromAnotherMachine is a container of its own (startAgentElsewhere), which reaches
+	// the database through its published port.
+	fromAnotherMachine place = iota
 	// onTheHost is inside the database's container.
 	onTheHost
 )
@@ -114,24 +116,27 @@ type target struct {
 	captureDuration string
 }
 
-// config writes db.yaml into dir, readable by its owner alone, naming d as seen from
-// tg.where, with options added under options:, and returns its name.
+// config writes db.yaml into dir naming d as seen from tg.where, with options added
+// under options:, and returns its name.
 func (d *database) config(t *testing.T, dir string, tg target, options ...string) string {
 	t.Helper()
 
-	return writeConfig(t, dir, d.port, tg, options...)
-}
-
-// writeConfig writes db.yaml for a database at port on this machine's loopback.
-func writeConfig(t *testing.T, dir string, port int, tg target, options ...string) string {
-	t.Helper()
-
+	host, port := "host.docker.internal", d.port
 	if tg.where == onTheHost {
-		port = 5432
+		host, port = "127.0.0.1", 5432
 	}
 
-	if tg.captureDuration == "" {
-		tg.captureDuration = "30s"
+	return writeConfig(t, dir, host, port, tg.captureDuration, options...)
+}
+
+// writeConfig writes db.yaml into dir, readable by its owner alone, for a database at
+// host and port, with options added under options:, and returns its name. A one-shot
+// capture's window is captureDuration, or 30s when empty.
+func writeConfig(t *testing.T, dir, host string, port int, captureDuration string, options ...string) string {
+	t.Helper()
+
+	if captureDuration == "" {
+		captureDuration = "30s"
 	}
 
 	var b strings.Builder
@@ -144,7 +149,7 @@ func writeConfig(t *testing.T, dir string, port int, tg target, options ...strin
 
 	fmt.Fprintf(&b, `  postgres:
     - id: %s
-      host: 127.0.0.1
+      host: %s
       port: %d
       database: postgres
       username: %s
@@ -153,7 +158,7 @@ func writeConfig(t *testing.T, dir string, port int, tg target, options ...strin
         enabled: false
       captureDuration: %s
       frequency: 10s
-`, targetID, port, monitorUser, tg.captureDuration)
+`, targetID, host, port, monitorUser, captureDuration)
 
 	if err := os.WriteFile(filepath.Join(dir, "db.yaml"), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
@@ -188,10 +193,11 @@ var files = map[string]string{
 var logFiles = []string{"pgDeadlocks", "pgTimeouts", "pgCheckpointLog"}
 
 // databaseUploads is what a one-shot capture from another machine sends to
-// /ycrash-receiver, each once: the database's files, the run's metadata and ping,
-// and the agent's own log.
+// /ycrash-receiver, each once: the database's files, the run's metadata and the agent's
+// own log. The database's image, which the agent runs in from another machine too, has
+// no ping, so none is sent.
 func databaseUploads() map[string]int {
-	want := map[string]int{"meta": 1, "ping": 1, "agentlog": 1}
+	want := map[string]int{"meta": 1, "agentlog": 1}
 	for dt := range files {
 		want[dt] = 1
 	}
@@ -213,4 +219,20 @@ func requireSummaries(t *testing.T, console string) {
 			t.Errorf("the console has no summary line for %s", file)
 		}
 	}
+}
+
+// startAgentElsewhere starts yc with args in a container of its own, as on another
+// machine than the database's: it sees none of the database's processes, as it would on
+// any Linux machine that runs the database's container, and reaches the database through
+// its published port and a fake started with StartServerForContainers. The container
+// runs the database's image with no server in it.
+func startAgentElsewhere(t *testing.T, dir string, env string, args []string) *harness.Agent {
+	t.Helper()
+
+	client := harness.StartContainer(t, dir, postgresImage,
+		[]string{harness.ContainerHostOption, "--entrypoint", "sleep"}, "infinity")
+
+	return harness.StartInContainer(t, client.Name, harness.Command{
+		Bin: ycLinux, Dir: dir, Env: []string{env}, Args: args,
+	})
 }

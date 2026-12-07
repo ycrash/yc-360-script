@@ -26,12 +26,10 @@ func TestCaptureFromAnotherMachineUploadsEveryFile(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	db := startDatabase(t, dir, databaseOptions{})
-	srv := harness.StartServer(t, dir, serverOptions())
-	config := db.config(t, dir, target{where: fromThisMachine})
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine})
 
-	res := harness.Run(t, harness.Command{
-		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, srv.URL(), srv.APIKey()),
-	})
+	res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
@@ -65,9 +63,7 @@ func TestCaptureOnTheDatabaseHostAddsTheLogAndHostFiles(t *testing.T) {
 	assert.Contains(t, res.Console, "Confirmed this machine runs the database", "the console")
 	requireSummaries(t, res.Console)
 
-	// The database's image has no ping, so its capture sends none.
 	want := databaseUploads()
-	delete(want, "ping")
 	for _, dt := range []string{"top", "ps", "vmstat", "ns", "df", "dmesg", "kernel"} {
 		want[dt] = 1
 	}
@@ -93,14 +89,13 @@ func TestOnlyCaptureKeepsTheCaptureInABundleAndSendsNothing(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	db := startDatabase(t, dir, databaseOptions{})
-	srv := harness.StartServer(t, dir, serverOptions())
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	run := filepath.Join(dir, "run")
 	require.NoError(t, os.Mkdir(run, 0o700))
-	config := db.config(t, run, target{where: fromThisMachine})
+	config := db.config(t, run, target{where: fromAnotherMachine})
 
-	res := harness.Run(t, harness.Command{
-		Bin: yc, Dir: run, Env: []string{passwordEnv}, Args: append(captureArgs(config, srv.URL(), srv.APIKey()), "-onlyCapture"),
-	})
+	res := startAgentElsewhere(t, run, passwordEnv,
+		append(captureArgs(config, server, srv.APIKey()), "-onlyCapture")).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	assert.Empty(t, srv.Requests(), "requests to the server")
@@ -118,12 +113,10 @@ func TestStoppingACaptureEarlySendsWhatItHas(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	db := startDatabase(t, dir, databaseOptions{})
-	srv := harness.StartServer(t, dir, serverOptions())
-	config := db.config(t, dir, target{where: fromThisMachine, captureDuration: "5m"})
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine, captureDuration: "5m"})
 
-	agent := harness.Start(t, harness.Command{
-		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, srv.URL(), srv.APIKey()),
-	})
+	agent := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey()))
 	agent.WaitForConsole(t, "Host capture skipped", time.Minute)
 
 	res := agent.Stop(t, syscall.SIGINT)

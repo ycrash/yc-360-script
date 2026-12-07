@@ -71,14 +71,15 @@ func TestMonitoringSendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	db := startDatabase(t, dir, databaseOptions{})
-	srv := harness.StartServer(t, dir, serverOptions())
-	config := db.config(t, dir, target{where: fromThisMachine}, "m3Frequency: 40s")
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := harness.Start(t, harness.Command{
-		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: monitorArgs(config, srv.URL(), srv.APIKey()),
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+
+	// A cycle ends with its /m3-fin, after its sample.
+	harness.WaitUntil(t, 3*period, "two cycles", func() bool {
+		return len(harness.RequestsTo(srv, fakeserver.M3Fin)) >= 2
 	})
-
-	harness.WaitUntil(t, 3*period, "two samples", func() bool { return len(samples(srv)) >= 2 })
 
 	signalled := time.Now()
 	res := agent.Stop(t, syscall.SIGTERM)
@@ -109,12 +110,10 @@ func TestMonitoringContinuesThroughADatabaseRestart(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	db := startDatabase(t, dir, databaseOptions{})
-	srv := harness.StartServer(t, dir, serverOptions())
-	config := db.config(t, dir, target{where: fromThisMachine}, "m3Frequency: 40s")
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := harness.Start(t, harness.Command{
-		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: monitorArgs(config, srv.URL(), srv.APIKey()),
-	})
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 	db.container.Stop(t)
@@ -142,7 +141,7 @@ func TestMonitoringContinuesThroughADatabaseRestart(t *testing.T) {
 
 	assert.Equal(t, "complete", statusOf(t, sent[down]), "the status of the first sample after the restart")
 	assert.Contains(t, res.Console,
-		fmt.Sprintf("PostgreSQL connection failed: nothing is accepting connections at 127.0.0.1:%d.", db.port),
+		fmt.Sprintf("PostgreSQL connection failed: nothing is accepting connections at host.docker.internal:%d.", db.port),
 		"the console")
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)

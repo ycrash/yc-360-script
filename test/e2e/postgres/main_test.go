@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	// yc is the agent run on this machine, as from another machine than the database's.
+	// yc is the agent run on this machine, for the tests that reach no database.
 	yc string
-	// ycLinux is the agent run inside the database's container, as on its host.
+	// ycLinux is the agent run in a container: the database's, as on its host, or one of
+	// its own, as on another machine.
 	ycLinux string
 )
 
