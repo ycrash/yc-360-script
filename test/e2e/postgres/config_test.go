@@ -18,7 +18,7 @@ func TestAConfigOthersCanReadIsRefused(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	srv := harness.StartServer(t, dir, serverOptions())
-	config := writeConfig(t, dir, "127.0.0.1", harness.FreePort(t), "")
+	config := writeConfig(t, dir, configFile{host: "127.0.0.1", port: harness.FreePort(t)})
 	require.NoError(t, os.Chmod(filepath.Join(dir, config), 0o644))
 
 	res := harness.Run(t, harness.Command{
@@ -36,7 +36,7 @@ func TestAnM3FrequencyBelow40sIsRefused(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	srv := harness.StartServer(t, dir, serverOptions())
-	config := writeConfig(t, dir, "127.0.0.1", harness.FreePort(t), "", "m3Frequency: 20s")
+	config := writeConfig(t, dir, configFile{host: "127.0.0.1", port: harness.FreePort(t)}, "m3Frequency: 20s")
 
 	res := harness.Run(t, harness.Command{
 		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: append(captureArgs(config, srv.URL(), srv.APIKey()), "-m3"),

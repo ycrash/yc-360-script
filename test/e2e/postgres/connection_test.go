@@ -18,7 +18,7 @@ func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	dir := harness.TestDir(t)
 	srv := harness.StartServer(t, dir, serverOptions())
 	port := harness.FreePort(t)
-	config := writeConfig(t, dir, "127.0.0.1", port, "")
+	config := writeConfig(t, dir, configFile{host: "127.0.0.1", port: port})
 
 	res := harness.Run(t, harness.Command{
 		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, srv.URL(), srv.APIKey()),

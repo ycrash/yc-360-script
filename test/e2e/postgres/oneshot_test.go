@@ -63,11 +63,7 @@ func TestCaptureOnTheDatabaseHostAddsTheLogAndHostFiles(t *testing.T) {
 	assert.Contains(t, res.Console, "Confirmed this machine runs the database", "the console")
 	requireSummaries(t, res.Console)
 
-	want := databaseUploads()
-	for _, dt := range []string{"top", "ps", "vmstat", "ns", "df", "dmesg", "kernel"} {
-		want[dt] = 1
-	}
-	assert.Equal(t, want, harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
+	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "agent_on_db_host,yes",
 		"pg_metadata.txt as the server received it")
@@ -114,7 +110,7 @@ func TestStoppingACaptureEarlySendsWhatItHas(t *testing.T) {
 	dir := harness.TestDir(t)
 	db := startDatabase(t, dir, databaseOptions{})
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
-	config := db.config(t, dir, target{where: fromAnotherMachine, captureDuration: "5m"})
+	config := db.config(t, dir, target{where: fromAnotherMachine, configFile: configFile{captureDuration: "5m"}})
 
 	agent := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey()))
 	agent.WaitForConsole(t, "Host capture skipped", time.Minute)

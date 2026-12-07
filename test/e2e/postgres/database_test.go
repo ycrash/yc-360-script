@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/dbfaults"
 	"yc-agent/internal/fakeserver"
 	"yc-agent/test/e2e/harness"
 )
@@ -90,6 +93,28 @@ func (d *database) waitReady(t *testing.T) {
 	})
 }
 
+// faults opens a fault injector on d, connecting from this machine as the superuser; it
+// logs each event, with its time, to faults.log in dir.
+func (d *database) faults(t *testing.T, dir string) *dbfaults.Injector {
+	t.Helper()
+
+	log, err := os.Create(filepath.Join(dir, "faults.log"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = log.Close() })
+
+	f, err := dbfaults.Open(t.Context(), dbfaults.Target{
+		Host: harness.HostAddress(t), Port: d.port, User: "postgres", Password: superPassword,
+	}, dbfaults.Options{Disposable: true, Log: log})
+	require.NoError(t, err)
+	t.Cleanup(f.Close)
+
+	return f
+}
+
+// logStartMargin is how long a test waits, after the agent's connections are open, for
+// its log tails to have opened at the log's end, before logging what they must copy.
+const logStartMargin = 5 * time.Second
+
 // exec runs a statement as the superuser and returns its output.
 func (d *database) exec(t *testing.T, statement string) string {
 	t.Helper()
@@ -109,11 +134,11 @@ const (
 	onTheHost
 )
 
-// target is what a config says about the database besides its fixed settings.
+// target is what a config says about the database: where the agent runs, and the
+// settings a test changes.
 type target struct {
 	where place
-	// captureDuration is a full capture's window; 30s when empty.
-	captureDuration string
+	configFile
 }
 
 // config writes db.yaml into dir naming d as seen from tg.where, with options added
@@ -121,22 +146,49 @@ type target struct {
 func (d *database) config(t *testing.T, dir string, tg target, options ...string) string {
 	t.Helper()
 
-	host, port := "host.docker.internal", d.port
+	c := tg.configFile
+	c.host, c.port = "host.docker.internal", d.port
+
 	if tg.where == onTheHost {
-		host, port = "127.0.0.1", 5432
+		c.host, c.port = "127.0.0.1", 5432
 	}
 
-	return writeConfig(t, dir, host, port, tg.captureDuration, options...)
+	return writeConfig(t, dir, c, options...)
 }
 
-// writeConfig writes db.yaml into dir, readable by its owner alone, for a database at
-// host and port, with options added under options:, and returns its name. A one-shot
-// capture's window is captureDuration, or 30s when empty.
-func writeConfig(t *testing.T, dir, host string, port int, captureDuration string, options ...string) string {
+// configFile is what a test's db.yaml says about the database.
+type configFile struct {
+	host string
+	port int
+	// database is postgres when empty.
+	database string
+	// user is the monitoring role when empty; its password is ${YC_PG_PASSWORD}.
+	user string
+	// tls are the lines under the target's tls: key; enabled: false when empty.
+	tls []string
+	// captureDuration is a one-shot capture's window; 30s when empty.
+	captureDuration string
+}
+
+// writeConfig writes db.yaml into dir, readable by its owner alone, for the database c
+// names, with options added under options:, and returns its name.
+func writeConfig(t *testing.T, dir string, c configFile, options ...string) string {
 	t.Helper()
 
-	if captureDuration == "" {
-		captureDuration = "30s"
+	if c.database == "" {
+		c.database = "postgres"
+	}
+
+	if c.user == "" {
+		c.user = monitorUser
+	}
+
+	if len(c.tls) == 0 {
+		c.tls = []string{"enabled: false"}
+	}
+
+	if c.captureDuration == "" {
+		c.captureDuration = "30s"
 	}
 
 	var b strings.Builder
@@ -151,14 +203,17 @@ func writeConfig(t *testing.T, dir, host string, port int, captureDuration strin
     - id: %s
       host: %s
       port: %d
-      database: postgres
+      database: %s
       username: %s
       password: ${YC_PG_PASSWORD}
       tls:
-        enabled: false
-      captureDuration: %s
-      frequency: 10s
-`, targetID, host, port, monitorUser, captureDuration)
+`, targetID, c.host, c.port, c.database, c.user)
+
+	for _, line := range c.tls {
+		b.WriteString("        " + line + "\n")
+	}
+
+	fmt.Fprintf(&b, "      captureDuration: %s\n      frequency: 10s\n", c.captureDuration)
 
 	if err := os.WriteFile(filepath.Join(dir, "db.yaml"), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
@@ -199,6 +254,17 @@ var logFiles = []string{"pgDeadlocks", "pgTimeouts", "pgCheckpointLog"}
 func databaseUploads() map[string]int {
 	want := map[string]int{"meta": 1, "agentlog": 1}
 	for dt := range files {
+		want[dt] = 1
+	}
+
+	return want
+}
+
+// hostUploads is what a one-shot capture on the database's host sends besides
+// databaseUploads: the host's files.
+func hostUploads() map[string]int {
+	want := databaseUploads()
+	for _, dt := range []string{"top", "ps", "vmstat", "ns", "df", "dmesg", "kernel"} {
 		want[dt] = 1
 	}
 
