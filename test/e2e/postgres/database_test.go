@@ -169,6 +169,9 @@ type configFile struct {
 	user string
 	// tls are the lines under the target's tls: key; enabled: false when empty.
 	tls []string
+	// noTLSKey leaves the tls: key out, as a user who never wrote one: the agent then
+	// encrypts without verifying.
+	noTLSKey bool
 	// captureDuration is a one-shot capture's window; 30s when empty.
 	captureDuration string
 }
@@ -209,11 +212,14 @@ func writeConfig(t *testing.T, dir string, c configFile, options ...string) stri
       database: %s
       username: %s
       password: ${YC_PG_PASSWORD}
-      tls:
 `, targetID, c.host, c.port, c.database, c.user)
 
-	for _, line := range c.tls {
-		b.WriteString("        " + line + "\n")
+	if !c.noTLSKey {
+		b.WriteString("      tls:\n")
+
+		for _, line := range c.tls {
+			b.WriteString("        " + line + "\n")
+		}
 	}
 
 	fmt.Fprintf(&b, "      captureDuration: %s\n      frequency: 10s\n", c.captureDuration)

@@ -5,11 +5,14 @@ package postgres
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"yc-agent/internal/fakeserver"
 	"yc-agent/test/e2e/harness"
 )
 
@@ -46,4 +49,144 @@ func TestAnM3FrequencyBelow40sIsRefused(t *testing.T) {
 	assert.Contains(t, res.Console, "20s is too short an m3Frequency for database monitoring", "the console")
 	assert.Contains(t, res.Console, "set m3Frequency: 1m", "the console")
 	assert.Empty(t, srv.Requests(), "requests to the server")
+}
+
+// goodConfig is a database config the agent accepts; each mistake changes one thing in it.
+const goodConfig = `version: "1"
+options:
+  postgres:
+    - id: e2e-db
+      host: 127.0.0.1
+      port: 5432
+      username: yc_monitor
+      password: ${YC_PG_PASSWORD}
+      tls:
+        enabled: false
+      captureDuration: 30s
+`
+
+func TestConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
+	t.Parallel()
+
+	apiPort := strconv.Itoa(harness.FreePort(t))
+
+	tests := []struct {
+		name string
+		// old and new change goodConfig.
+		old, new string
+		args     []string
+		// want is what the refusal says.
+		want []string
+		// afterStartup is a refusal that comes after the agent's startup call to the
+		// server, its only request.
+		afterStartup bool
+	}{
+		{
+			name: "sslmode",
+			old:  "      tls:\n        enabled: false\n", new: "      sslmode: disable\n",
+			want: []string{"postgres.sslmode is no longer accepted - use the tls: block: sslmode: disable is tls: {enabled: false}"},
+		},
+		{
+			name: "a misspelled key",
+			old:  "captureDuration:", new: "captureDuraton:",
+			want: []string{
+				"postgres.captureDuraton (line ",
+				") is not a key postgres: takes - its keys are id, host, port, database, username, password, tls, captureDuration,",
+			},
+		},
+		{
+			name: "one target written without the list",
+			old:  "    - id: e2e-db\n      host: 127.0.0.1\n      port: 5432\n      username: yc_monitor\n      password: ${YC_PG_PASSWORD}\n      tls:\n        enabled: false\n      captureDuration: 30s\n",
+			new:  "    id: e2e-db\n    host: 127.0.0.1\n    port: 5432\n    username: yc_monitor\n    password: ${YC_PG_PASSWORD}\n    tls:\n      enabled: false\n    captureDuration: 30s\n",
+			want: []string{"postgres: is a list of targets - write this block as its one entry, starting with - id: <a name for this target>"},
+		},
+		{
+			name: "two targets",
+			old:  "  postgres:\n", new: "  postgres:\n    - id: e2e-db-replica\n      host: 127.0.0.2\n      username: yc_monitor\n      captureDuration: 30s\n",
+			want: []string{"postgres: lists 2 targets - a run captures one; run the agent once for each"},
+		},
+		{
+			name: "no id",
+			old:  "    - id: e2e-db\n      host:", new: "    - host:",
+			want: []string{"postgres.id is required - a name for this target, for example orders-primary"},
+		},
+		{
+			name: "no captureDuration",
+			old:  "      captureDuration: 30s\n", new: "",
+			want: []string{"postgres.captureDuration is required - how long to capture, for example 2m"},
+		},
+		{
+			name: "caFile without TLS",
+			old:  "        enabled: false\n", new: "        enabled: false\n        caFile: ca.crt\n",
+			want: []string{"postgres.tls.caFile and tls.serverName have no effect when tls.enabled is false - remove them, or enable TLS"},
+		},
+		{
+			name: "a databases list",
+			old:  "options:\n", new: "options:\n  databases: []\n",
+			want: []string{"options.databases (line 3) is not a key the configuration file takes - write the database as a postgres: or mysql: block under options:"},
+		},
+		{
+			name:         "-p",
+			args:         []string{"-p", "1"},
+			want:         []string{"A postgres: or mysql: block and an application target can not run together - the database capture is a separate run."},
+			afterStartup: true,
+		},
+		{
+			name:         "-port",
+			args:         []string{"-port", apiPort},
+			want:         []string{"A postgres: or mysql: block and an application target can not run together - the database capture is a separate run."},
+			afterStartup: true,
+		},
+		{
+			name: "processTokens under -m3",
+			old:  "options:\n", new: "options:\n  processTokens: [java]\n",
+			args:         []string{"-m3"},
+			want:         []string{"A postgres: or mysql: block and an application target can not run together - the database capture is a separate run."},
+			afterStartup: true,
+		},
+		{
+			name: "a mysql block under -m3",
+			old:  "  postgres:\n", new: "  mysql:\n",
+			args:         []string{"-m3"},
+			want:         []string{"A mysql: block can not run with -m3 - database monitoring covers PostgreSQL only for now."},
+			afterStartup: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := harness.TestDir(t)
+			srv := harness.StartServer(t, dir, serverOptions())
+
+			config := goodConfig
+			if tt.old != "" {
+				require.Equal(t, 1, strings.Count(config, tt.old), "the text the case changes")
+				config = strings.Replace(config, tt.old, tt.new, 1)
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "db.yaml"), []byte(config), 0o600))
+
+			res := harness.Run(t, harness.Command{
+				Bin: yc, Dir: dir, Env: []string{passwordEnv},
+				Args: append(captureArgs("db.yaml", srv.URL(), srv.APIKey()), tt.args...),
+			})
+
+			assert.NotEqual(t, 0, res.ExitCode, "exit code")
+			for _, want := range tt.want {
+				assert.Contains(t, res.Console, want, "the console")
+			}
+
+			if !tt.afterStartup {
+				assert.Empty(t, srv.Requests(), "requests to the server")
+
+				return
+			}
+
+			for _, r := range srv.Requests() {
+				assert.Equal(t, string(fakeserver.Attendance)+" startup", r.Path+" "+r.Query.Get("type"),
+					"the only request to the server")
+			}
+		})
+	}
 }
