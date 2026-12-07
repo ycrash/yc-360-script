@@ -66,6 +66,38 @@ func sampleStatus(sample []byte) string {
 
 var statusValue = regexp.MustCompile(`\bstatus=(\S+)`)
 
+// logPaths finds the log_path= of each block of pg_log_history.txt, one per log file.
+var logPaths = regexp.MustCompile(`(?m)^# engine=postgres source=pg_log_history .* log_path=\S+`)
+
+// bodyOf is what the server received in a request.
+func bodyOf(t *testing.T, r fakeserver.Request) string {
+	t.Helper()
+
+	body, err := r.Body()
+	require.NoError(t, err)
+
+	return string(body)
+}
+
+// block is an M3 sample's block read from source: its header line and its rows.
+func block(sample, source string) string {
+	var b strings.Builder
+
+	in := false
+
+	for line := range strings.Lines(sample) {
+		if strings.HasPrefix(line, "# ") {
+			in = strings.HasPrefix(line, "# sample_id=") && strings.Contains(line, " source="+source+" ")
+		}
+
+		if in {
+			b.WriteString(line)
+		}
+	}
+
+	return b.String()
+}
+
 func TestMonitoringSendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 	t.Parallel()
 
@@ -152,7 +184,18 @@ func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 
 	dir := harness.TestDir(t)
 	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}})
+	faults := db.faults(t, dir)
+
+	// Before the agent starts, the server logs errors that carry values, and a marker on
+	// each side of a log rotation.
+	ctx := t.Context()
+	require.NoError(t, faults.Errors(ctx))
+	require.NoError(t, faults.LogMarker(ctx, "before_rotation"))
+	require.NoError(t, faults.RotateLog(ctx))
+	require.NoError(t, faults.LogMarker(ctx, "after_rotation"))
+
 	opts := serverOptions()
+	opts.Secrets = append(opts.Secrets, faults.Prefix())
 	opts.FinReplies = []fakeserver.FinReply{{}, {Actions: []string{"capture-db " + targetID}}, {}}
 	srv, server := harness.StartServerForContainers(t, dir, opts)
 	// On the database's host top runs beside the reads and alone takes 40s, so a
@@ -162,6 +205,11 @@ func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	agent := harness.StartInContainer(t, db.container.Name, harness.Command{
 		Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: monitorArgs(config, server, srv.APIKey()),
 	})
+
+	// The samples read the log from where it ended when monitoring started.
+	harness.WaitUntil(t, 2*time.Minute, "the first sample", func() bool { return len(samples(srv)) >= 1 })
+	require.NoError(t, faults.LogMarker(ctx, "while_monitoring"))
+	require.NoError(t, faults.Errors(ctx))
 
 	agent.WaitForConsole(t, "The server asked for a full capture of the database "+targetID+", for the incident at",
 		4*time.Minute)
@@ -204,6 +252,133 @@ func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	monitoring := harness.Uploads(srv, fakeserver.M3Receiver)
 	assert.Positive(t, monitoring["top"], "top sent with the samples")
 	assert.Positive(t, monitoring["df"], "df sent with the samples")
+
+	// The samples carry the errors logged while monitoring, each entry's first line with
+	// its values replaced, and none logged before it started.
+	var logged strings.Builder
+	for _, sample := range samples(srv) {
+		logged.WriteString(block(bodyOf(t, sample), "log_error_lines"))
+	}
+
+	for _, entry := range []string{
+		`ERROR:  relation "yc_marker_while_monitoring" does not exist`,
+		`ERROR:  invalid input syntax for type integer: "<redacted>"`,
+		`FATAL:  database "yc_faults_missing" does not exist`,
+	} {
+		assert.Contains(t, logged.String(), entry, "the samples' log_error_lines")
+	}
+
+	assert.NotContains(t, logged.String(), "yc_marker_before_rotation", "the samples' log_error_lines")
+
+	// The full capture's history holds what was logged before the incident, from both
+	// sides of the rotation, with its values replaced.
+	history := string(harness.Body(t, srv, fakeserver.Receiver, "pgLogHistory"))
+	for _, entry := range []string{
+		`ERROR:  relation "yc_marker_before_rotation" does not exist`,
+		`ERROR:  relation "yc_marker_after_rotation" does not exist`,
+		`ERROR:  relation "yc_marker_while_monitoring" does not exist`,
+		"DETAIL:  Key (code)=(<redacted>) already exists.",
+	} {
+		assert.Contains(t, history, entry, "pg_log_history.txt as the server received it")
+	}
+
+	assert.GreaterOrEqual(t, len(logPaths.FindAllString(history, -1)), 2, "log files in pg_log_history.txt")
+
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
+}
+
+func TestMonitoringContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{ServerOptions: []string{"-c", "max_connections=20"}})
+	faults := db.faults(t, dir)
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
+
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
+
+	// Another application takes every connection the server has for roles like the agent's.
+	release, _, err := faults.FillConnections(t.Context())
+	require.NoError(t, err)
+
+	full := len(samples(srv))
+	harness.WaitUntil(t, 3*period, "two samples while the server has no free connection", func() bool {
+		return len(samples(srv)) >= full+2
+	})
+	release()
+
+	agent.Stop(t, syscall.SIGTERM)
+
+	// The held connection goes on reading; each new connection the health check opens
+	// is refused, and the sample records why.
+	for _, sample := range samples(srv)[full : full+2] {
+		body := bodyOf(t, sample)
+		assert.Equal(t, "complete", sampleStatus([]byte(body)), "sample %d's status", sample.Seq)
+		assert.True(t, hasLine(block(body, "health_check"), "1,", ",too_many_connections,",
+			"FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)"),
+			"sample %d's health check records the refusal:\n%s", sample.Seq, block(body, "health_check"))
+	}
+
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestMonitoringContinuesWhileTheServerIsDown(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{})
+	opts := serverOptions()
+	opts.Replies = map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.M3Receiver: {{Status: 503}, {Status: 503}, {Status: 200}},
+	}
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
+
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	harness.WaitUntil(t, 5*period, "four samples", func() bool { return len(samples(srv)) >= 4 })
+	res := agent.Stop(t, syscall.SIGTERM)
+
+	sent := samples(srv)
+	assert.Equal(t, []int{503, 503, 200, 200}, []int{sent[0].Status, sent[1].Status, sent[2].Status, sent[3].Status},
+		"the server's answers to the first four samples")
+
+	// The console says which samples did not reach the server.
+	var lines []string
+	for line := range strings.Lines(res.Console) {
+		if strings.Contains(line, "pg_m3.txt: target_id="+targetID+" status=complete") {
+			lines = append(lines, line[strings.LastIndex(line, " ")+1:])
+		}
+	}
+	assert.Equal(t, []string{"sent=false\n", "sent=false\n", "sent=true\n", "sent=true\n"}, lines[:min(4, len(lines))],
+		"the end of the console's line for each of the first four samples")
+
+	for i := 1; i < 4; i++ {
+		assert.InDelta(t, period.Seconds(), sent[i].Time.Sub(sent[i-1].Time).Seconds(), 5,
+			"seconds between samples %d and %d", i, i+1)
+	}
+
+	// Statement texts go with each sample until the server has one; none is lost.
+	first := statementTexts(bodyOf(t, sent[0]))
+	assert.NotEmpty(t, first, "statement texts in the first sample")
+	assert.Equal(t, first, statementTexts(bodyOf(t, sent[1])), "statement texts in the second sample, also refused")
+	assert.Subset(t, statementTexts(bodyOf(t, sent[2])), first, "statement texts in the first sample the server took")
+	assert.Empty(t, block(bodyOf(t, sent[3]), "pg_stat_statements_text"), "statement texts after the server took them")
+	harness.RequireNoViolations(t, srv)
+}
+
+// statementTexts are the queryids of an M3 sample's statement texts.
+func statementTexts(sample string) []string {
+	var ids []string
+
+	for line := range strings.Lines(block(sample, "pg_stat_statements_text")) {
+		if id, _, ok := strings.Cut(line, ","); ok && !strings.HasPrefix(line, "#") && id != "queryid" {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
 }
