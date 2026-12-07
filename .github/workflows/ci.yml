@@ -142,7 +142,8 @@ jobs:
         run: go test -race -timeout 30m -buildvcs=false ./...
 
   # The built yc run as a user runs it, against the fake yCrash server and a Java
-  # program it captures. Behind the e2e build tag, so `go test ./...` skips it.
+  # program it captures. Behind the e2e build tag, so `go test ./...` skips it. A
+  # failed test keeps its files under yc-e2e in the temporary directory.
   e2e:
     name: End-to-end (Alpine)
     needs: resolve-go-version
@@ -151,8 +152,10 @@ jobs:
       image: golang:${{ needs.resolve-go-version.outputs.go-version }}-alpine
 
     steps:
+      # procps: the agent finds processes by token from procps' ps output, which
+      # busybox's ps does not match.
       - name: Install build and test dependencies
-        run: apk add --no-cache gcc musl-dev ncurses-dev ncurses-static git openjdk11
+        run: apk add --no-cache gcc musl-dev ncurses-dev ncurses-static git openjdk11 procps
 
       - name: Checkout code
         uses: actions/checkout@v6
@@ -164,6 +167,14 @@ jobs:
 
       - name: Run the end-to-end tests
         run: go test -tags e2e -timeout 20m -buildvcs=false -v ./test/e2e/application/...
+
+      - name: Keep the failed tests' files
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: e2e-alpine
+          path: /tmp/yc-e2e
+          if-no-files-found: ignore
 
   e2e-macos:
     name: End-to-end (macOS)
@@ -185,4 +196,14 @@ jobs:
           java-version: '11'
 
       - name: Run the end-to-end tests
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: go test -tags e2e -timeout 20m -buildvcs=false -v ./test/e2e/application/...
+
+      - name: Keep the failed tests' files
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: e2e-macos
+          path: ${{ runner.temp }}/yc-e2e
+          if-no-files-found: ignore
