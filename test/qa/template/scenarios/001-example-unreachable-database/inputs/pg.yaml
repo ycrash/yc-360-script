@@ -1,0 +1,11 @@
+version: "1"
+options:
+  postgres:
+    - id: qa-example-db
+      host: 127.0.0.1
+      port: 15499
+      database: postgres
+      username: yc_monitor
+      password: ${YC_PG_PASSWORD}
+      tls: {enabled: false}
+      captureDuration: 30s

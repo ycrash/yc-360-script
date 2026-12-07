@@ -1,0 +1,5 @@
+# shellcheck settings for the QA scripts: follow the files they source, from the
+# script's own directory, and allow lib.sh's helpers to be called without arguments.
+source-path=SCRIPTDIR
+external-sources=true
+disable=SC2119

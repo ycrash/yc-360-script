@@ -39,6 +39,10 @@ docker run --rm -v "$PWD":/src -v "$(go env GOMODCACHE)":/go/pkg/mod \
 
 On Linux, only `internal/cli` and `cmd/yc` import `internal/capture/procps/linux`. That package uses cgo to compile vendored procps `top`/`vmstat` C sources and links `libncursesw.a` statically. Building those two packages therefore needs the Alpine image with `ncurses-static`; every other package builds in the plain `golang` image.
 
+### End-user QA passes
+
+`test/qa/` holds the template for an end-user QA pass: the `yc` binary run against the fake yCrash server (`cmd/yc-fake-server`) and real databases or applications, with every artifact kept for inspection and each step recorded so it can be rerun by hand. `test/qa/new-pass.sh <slug>` starts a pass; `test/qa/README.md` describes the layout and the helpers. The passes themselves are not committed.
+
 ### Secrets in fixtures
 
 `.gitleaks.toml` flags anything shaped like a yCrash API key (`name@<uuid>`). Test fixtures must use the placeholder `@00000000-0000-0000-0000-000000000000`.
