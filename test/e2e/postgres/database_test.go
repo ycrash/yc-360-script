@@ -26,6 +26,9 @@ const (
 	monitorUser     = "yc_monitor"
 	monitorPassword = "yc-e2e-monitor-pw"
 	superPassword   = "yc-e2e-superuser-pw"
+	// restrictedUser holds LOGIN and nothing else.
+	restrictedUser     = "yc_restricted"
+	restrictedPassword = "yc-e2e-restricted-pw"
 )
 
 // passwordEnv gives the config's ${YC_PG_PASSWORD} the monitoring role's password, so
@@ -35,7 +38,7 @@ const passwordEnv = "YC_PG_PASSWORD=" + monitorPassword
 // serverOptions are what every test's fake checks: the database's id on its requests,
 // and no password anywhere in what arrives.
 func serverOptions() fakeserver.Options {
-	return fakeserver.Options{TargetID: targetID, Secrets: []string{monitorPassword, superPassword}}
+	return fakeserver.Options{TargetID: targetID, Secrets: []string{monitorPassword, superPassword, restrictedPassword}}
 }
 
 // database is a PostgreSQL container started for one test, with a monitoring role in
@@ -269,6 +272,22 @@ func hostUploads() map[string]int {
 	}
 
 	return want
+}
+
+// hasLine says whether one line of text holds every one of parts.
+func hasLine(text string, parts ...string) bool {
+	for line := range strings.Lines(text) {
+		all := true
+		for _, part := range parts {
+			all = all && strings.Contains(line, part)
+		}
+
+		if all {
+			return true
+		}
+	}
+
+	return false
 }
 
 // requireSummaries fails the test unless the console says every file was sent, with a

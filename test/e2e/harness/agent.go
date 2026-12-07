@@ -27,6 +27,9 @@ type Command struct {
 	Dir  string
 	Env  []string
 	Args []string
+	// User is the account yc runs as in a container (StartInContainer), which is given
+	// the run's directory; root when empty. A run on this machine ignores it.
+	User string
 }
 
 // Result is how a run of yc ended and what it printed.
@@ -78,8 +81,8 @@ const (
 	containerBin    = "/tmp/yc"
 )
 
-// StartInContainer starts the Linux build of yc inside a running container, as root,
-// as an agent on the database's host runs. The files in c.Dir are copied into the
+// StartInContainer starts the Linux build of yc inside a running container, as root
+// unless c.User names another account, as an agent on the database's host runs. The files in c.Dir are copied into the
 // run's directory there first, so c.Args can name them; once yc has exited, the run's
 // directory is copied back into c.Dir. The console streams to c.Dir/console.log.
 func StartInContainer(t *testing.T, container string, c Command) *Agent {
@@ -91,6 +94,10 @@ func StartInContainer(t *testing.T, container string, c Command) *Agent {
 		{"docker", "cp", c.Dir + "/.", container + ":" + containerRunDir},
 		{"docker", "exec", container, "chmod", "755", containerBin},
 	}
+	if c.User != "" {
+		steps = append(steps, []string{"docker", "exec", container, "chown", "-R", c.User, containerRunDir})
+	}
+
 	for _, step := range steps {
 		if out, err := exec.Command(step[0], step[1:]...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", strings.Join(step, " "), err, out)
@@ -100,6 +107,10 @@ func StartInContainer(t *testing.T, container string, c Command) *Agent {
 	// The shell records its pid and becomes yc, so a signal can be sent to yc in the
 	// container: killing the docker exec client would leave yc running.
 	args := []string{"exec", "-w", containerRunDir}
+	if c.User != "" {
+		args = append(args, "-u", c.User)
+	}
+
 	for _, env := range c.Env {
 		args = append(args, "-e", env)
 	}
