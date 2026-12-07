@@ -75,9 +75,10 @@ func Start(t *testing.T, c Command) *Agent {
 	return start(t, cmd, c.Dir, "")
 }
 
-// containerRunDir is where yc runs inside a container, and the binary beside it.
+// ContainerRunDir is where yc runs inside a container (StartInContainer), with the
+// files of Command.Dir copied into it; the binary is beside it, in containerBin.
 const (
-	containerRunDir = "/tmp/yc-run"
+	ContainerRunDir = "/tmp/yc-run"
 	containerBin    = "/tmp/yc"
 )
 
@@ -89,13 +90,13 @@ func StartInContainer(t *testing.T, container string, c Command) *Agent {
 	t.Helper()
 
 	steps := [][]string{
-		{"docker", "exec", container, "rm", "-rf", containerRunDir},
+		{"docker", "exec", container, "rm", "-rf", ContainerRunDir},
 		{"docker", "cp", c.Bin, container + ":" + containerBin},
-		{"docker", "cp", c.Dir + "/.", container + ":" + containerRunDir},
+		{"docker", "cp", c.Dir + "/.", container + ":" + ContainerRunDir},
 		{"docker", "exec", container, "chmod", "755", containerBin},
 	}
 	if c.User != "" {
-		steps = append(steps, []string{"docker", "exec", container, "chown", "-R", c.User, containerRunDir})
+		steps = append(steps, []string{"docker", "exec", container, "chown", "-R", c.User, ContainerRunDir})
 	}
 
 	for _, step := range steps {
@@ -106,7 +107,7 @@ func StartInContainer(t *testing.T, container string, c Command) *Agent {
 
 	// The shell records its pid and becomes yc, so a signal can be sent to yc in the
 	// container: killing the docker exec client would leave yc running.
-	args := []string{"exec", "-w", containerRunDir}
+	args := []string{"exec", "-w", ContainerRunDir}
 	if c.User != "" {
 		args = append(args, "-u", c.User)
 	}
@@ -122,7 +123,7 @@ func StartInContainer(t *testing.T, container string, c Command) *Agent {
 
 	a := start(t, exec.Command("docker", args...), c.Dir, container)
 	a.copyBack = func() {
-		out, err := exec.Command("docker", "cp", container+":"+containerRunDir+"/.", c.Dir).CombinedOutput()
+		out, err := exec.Command("docker", "cp", container+":"+ContainerRunDir+"/.", c.Dir).CombinedOutput()
 		if err != nil {
 			t.Logf("copying the run's directory out of %s: %v\n%s", container, err, out)
 		}
@@ -261,7 +262,7 @@ func (a *Agent) signal(sig syscall.Signal) error {
 	}
 
 	out, err := exec.Command("docker", "exec", a.container, "sh", "-c",
-		fmt.Sprintf("kill -%d $(cat %s/yc.pid)", int(sig), containerRunDir)).CombinedOutput()
+		fmt.Sprintf("kill -%d $(cat %s/yc.pid)", int(sig), ContainerRunDir)).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, out)
 	}
