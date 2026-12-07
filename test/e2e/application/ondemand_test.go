@@ -5,6 +5,7 @@ package application
 import (
 	"bytes"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -138,11 +139,80 @@ func TestOnDemandUploadsOverTLSWithTheCACert(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestOnDemandWithARefusedKeyStillExitsZero(t *testing.T) {}
+func TestOnDemandWithARefusedKeyStillExitsZero(t *testing.T) {
+	t.Parallel()
 
-func TestOnDemandWhenTheReceiverFailsStillCallsFin(t *testing.T) {}
+	dir := harness.TestDir(t)
+	app := startJava(t, dir)
+	srv := harness.StartServer(t, dir, fakeserver.Options{})
 
-func TestOnDemandFinReplyOtherThan200StillPrintsTheReportURL(t *testing.T) {}
+	res := harness.Run(t, harness.Command{
+		Bin: yc, Dir: dir, Args: onDemandArgs(app, srv.URL(), "someone-else@00000000-0000-0000-0000-000000000000"),
+	})
+
+	// The agent exits 0 even when the server refused every request.
+	assert.Equal(t, 0, res.ExitCode, "exit code")
+
+	requests := srv.Requests()
+	assert.NotEmpty(t, requests, "requests to the server")
+
+	for _, r := range requests {
+		assert.Equal(t, http.StatusUnauthorized, r.Status, "request %d %s dt=%q", r.Seq, r.Path, r.DT)
+	}
+
+	for _, v := range srv.Violations() {
+		assert.Equal(t, fakeserver.RuleAuth, v.Rule, "violation %s", v)
+	}
+}
+
+func TestOnDemandWhenTheReceiverFailsStillCallsFin(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	app := startJava(t, dir)
+	srv := harness.StartServer(t, dir, fakeserver.Options{
+		Replies: map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Receiver: {{Status: http.StatusInternalServerError}}},
+	})
+
+	res := harness.Run(t, harness.Command{Bin: yc, Dir: dir, Args: onDemandArgs(app, srv.URL(), srv.APIKey())})
+
+	// The agent exits 0 even when every upload failed.
+	assert.Equal(t, 0, res.ExitCode, "exit code")
+
+	uploads := harness.RequestsTo(srv, fakeserver.Receiver)
+	assert.NotEmpty(t, uploads, "uploads to /ycrash-receiver")
+
+	for _, r := range uploads {
+		assert.Equal(t, http.StatusInternalServerError, r.Status, "upload %d dt=%q", r.Seq, r.DT)
+	}
+
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestOnDemandFinReplyOtherThan200StillPrintsTheReportURL(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	app := startJava(t, dir)
+	srv := harness.StartServer(t, dir, fakeserver.Options{
+		Replies: map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Fin: {{Status: http.StatusInternalServerError}}},
+	})
+
+	res := harness.Run(t, harness.Command{Bin: yc, Dir: dir, Args: onDemandArgs(app, srv.URL(), srv.APIKey())})
+
+	// The agent exits 0 even when the server refused its closing call.
+	assert.Equal(t, 0, res.ExitCode, "exit code")
+	// A yc-fin reply other than 200 still counts as success: its report URL is printed.
+	assert.Contains(t, res.Console, srv.URL()+"/report", "the report URL in the refused /yc-fin reply")
+
+	fins := harness.RequestsTo(srv, fakeserver.Fin)
+	if assert.Len(t, fins, 1, "requests to /yc-fin") {
+		assert.Equal(t, http.StatusInternalServerError, fins[0].Status, "the /yc-fin reply")
+	}
+
+	harness.RequireNoViolations(t, srv)
+}
 
 // bundleHolds are the files of everyPlatform's data types, and the agent's own log, that
 // an -onlyCapture bundle holds.
