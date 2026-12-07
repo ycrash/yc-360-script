@@ -455,20 +455,50 @@ func (f *Injector) LogMarker(ctx context.Context, name string) error {
 	return nil
 }
 
-// RotateLog makes the logging collector start a new log file.
+// RotateLog makes the logging collector start a new log file. A file name made from the
+// time, as the default one, changes only from one second to the next, so it rotates again
+// until pg_current_logfile() names another file.
 func (f *Injector) RotateLog(ctx context.Context) error {
-	var rotated bool
-	if err := f.admin.QueryRow(ctx, "SELECT pg_rotate_logfile()").Scan(&rotated); err != nil {
-		return fmt.Errorf("dbfaults: rotating the log: %w", err)
+	var before string
+	if err := f.admin.QueryRow(ctx, "SELECT coalesce(pg_current_logfile(), '')").Scan(&before); err != nil {
+		return fmt.Errorf("dbfaults: reading the current log file: %w", err)
 	}
 
-	if !rotated {
-		return errors.New("dbfaults: the log was not rotated: is logging_collector off?")
+	if before == "" {
+		return errors.New("dbfaults: the server writes no log file: is logging_collector off?")
 	}
 
-	f.logf("log rotated")
+	deadline := time.Now().Add(waitLimit)
 
-	return nil
+	for {
+		if _, err := f.admin.Exec(ctx, "SELECT pg_rotate_logfile()"); err != nil {
+			return fmt.Errorf("dbfaults: rotating the log: %w", err)
+		}
+
+		// The collector rotates when it next wakes; within a second, or the name is the same.
+		for range 10 {
+			var current string
+			if err := f.admin.QueryRow(ctx, "SELECT coalesce(pg_current_logfile(), '')").Scan(&current); err != nil {
+				return fmt.Errorf("dbfaults: reading the current log file: %w", err)
+			}
+
+			if current != before {
+				f.logf("log rotated: %s, then %s", before, current)
+
+				return nil
+			}
+
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("dbfaults: the server still writes %s after rotating for %s", before, waitLimit)
+		}
+	}
 }
 
 // HoldSession runs a statement carrying a value for d in a session of its own, and returns
