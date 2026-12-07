@@ -148,4 +148,63 @@ func TestMonitoringContinuesThroughADatabaseRestart(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {}
+func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}})
+	opts := serverOptions()
+	opts.FinReplies = []fakeserver.FinReply{{}, {Actions: []string{"capture-db " + targetID}}, {}}
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	// On the database's host top runs beside the reads and alone takes 40s, so a
+	// cycle there needs a longer period.
+	config := db.config(t, dir, target{where: onTheHost}, "m3Frequency: 1m")
+
+	agent := harness.StartInContainer(t, db.container.Name, harness.Command{
+		Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: monitorArgs(config, server, srv.APIKey()),
+	})
+
+	agent.WaitForConsole(t, "The server asked for a full capture of the database "+targetID+", for the incident at",
+		4*time.Minute)
+	agent.WaitForConsole(t, "The full capture of the database "+targetID+" has ended.", 5*time.Minute)
+	res := agent.Stop(t, syscall.SIGTERM)
+
+	assert.Contains(t, res.Console, "the samples continue while it runs", "the console")
+
+	// The full capture sends the log before the incident and, on the database's host,
+	// the host files; the database's image has no ping, and under -m3 the agent's own
+	// log is not sent.
+	want := map[string]int{"meta": 1, "pgLogHistory": 1}
+	for dt := range files {
+		want[dt] = 1
+	}
+
+	for _, dt := range []string{"top", "ps", "vmstat", "ns", "df", "dmesg", "kernel"} {
+		want[dt] = 1
+	}
+
+	assert.Equal(t, want, harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+
+	// The samples go on beside the full capture, and say it is running.
+	during := 0
+
+	for _, sample := range samples(srv) {
+		body, err := sample.Body()
+		require.NoError(t, err)
+
+		if strings.Contains(string(body), "deep_capture_running,true") {
+			during++
+		}
+
+		assert.Contains(t, string(body), "agent_on_db_host,yes", "sample %d", sample.Seq)
+	}
+
+	assert.Positive(t, during, "samples sent while the full capture ran")
+
+	monitoring := harness.Uploads(srv, fakeserver.M3Receiver)
+	assert.Positive(t, monitoring["top"], "top sent with the samples")
+	assert.Positive(t, monitoring["df"], "df sent with the samples")
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
