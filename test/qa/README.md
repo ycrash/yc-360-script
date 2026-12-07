@@ -20,10 +20,12 @@ Only this README, `new-pass.sh` and `template/` are committed. `.gitignore` keep
    | `app/` | a captured application | its output and pid |
    | `client/` | a client of the agent's API mode | the requests sent and the replies |
 
-3. **Every agent run records how to retype it,** in `agent/command.txt`: the command line, the directory, each environment value by the name of the `lib.sh` variable holding it (never a password itself), the exit code and the duration. `ycrash/command.txt` does the same for the fake server.
-4. **A rerun never changes inputs.** A scenario clears its output folders when it starts and leaves `inputs/` alone.
-5. **A rerun tests the same binaries.** `bin/` is built once, from the commit `bin/build.txt` names; `./run.sh --build` replaces it.
-6. **Results can be found with grep:** each check is one `PASS` or `FAIL` line in the scenario's `checks.txt`, ending with `--- <scenario>: <n> passed, <m> failed` (or one `SKIP` line); `results.txt` has one line per scenario.
+3. **A scenario sets up, runs, tears down, then checks.** Its `run.sh` defines the functions it needs of `setup` (start what it needs: a server, an application), `steps` (what the user does), `teardown` (copy what the parties left into its folders, stop what setup started) and `checks`, and ends with `scenario "<what>"`, which runs them in that order. Teardown runs exactly once, also after a skip, a failed step or Ctrl-C, and anything still running after it is stopped; so a scenario leaves nothing behind, and its checks read only its folders. What every scenario of a pass shares and is slow to make goes in the pass's `pass_setup` and `pass_teardown` (`pass.sh`), run once around the scenarios.
+4. **A scenario starts what it needs.** It depends on no server or application left running before it: it starts its own, in a container (`container_start`, or a `lib-<kind>.sh` helper such as `pg_start`) or a process, and says in its header what it needs from the machine (Docker, a tool, a free port).
+5. **Every agent run records how to retype it,** in `agent/command.txt`: the command line, the directory, each environment value by the name of the variable holding it (never a password itself), the exit code and the duration. `ycrash/command.txt` does the same for the fake server, and each container's `<party>/<name>.txt` its `docker run` line.
+6. **A rerun never changes inputs.** A scenario clears its output folders when it starts and leaves `inputs/` alone.
+7. **A rerun tests the same binaries.** `bin/` is built once, from the commit `bin/build.txt` names; `./run.sh --build` replaces it.
+8. **Results can be found with grep:** each check is one `PASS` or `FAIL` line in the scenario's `checks.txt`, ending with `--- <scenario>: <n> passed, <m> failed` (or one `SKIP` line); `results.txt` has one line per scenario, with when it ran and the commit of the `bin/` it ran. `run.sh` exits 0 only when every scenario passed on the `bin/` there now, 1 when one failed, and 3 when the pass is not complete: a scenario skipped, or ran on another build.
 
 ## Layout
 
@@ -32,6 +34,7 @@ test/qa/2026-12-07-pg-errors/
   README.md            the plan, then the results, then findings
   run.sh               ./run.sh (every scenario) | ./run.sh 002 005 | ./run.sh --build
   lib.sh               the shared helpers, copied from template/; not edited in a pass
+  lib-postgres.sh      the helpers for one kind of party (here PostgreSQL), copied the same way
   pass.sh              this pass's own helpers: provoking, checks of its files
   run-info.txt         written by run.sh: build commit, sha256 of bin/*, versions, OS, last run
   results.txt          written by run.sh: PASS, FAIL or SKIP per scenario
@@ -39,7 +42,7 @@ test/qa/2026-12-07-pg-errors/
     yc                 the agent tested
     yc-fake-server     the fake yCrash server, from the same commit
     build.txt          commit, branch, uncommitted changes, when built
-    secrets.txt        strings the fake must never receive (the test passwords)
+    secrets.txt        strings the fake must never receive (the test passwords), written by fake_start
   scenarios/
     001-quiet/
       run.sh           this scenario alone; reads as the recipe to follow by hand
@@ -58,6 +61,7 @@ test/qa/2026-12-07-pg-errors/
         provoke.log
         server.log                    what the server logged during the scenario
         server-log-files.txt          which log file, from which byte
+        yc-qa-001-pg17.txt            the server's docker run line, image and version
 ```
 
 A scenario with several agent runs, such as before and after a restart, gives each its own folder: `agent/1-first/`, `agent/2-second/` (`agent_run --label`). With `-onlyCapture`, `agent/` holds the `yc-<timestamp>.zst` bundle and its unpacked copy in `agent/unpacked/` (`bundle_unpack`). A config the agent refuses leaves only `command.txt` and `agent.log`.
@@ -76,8 +80,8 @@ test/qa/new-pass.sh pg-errors --example  # with the template's example scenario 
 Then:
 
 1. Write the plan in the pass's `README.md`: what is checked, at which commit, the setup, and a table of scenarios with what the user does and what is expected.
-2. Write each scenario as `scenarios/NNN-slug/run.sh` plus its `inputs/`, starting from `template/scenarios/001-example-unreachable-database/`. Its `run.sh` calls `scenario_begin`, the steps, the checks, then `scenario_end`, and says in its header what it needs (servers, tools, free ports).
-3. Put helpers only this pass needs in its `pass.sh`. One any pass could use goes in `template/lib.sh`, committed, then into the pass by copying it.
+2. Write each scenario as `scenarios/NNN-slug/run.sh` plus its `inputs/`, starting from `template/scenarios/001-example-unreachable-database/`. Its `run.sh` defines `setup`, `steps`, `teardown` and `checks` as it needs them, ends with `scenario "<what>"`, and says in its header what it needs from the machine (Docker, tools, free ports).
+3. Put helpers only this pass needs in its `pass.sh`, with `pass_setup` and `pass_teardown` where its scenarios share something slow to make. One any pass could use goes in `template/lib.sh`, or in a `template/lib-<kind>.sh` when it is about one kind of party (a database engine, an application runtime), committed, then into the pass by copying it. `lib.sh` sources each `lib-<kind>.sh` it names.
 4. `./run.sh`, then fill **Results** and **Findings** in the pass's README from `results.txt`, each `checks.txt` and the artifacts.
 
 ## Rerunning by hand
@@ -94,15 +98,25 @@ cd  test/qa/2026-12-07-pg-errors/scenarios/002-errors/agent && cat command.txt  
 
 | Helper | What it does |
 |---|---|
-| `scenario_begin "<what>"`, `scenario_end`, `scenario_skip "<why>"` | start (clear outputs, `chmod 600` the configs, build `bin/` if missing), finish (exit 0 only if every check passed), skip (exit 3) |
-| `require_tools <tool>…`, `require_pg <port>` | skip where a tool or a database is missing |
+| `scenario "<what>"` | runs the scenario's `setup`, `steps`, `teardown` and `checks`, each it defines, in that order; teardown once whatever happens; exits 0 when every check passed, 1 when one failed, 3 on a skip |
+| `scenario_skip "<why>"`, `require_tools <tool>…`, `require_port_free <port>` | skip (tear down, exit 3) where a prerequisite is missing |
 | `fake_start [flags]`, `fake_stop` | the fake yCrash server on `$FAKE_PORT` (18099, or `QA_FAKE_PORT`), writing into `ycrash/`; flags script its replies (`yc-fake-server -h`) |
 | `agent_run [--label L] [--env NAME VAR]… [--during F] [--for S] -- <yc args>` | the agent in `agent/`, `F` run beside it, stopped after `S` seconds where given; sets `AGENT_DIR`, `AGENT_EXIT` |
 | `bundle_unpack`, `agent_file <name>`, `received_file <dt>`, `db_summary_line <file>` | the bundle unpacked; a file the agent wrote; a body the fake received; a database file's summary on the console |
 | `check_contains`, `check_absent`, `check_matches`, `check_equals`, `check_exit` | one `PASS`/`FAIL` line each |
 | `check_fake_clean`, `check_uploads_done` | the fake recorded no violation; every upload reported sent |
-| `pg_super <port> <db> [psql args]` | `psql` as the matrix superuser |
-| `pg_log_mark <port>`, `pg_log_copy` | the server log written during the scenario, into `database/server.log`, where the log is readable here |
-| `throwaway_pg <name> <port> <image> [docker opts] [-- server opts]`, `throwaway_copy`, `throwaway_stop` | a PostgreSQL container for one scenario, removed when it ends |
+| `container_start <party> <name> <image> [docker opts] [-- command]`, `container_copy <name> <path> <destination>`, `container_stop <name>` | a Docker container for the scenario (a database, an application), its `docker run` line in `<party>/<name>.txt`, removed when the scenario ends; a file copied out of it |
+| `cleanup_path <path>` | a file or directory removed when the scenario ends |
 
-Variables: `$YC`, `$FAKE_SERVER`, `$FAKE_URL`, `$FAKE_KEY`, `$PG14`…`$PG19` (the ports of `compose.pg.yaml`'s servers), `$PG_SUPER_PW`, `$PG_MONITOR_PW`, `$PG_RESTRICTED_PW`, `$SCENARIO_DIR`, `$INPUTS`.
+Variables: `$YC`, `$FAKE_SERVER`, `$FAKE_URL`, `$FAKE_KEY`, `$SCENARIO_DIR`, `$INPUTS`, `$QA_SECRET_VARS` (the names of the variables holding test passwords; a `lib-<kind>.sh` or `pass.sh` adds its own, and the fake fails a run where one of their values reaches it).
+
+### lib-postgres.sh
+
+| Helper | What it does |
+|---|---|
+| `pg_start [--log-here] <name> <port> <image> [docker opts] [-- server opts]` | a PostgreSQL container on `127.0.0.1:<port>`, set up as the capture matrix's servers: `pg_stat_statements` loaded, the roles `yc_monitor` (in `pg_monitor`) and `yc_restricted` (LOGIN only); with `--log-here` its log is in `$PG_LOG_DIR` (`/tmp/<name>-log`), at the same path here and in the container, as on the database host |
+| `pg_super <port> <db> [psql args]` | `psql` as the superuser |
+| `pg_log_mark <port>`, `pg_log_copy` | the server log written since the mark, into `database/server.log`, where the log is readable here |
+| `require_pg <port>` | skip unless a server the tester started answers there |
+
+Variables: `$PG_SUPER_PW`, `$PG_MONITOR_PW`, `$PG_RESTRICTED_PW`.

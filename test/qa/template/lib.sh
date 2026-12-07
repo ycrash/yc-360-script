@@ -2,8 +2,9 @@
 #
 # Sourced by the pass's run.sh and by each scenario's run.sh. Each pass keeps its own
 # copy, so an old pass reruns as it was; change test/qa/template/lib.sh and copy it
-# forward, never one pass's copy alone. A pass's own helpers go in its pass.sh, sourced
-# at the end of this file.
+# forward, never one pass's copy alone. Helpers for one kind of party, such as a
+# database, are in lib-<kind>.sh next to this file; a pass's own helpers are in its
+# pass.sh. Both are sourced at the end of this file.
 #
 # Bash, written for /bin/bash 3.2 (macOS): no associative arrays, no set -u.
 
@@ -17,19 +18,16 @@ FAKE_SERVER=$BIN/yc-fake-server
 SECRETS=$BIN/secrets.txt
 
 # The fake yCrash server. The key has the shape of a real one with the placeholder uuid.
-# FAKE_URL and the PG ports are for the scenarios that source this file.
+# FAKE_URL is for the scenarios that source this file.
 FAKE_PORT=${QA_FAKE_PORT:-18099}
 # shellcheck disable=SC2034
 FAKE_URL=http://127.0.0.1:$FAKE_PORT
 FAKE_KEY=qa-user@00000000-0000-0000-0000-000000000000
 
-# compose.pg.yaml's servers listen on 154<major>. Test-only passwords, from
-# compose.pg.yaml and internal/capture/postgres/testdata/pg_matrix_init.sql.
-# shellcheck disable=SC2034
-PG14=15414 PG15=15415 PG16=15416 PG17=15417 PG18=15418 PG19=15419
-PG_SUPER_PW=yc-superuser-pw
-PG_MONITOR_PW=yc-monitor-pw
-PG_RESTRICTED_PW=yc-restricted-pw
+# The names of the variables that hold test passwords. The fake server fails a run in
+# which any of their values reaches it, and every line these helpers record shows the
+# variable's name in place of its value. A lib-<kind>.sh or pass.sh adds its own.
+QA_SECRET_VARS=()
 
 # ---------------------------------------------------------------------- output ---
 
@@ -46,6 +44,20 @@ first_match() {
     done
     return 1
 }
+
+# hide_secrets <text>: the text with each test password replaced by its variable's name.
+hide_secrets() {
+    local text=$1 var value
+    for var in ${QA_SECRET_VARS[@]+"${QA_SECRET_VARS[@]}"}; do
+        value=${!var}
+        if [ -n "$value" ]; then
+            text=${text//"$value"/\$$var}
+        fi
+    done
+    say "$text"
+}
+
+is_function() { declare -F "$1" >/dev/null; }
 
 pass() {
     say "PASS $1" | tee -a "$CHECKS"
@@ -113,8 +125,31 @@ check_uploads_done() {
 
 # --------------------------------------------------------------------- scenario ---
 
-# scenario_begin <one-line description>: from a scenario's run.sh, before anything else.
-# Clears the scenario's outputs, never its inputs.
+# scenario <one-line description>: the last line of a scenario's run.sh. Runs the
+# functions the scenario defines, in this order:
+#
+#   setup      starts what the scenario needs: a server, an application, a file; calls
+#              scenario_skip where a prerequisite is missing
+#   steps      what the user does: the fake server, the agent, the load beside it
+#   teardown   collects what the parties left (logs, dumps) into the scenario's folders
+#              and stops what setup started; runs once, also after a skip or Ctrl-C, and
+#              must cope with a setup that stopped part way
+#   checks     reads only the scenario's folders: one PASS or FAIL line each
+#
+# Each is optional. Whatever teardown leaves, lib.sh stops after it: the agent, the fake
+# server, every container_start container and every cleanup_path path. Exits 0 when
+# every check passed, 1 when one failed, 3 on a skip.
+scenario() {
+    scenario_begin "$1"
+    if is_function setup; then setup; fi
+    if is_function steps; then steps; fi
+    scenario_teardown
+    if is_function checks; then checks; fi
+    scenario_end
+}
+
+# scenario_begin: clears the scenario's outputs, never its inputs; runs pass_setup when
+# the scenario runs alone.
 scenario_begin() {
     SCENARIO_DIR=$(cd "$(dirname "$0")" && pwd)
     SCENARIO=$(basename "$SCENARIO_DIR")
@@ -126,7 +161,10 @@ scenario_begin() {
     AGENT_EXIT=
     AGENT_PID=
     FAKE_PID=
-    THROWAWAYS=
+    QA_CONTAINERS=
+    QA_CLEANUP_PATHS=
+    TEARDOWN_STARTED=
+    PASS_TEARDOWN_DUE=
 
     rm -rf "$SCENARIO_DIR/agent" "$SCENARIO_DIR/ycrash" "$SCENARIO_DIR/database" \
         "$SCENARIO_DIR/app" "$SCENARIO_DIR/client"
@@ -136,44 +174,74 @@ scenario_begin() {
         find "$INPUTS" \( -name '*.yaml' -o -name '*.yml' \) -exec chmod 600 {} +
     fi
 
-    trap scenario_cleanup EXIT
+    trap scenario_teardown EXIT
     trap 'exit 130' INT TERM
 
     say ""
     say "=== $SCENARIO: $1"
 
     require_bins
-    say "ran: $(date '+%Y-%m-%d %H:%M:%S %Z'), bin/ built at $(bin_commit)" > "$CHECKS"
+    say "ran: $(date '+%Y-%m-%d %H:%M:%S %Z'), bin/ built at $(bin_commit) on $(bin_built)" > "$CHECKS"
+
+    # run.sh runs the pass's own setup and teardown once around all its scenarios.
+    if [ -z "${QA_PASS_HOOKS_RUN-}" ]; then
+        if is_function pass_teardown; then
+            PASS_TEARDOWN_DUE=yes
+        fi
+        if is_function pass_setup; then
+            pass_setup || scenario_skip "the pass's setup failed"
+        fi
+    fi
+}
+
+# scenario_teardown: the scenario's teardown once, then whatever is still running. A skip
+# or an exit inside teardown still stops the rest.
+scenario_teardown() {
+    if [ -z "$TEARDOWN_STARTED" ]; then
+        TEARDOWN_STARTED=yes
+
+        if [ -n "$AGENT_PID" ]; then
+            kill -TERM "$AGENT_PID" 2>/dev/null
+            wait "$AGENT_PID" 2>/dev/null
+            AGENT_PID=
+        fi
+        fake_stop
+
+        if is_function teardown; then
+            teardown
+        fi
+    fi
+
+    local name path
+    for name in $QA_CONTAINERS; do
+        container_stop "$name"
+    done
+    for path in $QA_CLEANUP_PATHS; do
+        rm -rf "$path"
+    done
+    QA_CLEANUP_PATHS=
+
+    if [ -n "$PASS_TEARDOWN_DUE" ]; then
+        PASS_TEARDOWN_DUE=
+        pass_teardown
+    fi
 }
 
 # scenario_end: the closing count; exits 0 when every check passed, 1 otherwise.
 scenario_end() {
-    scenario_cleanup
+    scenario_teardown
     trap - EXIT
     say "--- $SCENARIO: $CHECKS_PASSED passed, $CHECKS_FAILED failed" | tee -a "$CHECKS"
     [ "$CHECKS_FAILED" -eq 0 ] && exit 0
     exit 1
 }
 
-# scenario_skip <reason>: a prerequisite is missing; exits 3.
+# scenario_skip <reason>: a prerequisite is missing; tears down and exits 3.
 scenario_skip() {
     say "SKIP $1" | tee -a "$CHECKS"
-    scenario_cleanup
+    scenario_teardown
     trap - EXIT
     exit 3
-}
-
-# A script's background processes ignore Ctrl-C, so a stopped scenario stops them here.
-scenario_cleanup() {
-    if [ -n "$AGENT_PID" ]; then
-        kill -TERM "$AGENT_PID" 2>/dev/null
-        AGENT_PID=
-    fi
-    fake_stop
-    local name
-    for name in $THROWAWAYS; do
-        throwaway_stop "$name"
-    done
 }
 
 require_tools() { # <tool>...
@@ -183,11 +251,18 @@ require_tools() { # <tool>...
     done
 }
 
-require_pg() { # <port>
-    pg_super "$1" postgres -c 'SELECT 1' >/dev/null 2>&1 || scenario_skip "no PostgreSQL answers on port $1"
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+require_port_free() { # <port>
+    if port_in_use "$1"; then
+        scenario_skip "something already listens on 127.0.0.1:$1"
+    fi
 }
 
-port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# cleanup_path <path>: removed when the scenario ends, after its teardown.
+cleanup_path() {
+    QA_CLEANUP_PATHS="$QA_CLEANUP_PATHS $1"
+}
 
 # ------------------------------------------------------------------------ build ---
 
@@ -209,19 +284,20 @@ build_bins() {
         say "uncommitted changes to tracked files: $(git -C "$REPO" status --porcelain --untracked-files=no | wc -l | tr -d ' ')"
         say "built: $(date '+%Y-%m-%d %H:%M:%S %Z')"
     } > "$BIN/build.txt"
-
-    # Strings the fake server must never receive.
-    printf '%s\n' "$PG_SUPER_PW" "$PG_MONITOR_PW" "$PG_RESTRICTED_PW" > "$SECRETS"
 }
 
 require_bins() {
-    if [ ! -x "$YC" ] || [ ! -x "$FAKE_SERVER" ] || [ ! -f "$SECRETS" ] || [ ! -f "$BIN/build.txt" ]; then
+    if [ ! -x "$YC" ] || [ ! -x "$FAKE_SERVER" ] || [ ! -f "$BIN/build.txt" ]; then
         build_bins
     fi
 }
 
 bin_commit() {
     sed -n 's/^commit: \(.\{7\}\).*/\1/p' "$BIN/build.txt" 2>/dev/null
+}
+
+bin_built() {
+    sed -n 's/^built: //p' "$BIN/build.txt" 2>/dev/null
 }
 
 sha256_of() {
@@ -232,7 +308,8 @@ sha256_of() {
 
 # fake_start [fake server flags...]: listens on FAKE_PORT; its log and every body it
 # received go to ycrash/. Extra flags script its replies (-status, -delay, -drop,
-# -fin-actions, -tls, ...; yc-fake-server -h).
+# -fin-actions, -tls, ...; yc-fake-server -h). The test passwords go to bin/secrets.txt,
+# which the fake watches for.
 fake_start() {
     local dir=$SCENARIO_DIR/ycrash
     mkdir -p "$dir"
@@ -242,8 +319,15 @@ fake_start() {
         exit 2
     fi
 
-    local args=(-addr "127.0.0.1:$FAKE_PORT" -api-key "$FAKE_KEY" -out "$dir/received"
-        -secrets-file "$SECRETS" -log-level debug "$@")
+    local args=(-addr "127.0.0.1:$FAKE_PORT" -api-key "$FAKE_KEY" -out "$dir/received" -log-level debug)
+    if [ ${#QA_SECRET_VARS[@]} -gt 0 ]; then
+        local var
+        for var in "${QA_SECRET_VARS[@]}"; do
+            say "${!var}"
+        done > "$SECRETS"
+        args+=(-secrets-file "$SECRETS")
+    fi
+    args+=("$@")
 
     {
         say "# the fake yCrash server, started before the agent"
@@ -280,8 +364,8 @@ fake_stop() {
 # agent_run [--label L] [--env NAME VAR]... [--during FUNCTION] [--for SECONDS] -- <yc arguments>
 #
 # Runs bin/yc in agent/ (agent/<label>/ with --label), its console in agent.log, and
-# writes command.txt: the command to retype, each environment value by the lib.sh
-# variable holding it (a password is never written out), and the outcome.
+# writes command.txt: the command to retype, each environment value by the variable
+# holding it (a password is never written out), and the outcome.
 #   --env NAME VAR  sets NAME to the value of the variable VAR, e.g. YC_PG_PASSWORD PG_MONITOR_PW
 #   --during F      runs the function F while the agent runs, e.g. to provoke errors
 #   --for S         stops the agent with SIGTERM S seconds after it started (for -m3, -port)
@@ -346,7 +430,7 @@ agent_run() {
     say "  $(date '+%H:%M:%S') agent exited $AGENT_EXIT after ${took}s"
 
     {
-        say "# Retype in bash from this directory. The passwords are lib.sh's: run"
+        say "# Retype in bash from this directory. The passwords are the QA helpers': run"
         say "# source $QA_ROOT/lib.sh first, or set them yourself."
         if [ -d "$SCENARIO_DIR/ycrash" ]; then
             say "# The fake yCrash server must be running first: ../ycrash/command.txt"
@@ -397,55 +481,15 @@ received_file() {
     first_match "$SCENARIO_DIR"/ycrash/received/yc-*/"$1".txt
 }
 
-# ------------------------------------------------------------------ PostgreSQL ---
+# ------------------------------------------------------------------- containers ---
 
-pg_super() { # <port> <database> [psql arguments...]
-    local port=$1 db=$2
-    shift 2
-    PGPASSWORD=$PG_SUPER_PW psql -h 127.0.0.1 -p "$port" -U postgres -d "$db" -q -X "$@"
-}
-
-# pg_log_mark <port>: remembers where the server's current log file ends, where that
-# file is readable here (the matrix servers' are, at the same path).
-pg_log_mark() {
-    PG_LOG_PORT=$1
-    PG_LOG_OFFSET=0
-    PG_LOG_FILE=$(pg_super "$1" postgres -At -c 'SELECT pg_current_logfile()' 2>/dev/null)
-    if [ -n "$PG_LOG_FILE" ] && [ -r "$PG_LOG_FILE" ]; then
-        PG_LOG_OFFSET=$(wc -c < "$PG_LOG_FILE" | tr -d ' ')
-    else
-        PG_LOG_FILE=
-    fi
-}
-
-# pg_log_copy: what the server logged since pg_log_mark, into database/server.log; after
-# a rotation, the new file's whole text into database/server-after-rotation.log (files
-# rotated through in between are not copied).
-pg_log_copy() {
-    if [ -z "$PG_LOG_FILE" ]; then
-        return 0
-    fi
-
-    local dir=$SCENARIO_DIR/database
-    mkdir -p "$dir"
-    tail -c +$((PG_LOG_OFFSET + 1)) "$PG_LOG_FILE" > "$dir/server.log"
-
-    local now
-    now=$(pg_super "$PG_LOG_PORT" postgres -At -c 'SELECT pg_current_logfile()' 2>/dev/null)
-    {
-        say "log file at the start: $PG_LOG_FILE, from byte $PG_LOG_OFFSET"
-        say "log file at the end:   $now"
-    } > "$dir/server-log-files.txt"
-    if [ -n "$now" ] && [ "$now" != "$PG_LOG_FILE" ] && [ -r "$now" ]; then
-        cp "$now" "$dir/server-after-rotation.log"
-    fi
-}
-
-# throwaway_pg <name> <port> <image> [docker run options...] [-- server options...]
-# A PostgreSQL container for one scenario, removed when the scenario ends. Its docker
-# run line goes to database/<name>.txt.
-throwaway_pg() {
-    local name=$1 port=$2 image=$3
+# container_start <party> <name> <image> [docker run options...] [-- command and arguments...]
+# A Docker container for this scenario: a database, an application, anything the
+# scenario runs beside the agent. Removed when the scenario ends. Its docker run line,
+# each test password shown by its variable's name, and its image go to <party>/<name>.txt
+# (party: database, app, client). Skips where Docker is not running or cannot start it.
+container_start() {
+    local party=$1 name=$2 image=$3
     shift 3
 
     local opts=()
@@ -457,41 +501,40 @@ throwaway_pg() {
         shift
     fi
 
-    mkdir -p "$SCENARIO_DIR/database"
+    docker info >/dev/null 2>&1 || scenario_skip "Docker is not running"
+
+    local dir=$SCENARIO_DIR/$party
+    mkdir -p "$dir"
     docker rm -f "$name" >/dev/null 2>&1
 
-    local args=(run -d --name "$name" -e "POSTGRES_PASSWORD=$PG_SUPER_PW" -p "$port:5432"
-        ${opts[@]+"${opts[@]}"} "$image" "$@")
-    {
-        printf 'docker'
-        printf ' %q' "${args[@]}"
-        printf '\n'
-    } | sed "s/$PG_SUPER_PW/\$PG_SUPER_PW/" > "$SCENARIO_DIR/database/$name.txt"
+    local args=(run -d --name "$name" ${opts[@]+"${opts[@]}"} "$image" "$@")
+    hide_secrets "$(printf 'docker'; printf ' %q' "${args[@]}")" > "$dir/$name.txt"
 
-    docker "${args[@]}" >/dev/null || scenario_skip "docker could not start $name"
-    THROWAWAYS="$THROWAWAYS $name"
-
-    local waited=0
-    until pg_super "$port" postgres -c 'SELECT 1' >/dev/null 2>&1; do
-        waited=$((waited + 1))
-        if [ "$waited" -gt 60 ]; then
-            scenario_skip "$name did not start"
-        fi
-        sleep 1
-    done
+    # Registered first: docker can create the container and then fail to start it.
+    QA_CONTAINERS="$QA_CONTAINERS $name"
+    local out
+    out=$(docker "${args[@]}" 2>&1) ||
+        scenario_skip "docker could not start $name: $(say "$out" | grep -m1 'Error' || say "$out" | grep -v '^$' | tail -1)"
+    say "image: $image $(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null)" >> "$dir/$name.txt"
 }
 
-# throwaway_copy <name> <path in the container> <name under database/>
-throwaway_copy() {
-    docker cp "$1:$2" "$SCENARIO_DIR/database/$3" >/dev/null 2>&1
+# container_copy <name> <path in the container> <destination under the scenario's folder>
+container_copy() {
+    mkdir -p "$(dirname "$SCENARIO_DIR/$3")"
+    docker cp "$1:$2" "$SCENARIO_DIR/$3" >/dev/null 2>&1
 }
 
-throwaway_stop() {
+container_stop() {
     docker rm -f "$1" >/dev/null 2>&1
-    THROWAWAYS=$(say "$THROWAWAYS" | tr ' ' '\n' | grep -vx "$1" | tr '\n' ' ')
+    QA_CONTAINERS=$(say "$QA_CONTAINERS" | tr ' ' '\n' | grep -vx -- "$1" | tr '\n' ' ')
 }
 
-# ------------------------------------------------------------------- the pass ---
+# ----------------------------------------------------- per-kind helpers and the pass ---
+
+if [ -f "$QA_ROOT/lib-postgres.sh" ]; then
+    # shellcheck source=lib-postgres.sh
+    . "$QA_ROOT/lib-postgres.sh"
+fi
 
 if [ -f "$QA_ROOT/pass.sh" ]; then
     # shellcheck source=pass.sh

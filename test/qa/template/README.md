@@ -6,7 +6,7 @@ Rerun: `./run.sh` for every scenario, `./run.sh 002` for one, or a scenario's ow
 
 ## Setup
 
-- What `bin/` is built from, which servers and fixtures each scenario needs, what must not run at the same time.
+- What `bin/` is built from; what the pass's `pass_setup` prepares, if it has one; what each scenario's setup starts (servers, applications) and what it needs from the machine (Docker, tools, free ports).
 
 ## Scenarios
 

@@ -1,5 +1,6 @@
 # shellcheck settings for the QA scripts: follow the files they source, from the
-# script's own directory, and allow lib.sh's helpers to be called without arguments.
+# script's own directory, allow lib.sh's helpers to be called without arguments, and
+# allow functions that lib.sh calls by name (agent_run --during F).
 source-path=SCRIPTDIR
 external-sources=true
-disable=SC2119
+disable=SC2119,SC2329
