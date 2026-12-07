@@ -1,0 +1,79 @@
+name: End-to-end (PostgreSQL)
+
+# The built yc run against PostgreSQL as a user runs it: once and under -m3, from
+# another machine and on the database's own (inside its container), against the
+# fake yCrash server. Each test starts a PostgreSQL container, so the job runs on
+# a plain runner: a job inside a container has no Docker socket. It runs when
+# something a database capture goes through changes, and on request. A failed
+# test keeps its files under yc-e2e in the temporary directory.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'internal/capture/postgres/**'
+      - 'internal/capture/dbcore/**'
+      - 'internal/capture/postgres*.go'
+      - 'internal/capture/dbconnect.go'
+      - 'internal/capture/post.go'
+      - 'internal/agent/**'
+      - 'internal/cli/**'
+      - 'internal/config/**'
+      - 'internal/fakeserver/**'
+      - 'cmd/yc/**'
+      - 'test/e2e/harness/**'
+      - 'test/e2e/postgres/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/e2e-postgres.yml'
+  pull_request:
+    branches: ['**']
+    paths:
+      - 'internal/capture/postgres/**'
+      - 'internal/capture/dbcore/**'
+      - 'internal/capture/postgres*.go'
+      - 'internal/capture/dbconnect.go'
+      - 'internal/capture/post.go'
+      - 'internal/agent/**'
+      - 'internal/cli/**'
+      - 'internal/config/**'
+      - 'internal/fakeserver/**'
+      - 'cmd/yc/**'
+      - 'test/e2e/harness/**'
+      - 'test/e2e/postgres/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/e2e-postgres.yml'
+  workflow_dispatch:
+
+# A newer push to the same branch supersedes a run still in progress.
+concurrency:
+  group: e2e-postgres-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-postgres:
+    name: End-to-end (PostgreSQL)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Run the end-to-end tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: go test -tags e2e -timeout 30m -buildvcs=false -v ./test/e2e/postgres/...
+
+      - name: Keep the failed tests' files
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: e2e-postgres
+          path: ${{ runner.temp }}/yc-e2e
+          if-no-files-found: ignore
