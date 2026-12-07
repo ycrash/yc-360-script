@@ -20,7 +20,7 @@ var everyPlatform = []string{"meta", "gc", "td", "jfr", "top", "ps", "vmstat", "
 // perOS are the data types a Java capture uploads on one OS besides everyPlatform's.
 var perOS = map[string][]string{
 	"darwin": {"kernel", "hdsub"},
-	"linux":  {},
+	"linux":  {"dmesg", "hdsub"},
 }
 
 // javaUploads is what a Java capture sends to /ycrash-receiver on this OS, each once,

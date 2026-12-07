@@ -140,3 +140,49 @@ jobs:
 
       - name: Run tests
         run: go test -race -timeout 30m -buildvcs=false ./...
+
+  # The built yc run as a user runs it, against the fake yCrash server and a Java
+  # program it captures. Behind the e2e build tag, so `go test ./...` skips it.
+  e2e:
+    name: End-to-end (Alpine)
+    needs: resolve-go-version
+    runs-on: ubuntu-latest
+    container:
+      image: golang:${{ needs.resolve-go-version.outputs.go-version }}-alpine
+
+    steps:
+      - name: Install build and test dependencies
+        run: apk add --no-cache gcc musl-dev ncurses-dev ncurses-static git openjdk11
+
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Configure Java environment
+        run: |
+          echo "JAVA_HOME=/usr/lib/jvm/default-jvm" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/default-jvm/bin" >> "$GITHUB_PATH"
+
+      - name: Run the end-to-end tests
+        run: go test -tags e2e -timeout 20m -buildvcs=false -v ./test/e2e/application/...
+
+  e2e-macos:
+    name: End-to-end (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '11'
+
+      - name: Run the end-to-end tests
+        run: go test -tags e2e -timeout 20m -buildvcs=false -v ./test/e2e/application/...
