@@ -171,10 +171,11 @@ func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testi
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
 
 	fullCapture := uploadsTo(srv, fakeserver.Receiver)
-	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks", "pgErrors"} {
+	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks"} {
 		assert.Equal(t, 1, fullCapture[dt], "the full capture uploads %s once", dt)
 	}
 
+	assert.Zero(t, fullCapture["pgErrors"], "pg_errors.txt holds only log entries, and with no connection none was read")
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "one capture: the database's, not the process's")
 
 	incident := time.Date(2026, 12, 6, 15, 58, 0, 0, loadLocation(t, farFromUTC))
@@ -252,9 +253,11 @@ func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t 
 			waitForFullCaptureToEnd(t, app.database)
 
 			fullCapture := uploadsTo(srv, fakeserver.Receiver)
-			for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks", "pgErrors"} {
+			for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks"} {
 				assert.Equal(t, 1, fullCapture[dt], "the full capture uploads %s once", dt)
 			}
+
+			assert.Zero(t, fullCapture["pgErrors"], "pg_errors.txt holds only log entries, and with no connection none was read")
 
 			assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin))
 

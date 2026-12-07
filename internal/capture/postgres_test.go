@@ -373,7 +373,7 @@ func TestPostgresCaptureWritesTheLogHistoryOnlyForAnIncident(t *testing.T) {
 	require.NoError(t, err)
 
 	uploads := srv.Requests()
-	require.Len(t, uploads, len(postgresArtifactFiles)+1, "every file of the capture, and the history")
+	require.Len(t, uploads, len(postgresArtifactFiles), "every file of the capture but the empty pg_errors.txt, and the history")
 
 	var history string
 
@@ -667,6 +667,11 @@ func TestPostgresCaptureRunUnreachableTarget(t *testing.T) {
 	for _, name := range postgresArtifactFiles {
 		assert.FileExists(t, filepath.Join(dir, name))
 
+		if name == PostgresErrorsFileName {
+			assert.Empty(t, readSampledArtifact(t, name), "pg_errors.txt holds only log entries, and none was read")
+			continue
+		}
+
 		artifact := readSampledArtifact(t, name)
 		assert.Contains(t, artifact, "status=started",
 			"%s: the preamble is written before connecting", name)
@@ -800,8 +805,8 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 	require.NoError(t, err)
 
 	uploads := srv.Requests()
-	require.Len(t, uploads, len(postgresArtifactFiles)-len(postgresArtifactsAwaitingDT),
-		"every artifact with a dt is uploaded")
+	require.Len(t, uploads, len(postgresArtifactFiles)-len(postgresArtifactsAwaitingDT)-1,
+		"every artifact with a dt is uploaded, less pg_errors.txt, empty when the log was never read")
 
 	byDT := map[string]string{}
 	for _, upload := range uploads {
@@ -839,13 +844,17 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 		pgDTNonDefaultSettings: "source=pg_nondefault_settings",
 		pgDTCatalogMap:         "source=pg_catalog_map",
 		pgDTMemory:             "source=pg_memory",
-		pgDTErrors:             "source=pg_errors",
 	} {
 		assert.Contains(t, byDT[dt], source, "dt=%s carried another artifact's body", dt)
 		assert.Contains(t, byDT[dt], "status=connect_failed",
 			"dt=%s: a capture of a failure is uploaded like any other", dt)
 		assert.NotContains(t, byDT[dt], pgTestPassword, "dt=%s: the upload carries the password", dt)
 	}
+
+	assert.NotContains(t, byDT, pgDTErrors, "an empty pg_errors.txt is not sent")
+	assert.Regexp(t, `pg_errors\.txt written \(0/1 samples\); postgres connect failed: [^|;]*; empty file, not uploaded`, result.Msg,
+		"a tail that never sampled adds nothing to the connection's own failure")
+	assert.Equal(t, 1, strings.Count(result.Msg, "; empty file, not uploaded"), "only pg_errors.txt can be empty")
 
 	for _, name := range postgresArtifactFiles {
 		assert.Contains(t, result.Msg, name+" written",
@@ -865,9 +874,9 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 		"nothing posted under an empty dt: an invented value uploads and is then dropped "+
 			"silently at the far end, which is why the gate skips instead of guessing")
 
-	assert.Len(t, byDT, len(postgresArtifactFiles),
-		"every artifact the run writes goes up under a dt of its own, the newest under the "+
-			"values the agent proposed")
+	assert.Len(t, byDT, len(postgresArtifactFiles)-1,
+		"every artifact the run writes but the empty pg_errors.txt goes up under a dt of its own, "+
+			"the newest under the values the agent proposed")
 	assert.Equal(t, len(postgresArtifactsAwaitingDT),
 		strings.Count(result.Msg, "; not uploaded: dt value not yet assigned"),
 		"nothing is held back while no artifact lacks a value; the rule stays for one that does")
@@ -875,6 +884,50 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 	assert.True(t, result.Ok,
 		"the run's Ok is spent only on an artifact held back or refused, and there is none")
 	assert.Empty(t, srv.Violations(), "every upload is as the server expects, and none carries the password")
+}
+
+func TestPostgresCaptureUploadsAnErrorsFileOnlyWhenItHoldsEntries(t *testing.T) {
+	dir := t.TempDir()
+
+	srv := fakeserver.Start(t, fakeserver.Options{})
+	useFakeServer(t, srv)
+
+	task := &PostgresCapture{}
+	task.SetEndpoint(srv.URLFor(fakeserver.Receiver))
+
+	errorsArtifact := func(body string) postgres.ArtifactResult {
+		file, err := os.Create(filepath.Join(dir, fmt.Sprintf("pg_errors_%d.txt", len(body))))
+		require.NoError(t, err)
+		_, err = file.WriteString(body)
+		require.NoError(t, err)
+
+		return postgres.ArtifactResult{
+			Artifact:        postgres.NewErrors().Artifact(),
+			File:            file,
+			Status:          postgres.StatusComplete,
+			SamplesExpected: 1,
+			SamplesWritten:  1,
+		}
+	}
+
+	entry := "2026-12-03 11:13:05.123 UTC [4711] ERROR:  division by zero\n"
+
+	result, err := task.uploadArtifacts([]postgres.ArtifactResult{errorsArtifact(""), errorsArtifact(entry)},
+		postgres.Metadata{}, postgres.TailSummary{Read: true, Entries: 1})
+	require.NoError(t, err)
+
+	uploads := srv.Requests()
+	require.Len(t, uploads, 1, "the empty file is not sent")
+
+	body, err := uploads[0].Body()
+	require.NoError(t, err)
+	assert.Equal(t, pgDTErrors, uploads[0].DT)
+	assert.Equal(t, entry, string(body), "the log's entries alone")
+
+	assert.True(t, result.Ok, "an empty errors file is no failed upload")
+	assert.Contains(t, result.Msg, "pg_errors.txt written (1/1 samples); 1 log entry copied; empty file, not uploaded",
+		"the line says what the tail did, and that the empty file stayed behind")
+	assert.Empty(t, srv.Violations())
 }
 
 func TestPostgresCaptureMetadataLineKeepsItsProbeClauses(t *testing.T) {

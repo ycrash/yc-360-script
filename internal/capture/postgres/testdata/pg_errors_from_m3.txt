@@ -1,9 +1,3 @@
-# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid= status=started window=30s schedule=every interval=10s samples_expected=3 ts=2026-08-07T14:32:04.980Z
-# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid= sample=1 log_format=stderr log_formats=stderr log_path=/var/lib/postgresql/17/main/log/postgresql-2026-08-15_100224.log log_resolved_by=m3 log_access=direct matched_by=severity from_offset=153 to_offset=153 matched=0 redacted=0 bytes=0 ts=2026-08-07T14:32:05.020Z
-# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid= sample=2 log_format=stderr log_resolved_by=m3 matched_by=severity from_offset=153 to_offset=153 matched=0 redacted=0 bytes=0 ts=2026-08-07T14:32:15.020Z
-# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid= sample=3 log_format=stderr log_resolved_by=m3 matched_by=severity from_offset=153 to_offset=575 matched=1 redacted=3 bytes=289 ts=2026-08-07T14:32:25.020Z
 2026-12-06 10:00:12.410 UTC [51022] ERROR:  duplicate key value violates unique constraint "orders_pkey"
 2026-12-06 10:00:12.410 UTC [51022] DETAIL:  Key (id)=(<redacted>) already exists.
 2026-12-06 10:00:12.410 UTC [51022] STATEMENT:  INSERT INTO orders VALUES (<redacted>, '<redacted>')
-# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid= drain=true log_format=stderr log_resolved_by=m3 from_offset=575 to_offset=575 matched=0 redacted=0 bytes=0 ts=2026-08-07T14:32:35.040Z
-# engine=postgres source=pg_errors v=1 format=text scope=cluster db=orders_db dbid= status=connect_failed samples_expected=3 samples_written=3 samples_skipped=0 connect_error=too_many_connections ts=2026-08-07T14:32:35.052Z

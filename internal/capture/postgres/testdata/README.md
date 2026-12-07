@@ -634,24 +634,35 @@ The goldens:
   artifact in the feature with no fallback of any kind. `pg_health.txt`'s
   `pg_stat_database.deadlocks` counter is a substitute for deadlocks in Mode R;
   **nothing anywhere counts timeouts.**
+- `pg_timeouts_from_m3.txt` — a capture whose connection was refused, started
+  by M3 cycles that had the log open: the tail reads the file they read,
+  without a connection, from its end at the start of the window (`from_offset=`
+  in the first block), `log_resolved_by=m3` on every block and no `dbid`, since
+  no connection named it. A statement timeout logged in the window is held
+  until the next entry proves its end and written redacted, as on a connected
+  run. The closing block says `status=connect_failed` with `samples_written=3`:
+  the samples were taken, and the connection was still refused. The temporary
+  data directory is written as `/var/lib/postgresql/17/main`.
 - `pg_errors_full.txt` — the fourth log tail, uploading under `dt=pgErrors`,
-  proposed and unconfirmed. The events are measured from the matrix's
+  proposed and unconfirmed. **The log's entries alone, with no header line:** no
+  preamble, sample block or closing block (`Artifact.NoHeaders`), so the file
+  reads as the server's own log. The events are measured from the matrix's
   postgres:18 container on 2026-09-27: a unique violation with its `DETAIL` and
   `STATEMENT` lines, a `FATAL` at connection, a client's cancel (`57014`, like a
   statement timeout) and a `NOWAIT` refusal (`55P03`, like a lock timeout).
   Between them sit a statement timeout, which this file leaves to
-  `pg_timeouts.txt`, a `WARNING`, below the three levels, and `LOG` lines.
-  **`matched_by=severity` on every sample:** the entry's level decides, and the
-  deadlock and timeout matchers are run as their own tails run them to exclude
-  what they take, so no event is in two files. The client's cancel is held from
-  sample 3 to the drain: on stderr only the next entry proves where one ends.
+  `pg_timeouts.txt`, a `WARNING`, below the three levels, and `LOG` lines. The
+  entry's level decides, and the deadlock and timeout matchers are run as their
+  own tails run them to exclude what they take, so no event is in two files.
   **Redacted as `pg_deadlocks.txt` is**, plus the values an error quotes: the
   unique violation's `DETAIL` becomes `Key (id)=(<redacted>) already exists.`
-  and every `STATEMENT:` line `<redacted>`, so `redacted=2` in sample 2 and in
-  the drain, and `redacted=0` beside the `FATAL`, which quotes a database's
-  name — a name, and kept. Values in an error's message are found by a list of
-  known English message shapes (`invalid input syntax for type integer: "…"`
-  and the like), because PostgreSQL quotes names and values alike.
+  and the values in every `STATEMENT:` line `<redacted>`; the `FATAL` quotes a
+  database's name — a name, and kept. Values in an error's message are found by
+  a list of known English message shapes (`invalid input syntax for type
+  integer: "…"` and the like), because PostgreSQL quotes names and values alike.
+  A log that cannot be read leaves the file empty, which
+  `TestErrorsUnreadableLogLeavesTheFileEmpty` pins without a golden; an empty
+  file is not uploaded.
 - `pg_errors_translated_jsonlog.txt` — `pg_errors_full.txt`'s rules on a server
   whose `lc_messages` is `de_DE.UTF-8`, in jsonlog, which keeps the English level.
   The two records are measured from a postgres:17.12 container on 2026-12-05: a
@@ -659,25 +670,20 @@ The goldens:
   statement that failed, and a refused password. The message, `DETAIL` and
   `CONTEXT` are replaced whole, since the English shapes cannot find the values
   in German text; the statement keeps its shape, its dollar-quoted body a
-  string and so replaced, for `redacted=6` on two records.
+  string and so replaced.
 - `pg_errors_translated_stderr.txt` — the same server in stderr, from the same
   container: a refused password's `FATAL`, then a deadlock, a statement timeout
   and a missing relation at the German level `FEHLER`. Only the `FATAL` is
   matched. The `FEHLER` lines open no entry, so they are read as part of its
   `DETAIL`; the deadlock's own `DETAIL` line, whose keyword German keeps, opens a
   second `DETAIL`, and everything after it is read as part of that. All three
-  fields are replaced whole, `redacted=3`.
-- `pg_errors_unreadable.txt` — the remote regime, three samples with
-  `reason=unreadable` and no `matched=` anywhere, as the other tails.
+  fields are replaced whole.
 - `pg_errors_from_m3.txt` — a capture whose connection was refused, started
   by M3 cycles that had the log open: the tail reads the file they read,
-  without a connection, from its end at the start of the window,
-  `log_resolved_by=m3` on every block and no `dbid`, since no connection named
-  it. A unique violation logged in the window is held until the next entry
-  proves its end and written redacted, as on a connected run. The closing block
-  says `status=connect_failed` with `samples_written=3`: the samples were taken,
-  and the connection was still refused. The temporary data directory is written
-  as `/var/lib/postgresql/17/main`.
+  without a connection, from its end at the start of the window. A unique
+  violation logged in the window is held until the next entry proves its end
+  and written redacted, as on a connected run; the file holds that entry alone.
+  `pg_timeouts_from_m3.txt` shows the headers of the same run.
 - `logshapes/` — inputs, not goldens: entries copied byte for byte from the logs
   of PostgreSQL 14 to 19 with `log_statement = all`, `log_min_duration_statement
   = 0` and `auto_explain`, from a German 17 and 18 (`-de`), and from a 17 with
@@ -951,7 +957,8 @@ pin the rule below against the driver text that motivates it.
   and closing lines the same way. The periodic files' preamble and closing
   block, `pg_explain.txt`'s summaries, its unclaimed logged plans and its
   disabled marker, `pg_m3.txt`'s opening and closing lines, and every block of
-  `pg_metadata.txt`, `pg_catalog_map.txt` and the four log tails keep one line.
+  `pg_metadata.txt`, `pg_catalog_map.txt` and three of the four log tails keep
+  one line; `pg_errors.txt` has none.
   On each line the spec's keys come first, in the spec's order, and ours after
   them. The capture line is the same on every sample block of a
   file: `capture_id` is one UUID for the whole run, the same in every file;
@@ -1067,9 +1074,9 @@ sample line's nine lead and `ts` closes it.
   `0` included, on every block that carries captured text: each
   `pg_nondefault_settings.txt` sample, each `pg_sessions.txt` `pg_stat_activity`
   block and `pg_slow_queries.txt` `pg_stat_statements` block that read rows, each
-  `pg_deadlocks.txt`,
-  `pg_errors.txt` and `pg_timeouts.txt` block that reports a read (the drain
-  too), each `pg_log_history.txt` block that read a file, and each
+  `pg_deadlocks.txt` and `pg_timeouts.txt` block that reports a read (the drain
+  too; `pg_errors.txt` has no header lines, so no count), each
+  `pg_log_history.txt` block that read a file, and each
   `pg_explain.txt` plan block, whose count takes in the literal tier's `error=`.
   It is absent where no text was read or written — a log tail's `reason=`
   block, `pg_explain.txt`'s summaries and its disabled marker — as `matched=`
@@ -1127,7 +1134,7 @@ became two lines, its `sample=` became `sample_id=`, and `truncated=` moved from
 among the collector's keys to the sample line's fixed ones, where it is now on
 every sample block. A reader of the earlier version reads the capture line as a
 block of its own and finds no `sample=`. `pg_metadata.txt`, `pg_catalog_map.txt`
-and the four log tails did not change and are `v=1`.
+and the three log tails with header lines did not change and are `v=1`.
 
 `truncated=` in `pg_slow_queries.txt`, `pg_bloat.txt` and `pg_index_usage.txt`
 was `false` on every block until those files began writing `true` where their

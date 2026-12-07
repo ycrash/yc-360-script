@@ -801,6 +801,13 @@ type logTail struct {
 	// the last ones read.
 	rereadSettings bool
 
+	// noHeaders writes each block's body without its header line, so the file holds
+	// only the log's entries.
+	noHeaders bool
+
+	// summary adds up every block written, for a file with no header line to say it.
+	summary TailSummary
+
 	settings     logSettings
 	haveSettings bool
 
@@ -1172,8 +1179,10 @@ func (t *logTail) readDrain() (*tailRead, bool) {
 func (t *logTail) writeBlock(w io.Writer, fields []headerField, body []byte, at time.Time) error {
 	var block bytes.Buffer
 
-	if err := writeBlockHeaderFormat(&block, t.name, t.scope, formatText, fields, at); err != nil {
-		return err
+	if !t.noHeaders {
+		if err := writeBlockHeaderFormat(&block, t.name, t.scope, formatText, fields, at); err != nil {
+			return err
+		}
 	}
 
 	block.Write(body)
@@ -1216,6 +1225,10 @@ func (t *logTail) writeReasonBlock(w io.Writer, sc SampleContext) error {
 	if source.err != "" {
 		fields = append(fields, headerField{"error", source.err})
 	}
+
+	t.summary.UnreadSamples++
+	t.summary.NotRead = source.reason
+	t.summary.NotReadPath = source.path
 
 	// bytes=0, not omitted: absent bytes= is the window's own preamble/closing-block
 	// signature.
@@ -1286,6 +1299,19 @@ func (t *logTail) writeReadBlock(w io.Writer, sc SampleContext, read *tailRead, 
 	fields = append(fields, headerField{"bytes", strconv.Itoa(len(body))})
 
 	t.announced = true
+
+	t.summary.Read = true
+	t.summary.Entries += read.matched
+	t.summary.SkippedBytes += read.skipped
+	t.summary.EntriesCut += read.eventsTruncated
+
+	if read.truncated {
+		t.summary.Truncations++
+	}
+
+	if read.carryDropped {
+		t.summary.LinesDropped++
+	}
 
 	return t.writeBlock(w, fields, body, sc.At)
 }

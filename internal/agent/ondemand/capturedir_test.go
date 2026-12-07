@@ -176,10 +176,11 @@ func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T)
 	FullCapture(0, "", false, "", "")
 
 	uploads := receiverUploads(srv)
-	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgErrors", "agentlog"} {
+	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "agentlog"} {
 		assert.Equal(t, 1, uploads[dt], "the capture uploads %s once", dt)
 	}
 
+	assert.Zero(t, uploads["pgErrors"], "pg_errors.txt holds only log entries, and with no connection none was read")
 	assert.Zero(t, uploads["pgLogHistory"], "a capture with no incident time writes no log history")
 
 	var fins int

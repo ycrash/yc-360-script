@@ -168,7 +168,8 @@ func TestSamplerLastKnownKeepsTheAnswerMeasuredBeforeAnOutage(t *testing.T) {
 func TestErrorsGoldenFromM3(t *testing.T) {
 	k, dir := lastKnownBy(t, logFormatStderr)
 
-	results := runUnconnectedWindow(t, NewErrors(), k, dir.path, []string{windowError, unrelatedTraffic},
+	collector := NewErrors()
+	results := runUnconnectedWindow(t, collector, k, dir.path, []string{windowError, unrelatedTraffic},
 		30*time.Second, unconnectedClock(t, 3))
 
 	require.Equal(t, StatusConnectFailed, results[0].Status)
@@ -176,7 +177,42 @@ func TestErrorsGoldenFromM3(t *testing.T) {
 	artifact := artifactText(t, results[0])
 
 	assert.NotContains(t, artifact, "'paid'")
-	assert.Equal(t, bloatGolden(t, "pg_errors_from_m3.txt"), strings.ReplaceAll(artifact, dir.dataDirectory, testDataDirectory))
+	assert.Equal(t, bloatGolden(t, "pg_errors_from_m3.txt"), artifact)
+
+	assert.Equal(t, TailSummary{Read: true, Entries: 1}, collector.Summary(), "the log was read in every sample, with no connection")
+}
+
+func TestErrorsWithoutAConnectionLeaveTheFileEmptyWhereTheLogCannotBeRead(t *testing.T) {
+	requireUnprivileged(t)
+
+	k, dir := lastKnownBy(t, logFormatStderr)
+	require.NoError(t, os.Chmod(dir.path, 0o000))
+
+	collector := NewErrors()
+	results := runUnconnectedWindow(t, collector, k, dir.path, nil, 30*time.Second, unconnectedClock(t, 3))
+
+	require.Equal(t, StatusConnectFailed, results[0].Status)
+	assert.Empty(t, artifactText(t, results[0]), "no entry was read, and no line in the file says why")
+
+	summary := collector.Summary()
+
+	assert.False(t, summary.Read)
+	assert.Equal(t, 3, summary.UnreadSamples, "the summary does")
+	assert.Equal(t, reasonUnreadable, summary.NotRead)
+}
+
+func TestTimeoutsGoldenFromM3(t *testing.T) {
+	k, dir := lastKnownBy(t, logFormatStderr)
+
+	results := runUnconnectedWindow(t, NewTimeouts(), k, dir.path, []string{measuredStatementTimeout, unrelatedTraffic},
+		30*time.Second, unconnectedClock(t, 3))
+
+	require.Equal(t, StatusConnectFailed, results[0].Status)
+
+	artifact := artifactText(t, results[0])
+
+	assert.NotContains(t, artifact, "300ms")
+	assert.Equal(t, bloatGolden(t, "pg_timeouts_from_m3.txt"), strings.ReplaceAll(artifact, dir.dataDirectory, testDataDirectory))
 }
 
 func TestErrorsWithoutAConnectionReadTheLogInTheCyclesLanguage(t *testing.T) {
@@ -187,11 +223,11 @@ func TestErrorsWithoutAConnectionReadTheLogInTheCyclesLanguage(t *testing.T) {
 	collector.SetLastKnown(k)
 
 	tail := &tailHarness{t: t, collector: collector}
-	tail.next()
+	tail.nextText()
 
 	dir.append(stderrLogLine(48244, "FATAL", "Passwort-Authentifizierung für Benutzer »app_rw« fehlgeschlagen") + unrelatedTraffic)
 
-	body := tail.next().body + tail.next().body
+	body := tail.nextText() + tail.nextText()
 
 	assert.Contains(t, body, "FATAL:  <redacted>\n")
 	assert.NotContains(t, body, "app_rw")
@@ -200,7 +236,7 @@ func TestErrorsWithoutAConnectionReadTheLogInTheCyclesLanguage(t *testing.T) {
 func TestLogTailFollowsARotationOfTheCyclesLog(t *testing.T) {
 	k, dir := lastKnownBy(t, logFormatStderr)
 
-	collector := NewErrors()
+	collector := NewTimeouts()
 	collector.SetLastKnown(k)
 
 	tail := &tailHarness{t: t, collector: collector}
@@ -211,11 +247,11 @@ func TestLogTailFollowsARotationOfTheCyclesLog(t *testing.T) {
 
 	dir.rotate()
 	dir.writeCurrentLogfiles("stderr log/" + rotatedLogfile)
-	dir.append(windowError + unrelatedTraffic)
+	dir.append(measuredStatementTimeout + unrelatedTraffic)
 
 	body := tail.next().body + tail.next().body
 
-	assert.Contains(t, body, "duplicate key value violates unique constraint",
+	assert.Contains(t, body, "canceling statement due to statement timeout",
 		"the cycles' data directory names the new file, as it did for them")
 }
 
@@ -223,7 +259,7 @@ func TestLogTailWithoutAConnectionFindsTheLogTheCyclesSettingsName(t *testing.T)
 	k, dir := lastKnownBy(t, logFormatStderr)
 	k.logFile = logSource{}
 
-	collector := NewErrors()
+	collector := NewTimeouts()
 	collector.SetLastKnown(k)
 
 	opened := (&tailHarness{t: t, collector: collector}).next()
@@ -240,7 +276,7 @@ func TestLogTailWithoutAConnectionFallsBackToTheRoutesWhereTheCyclesFileIsGone(t
 	dir.writeCurrentLogfiles("stderr log/" + rotatedLogfile)
 	require.NoError(t, os.Remove(gone))
 
-	collector := NewErrors()
+	collector := NewTimeouts()
 	collector.SetLastKnown(k)
 
 	opened := (&tailHarness{t: t, collector: collector}).next()
@@ -259,17 +295,20 @@ func TestLogTailWithoutAConnectionDoesNotReopenTheCyclesFileAfterARotation(t *te
 	collector.SetLastKnown(k)
 
 	tail := &tailHarness{t: t, collector: collector}
-	tail.next()
+	assert.Empty(t, tail.nextText(), "opened at the end of the cycles' file")
 
 	rotated := dir.rotate()
 	dir.writeCurrentLogfiles("stderr log/" + rotatedLogfile)
 	require.NoError(t, os.Chmod(rotated, 0o000))
 
-	tail.next()
-	resolved := tail.next()
+	for range 2 {
+		assert.Empty(t, tail.nextText(), "pg_errors.txt says nothing of a log it cannot read")
+	}
 
-	assert.Equal(t, rotated, resolved.fields["log_path"], "the routes name the new file, and the cycles' file is not opened again")
-	assert.Equal(t, reasonUnreadable, resolved.fields["reason"])
+	summary := collector.Summary()
+
+	assert.Equal(t, rotated, summary.NotReadPath, "the routes name the new file, and the cycles' file is not opened again")
+	assert.Equal(t, reasonUnreadable, summary.NotRead)
 }
 
 func TestLogTailWithAConnectionReadsItsOwnSettings(t *testing.T) {
@@ -278,7 +317,7 @@ func TestLogTailWithAConnectionReadsItsOwnSettings(t *testing.T) {
 	dir := newLogDir(t)
 	dir.writeCurrentLogfiles("stderr log/" + filepath.Base(dir.path))
 
-	collector := NewErrors()
+	collector := NewTimeouts()
 	collector.SetLastKnown(k)
 
 	q := deniedQuerier(dir.settings())

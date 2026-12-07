@@ -664,6 +664,7 @@ func TestErrorsArtifact(t *testing.T) {
 	assert.Equal(t, "cluster", artifact.Scope)
 	assert.Equal(t, formatText, artifact.Format, "the body is the server's log bytes")
 	assert.Equal(t, Every(DefaultLogTailInterval), artifact.Schedule, "the other tails' 10s poll")
+	assert.True(t, artifact.NoHeaders, "the file holds the log's entries alone")
 
 	var _ Collector = NewErrors()
 	var _ Closing = NewErrors()
@@ -678,30 +679,40 @@ var errorsGoldenWrites = []string{
 }
 
 func TestErrorsGoldenFull(t *testing.T) {
-	results := runLogGoldenWindow(t, NewErrors(), logFormatStderr,
+	collector := NewErrors()
+	results := runLogGoldenWindow(t, collector, logFormatStderr,
 		priorTraffic, errorsGoldenWrites, 30*time.Second, logGoldenClock(t, 3))
 
 	require.Equal(t, StatusComplete, results[0].Status)
 
 	artifact := artifactText(t, results[0])
 
-	assert.Contains(t, artifact, "matched_by=severity", "by level, where the other tails match by code or message")
+	for line := range strings.SplitSeq(artifact, "\n") {
+		assert.False(t, strings.HasPrefix(line, "#"), "no header line, only the log's entries: %s", line)
+	}
+
 	assert.NotContains(t, artifact, "statement timeout", "pg_timeouts.txt's")
 	assert.NotContains(t, artifact, "WARNING:", "below the three levels")
 
 	assert.Equal(t, bloatGolden(t, "pg_errors_full.txt"), artifact)
+
+	assert.Equal(t, TailSummary{Read: true, Entries: 4}, collector.Summary(),
+		"the four entries the file holds, read in every sample and the drain")
 }
 
-func TestErrorsGoldenUnreadable(t *testing.T) {
-	results := runRemoteGoldenWindow(t, NewErrors(), 30*time.Second, logGoldenClock(t, 3))
+func TestErrorsUnreadableLogLeavesTheFileEmpty(t *testing.T) {
+	collector := NewErrors()
+	results := runRemoteGoldenWindow(t, collector, 30*time.Second, logGoldenClock(t, 3))
 
 	require.Equal(t, StatusComplete, results[0].Status)
 
-	artifact := artifactText(t, results[0])
+	assert.Empty(t, artifactText(t, results[0]), "no entry was read, and no line in the file says why")
 
-	assert.NotContains(t, artifact, "matched=", "no count beside a log that was never read")
-
-	assert.Equal(t, bloatGolden(t, "pg_errors_unreadable.txt"), artifact)
+	assert.Equal(t, TailSummary{
+		UnreadSamples: 3,
+		NotRead:       reasonUnreadable,
+		NotReadPath:   "/var/lib/postgresql/18/docker/log/postgresql-2026-08-15_000000.log",
+	}, collector.Summary(), "the summary does")
 }
 
 func TestErrorsRedactionReplacesEveryValueTheMeasuredErrorsQuote(t *testing.T) {
@@ -1068,11 +1079,11 @@ func TestErrorsRedactInTheLanguageTheirSettingsGive(t *testing.T) {
 			settings.lcMessages = tt.lcMessages
 
 			h := &tailHarness{t: t, collector: NewErrors(), q: deniedQuerier(settings)}
-			h.next()
+			h.nextText()
 
 			dir.append(entry + unrelatedTraffic)
 
-			assert.Equal(t, tt.want, h.next().body)
+			assert.Equal(t, tt.want, h.nextText())
 		})
 	}
 }
@@ -1087,14 +1098,15 @@ func TestErrorsReplaceEveryFieldButTheSQLUntilTheirSettingsAreRead(t *testing.T)
 		logfiles:    map[string]string{"": dir.path},
 	}
 
-	h := &tailHarness{t: t, collector: NewErrors(), q: q}
+	collector := NewErrors()
+	h := &tailHarness{t: t, collector: collector, q: q}
 
-	first := h.next()
-	require.Equal(t, resolvedByFunction, first.fields["log_resolved_by"], "the log is found without the settings")
+	h.nextText()
+	require.Equal(t, resolvedByFunction, collector.tail.source.resolvedBy, "the log is found without the settings")
 
 	dir.append("2026-12-05 10:00:00.000 UTC [7] ERROR:  relation \"orders\" does not exist at character 15\n" + unrelatedTraffic)
 
-	assert.Equal(t, "2026-12-05 10:00:00.000 UTC [7] ERROR:  <redacted>\n", h.next().body,
+	assert.Equal(t, "2026-12-05 10:00:00.000 UTC [7] ERROR:  <redacted>\n", h.nextText(),
 		"a language not read is not known to be English")
 
 	q.settingsErr = nil
@@ -1102,20 +1114,22 @@ func TestErrorsReplaceEveryFieldButTheSQLUntilTheirSettingsAreRead(t *testing.T)
 	dir.append("2026-12-05 10:00:01.000 UTC [7] ERROR:  relation \"orders\" does not exist at character 15\n" + unrelatedTraffic)
 
 	assert.Equal(t, "2026-12-05 10:00:01.000 UTC [7] ERROR:  relation \"orders\" does not exist at character 15\n",
-		h.next().body, "the next read has the settings, and the English rules keep a name")
+		h.nextText(), "the next read has the settings, and the English rules keep a name")
 }
 
 func TestErrorsGoldenTranslated(t *testing.T) {
 	for _, tt := range []struct {
-		format logFormat
-		log    string
-		golden string
+		format  logFormat
+		log     string
+		golden  string
+		entries int
 	}{
-		{logFormatJSON, measuredGermanJSON, "pg_errors_translated_jsonlog.txt"},
-		{logFormatStderr, ended(logFormatStderr, measuredGermanStderr), "pg_errors_translated_stderr.txt"},
+		{logFormatJSON, measuredGermanJSON, "pg_errors_translated_jsonlog.txt", 2},
+		{logFormatStderr, ended(logFormatStderr, measuredGermanStderr), "pg_errors_translated_stderr.txt", 1},
 	} {
 		t.Run(string(tt.format), func(t *testing.T) {
-			results := runLogGoldenWindowIn(t, "de_DE.UTF-8", NewErrors(), tt.format,
+			collector := NewErrors()
+			results := runLogGoldenWindowIn(t, "de_DE.UTF-8", collector, tt.format,
 				"", []string{tt.log}, 20*time.Second, logGoldenClock(t, 2))
 
 			require.Equal(t, StatusComplete, results[0].Status)
@@ -1126,6 +1140,7 @@ func TestErrorsGoldenTranslated(t *testing.T) {
 			assert.NotContains(t, artifact, "»")
 
 			assert.Equal(t, bloatGolden(t, tt.golden), artifact)
+			assert.Equal(t, TailSummary{Read: true, Entries: tt.entries}, collector.Summary())
 		})
 	}
 }

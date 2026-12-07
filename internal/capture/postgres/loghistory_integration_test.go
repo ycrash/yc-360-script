@@ -60,7 +60,7 @@ func TestMatrixLogHistory(t *testing.T) {
 				require.Error(t, matrixLogExec(t, worker, fmt.Sprintf(`SELECT 1 FROM "%s"`, seam)))
 
 				superuser := matrixSuperuser(t)
-				collectors := WithLogHistory([]Collector{NewErrors()}, time.Now())
+				collectors := WithLogHistory([]Collector{NewTimeouts(), NewErrors()}, time.Now())
 				history := collectors[0].(*LogHistory)
 
 				ctx, cancel := context.WithTimeout(context.Background(), ModuleDeadline)
@@ -106,16 +106,15 @@ func TestMatrixLogHistory(t *testing.T) {
 				assert.Regexp(t, `[Pp]arameters: \$1 = '<redacted>'`, read.String())
 				assert.Contains(t, read.String(), "Query Text: SELECT $1::text AS bound")
 
-				errors := newMatrixTail(t, matrixTarget(server, superuser), collectors[1].(*Errors))
+				timeouts := newMatrixTail(t, matrixTarget(server, superuser), collectors[1].(*Timeouts))
+				assert.Equal(t, current.fields["to_offset"], timeouts.sample().fields["from_offset"],
+					"the log tails begin where the history ended")
 
-				opened := errors.sample()
-				assert.Equal(t, current.fields["to_offset"], opened.fields["from_offset"],
-					"the errors file begins where the history ended")
+				errors := newMatrixTail(t, matrixTarget(server, superuser), collectors[2].(*Errors))
+				tailed := errors.sampleText()
 
 				after := fmt.Sprintf("yc-360 log history after %d", run)
 				require.Error(t, matrixLogExec(t, worker, fmt.Sprintf(`SELECT 1 FROM "%s"`, after)))
-
-				tailed := opened.body
 				deadline := time.Now().Add(20 * time.Second)
 
 				for !strings.Contains(tailed, after) {
@@ -124,9 +123,10 @@ func TestMatrixLogHistory(t *testing.T) {
 					matrixLogMarker(t, server)
 					time.Sleep(500 * time.Millisecond)
 
-					tailed += errors.sample().body
+					tailed += errors.sampleText()
 				}
 
+				assert.NotContains(t, tailed, "# engine=", "no header line, only the log's entries")
 				assert.NotEqual(t, strings.Contains(read.String(), seam), strings.Contains(tailed, seam),
 					"the newest entry when the history read is in one file or the other, not both")
 				assert.NotContains(t, tailed, before, "and nothing the history holds is copied again")

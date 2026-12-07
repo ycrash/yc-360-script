@@ -4455,6 +4455,16 @@ func newMatrixTail(t *testing.T, target Target, collector interface {
 func (m *matrixTail) sample() textBlock {
 	m.t.Helper()
 
+	blocks := parseTextArtifact(m.t, m.sampleText())
+	require.Len(m.t, blocks, 1)
+
+	return blocks[0]
+}
+
+// sampleText is one sample as written, which for pg_errors.txt is the entries alone.
+func (m *matrixTail) sampleText() string {
+	m.t.Helper()
+
 	m.index++
 
 	ctx, cancel := context.WithTimeout(context.Background(), ModuleDeadline)
@@ -4469,10 +4479,7 @@ func (m *matrixTail) sample() textBlock {
 		Redact:   func(err error) string { return errorText(err, "") },
 	}))
 
-	blocks := parseTextArtifact(m.t, buf.String())
-	require.Len(m.t, blocks, 1)
-
-	return blocks[0]
+	return buf.String()
 }
 
 func (m *matrixTail) drain() []textBlock {
@@ -5026,15 +5033,16 @@ func TestMatrixLogTailErrors(t *testing.T) {
 				}
 
 				superuser := matrixSuperuser(t)
-				tail := newMatrixTail(t, matrixTarget(server, superuser), NewErrors())
+				collector := NewErrors()
+				tail := newMatrixTail(t, matrixTarget(server, superuser), collector)
 
 				// Opened with it, so the two events it must leave are shown to be in its window.
 				deadlocks := newMatrixTail(t, matrixTarget(server, superuser), NewDeadlocks())
 				timeouts := newMatrixTail(t, matrixTarget(server, superuser), NewTimeouts())
 
-				opening := tail.sample()
-				require.Equal(t, string(format), opening.fields["log_format"])
-				require.Equal(t, LogAccessDirect, opening.fields["log_access"])
+				tail.sampleText()
+				require.Equal(t, format, collector.tail.source.format)
+				require.Equal(t, LogAccessDirect, collector.tail.source.logAccess())
 
 				deadlocks.sample()
 				timeouts.sample()
@@ -5070,11 +5078,12 @@ func TestMatrixLogTailErrors(t *testing.T) {
 					matrixLogMarker(t, server)
 
 					time.Sleep(500 * time.Millisecond)
-					body.WriteString(tail.sample().body)
+					body.WriteString(tail.sampleText())
 				}
 
 				read := body.String()
 
+				assert.NotContains(t, read, "# engine=", "no header line, only the log's entries")
 				assert.Equal(t, 1, strings.Count(read, "division by zero"))
 				assert.Equal(t, 2, strings.Count(read, "does not exist"), "the FATAL is taken, and the sentinel")
 				assert.Contains(t, read, "SELECT <redacted>/<redacted>",

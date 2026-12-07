@@ -32,8 +32,8 @@ func sampleCycle(t *testing.T, sampler *Sampler, minute, skipped int) (dbcore.Sa
 	return result, file.String()
 }
 
-// countOf returns how many times sql is in statements.
-func countOf(statements []string, sql string) int {
+// timesRun returns how many times sql is in statements.
+func timesRun(statements []string, sql string) int {
 	count := 0
 
 	for _, statement := range statements {
@@ -77,7 +77,7 @@ func TestSamplerSendsNoTextTheServerHas(t *testing.T) {
 	_, file := sampleCycle(t, sampler, 1, 0)
 
 	assert.Equal(t, golden(t, "pg_m3_later.txt"), file)
-	assert.Equal(t, 1, countOf(conn.ran, m3TextsSQL))
+	assert.Equal(t, 1, timesRun(conn.ran, m3TextsSQL))
 }
 
 func TestSamplerSendsTheTextsAgainAfterAFailedUpload(t *testing.T) {
@@ -173,7 +173,7 @@ func TestSamplerForgetsNoTextWhenTheStatementReadFails(t *testing.T) {
 
 	_, _, ok = sampleBlockOf(t, file, textSource)
 	assert.False(t, ok, "the failed read forgot no text")
-	assert.Equal(t, 1, countOf(conn.ran, m3TextsSQL))
+	assert.Equal(t, 1, timesRun(conn.ran, m3TextsSQL))
 }
 
 func TestSamplerDelaysTheTextReadFifteenCyclesAfterAFailure(t *testing.T) {
@@ -210,7 +210,7 @@ func TestSamplerDelaysTheTextReadFifteenCyclesAfterAFailure(t *testing.T) {
 		assert.Len(t, body, 1)
 	}
 
-	assert.Equal(t, 1, countOf(conn.ran, m3TextsSQL), "nothing is read during the delay")
+	assert.Equal(t, 1, timesRun(conn.ran, m3TextsSQL), "nothing is read during the delay")
 
 	_, file = sampleCycle(t, sampler, dbcore.TextRetryCycles+1, 0)
 

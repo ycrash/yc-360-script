@@ -292,6 +292,13 @@ func TestLogHistoryAndTheTailsShareNoEntryAndLoseNone(t *testing.T) {
 		"2026-08-15 10:16:31.000 UTC [51041] ERROR:  canceling statement due to statement timeout\n"+
 		"2026-08-15 10:16:31.000 UTC [51041] STATEMENT:  SELECT pg_sleep(<redacted>)\n", read.body,
 		"the entry the history left, and what came after")
+
+	missingRelation := "2026-08-15 10:16:33.000 UTC [51044] ERROR:  relation \"orders_archive\" does not exist at character 15\n"
+	appendFile(t, log.path, missingRelation+"2026-08-15 10:16:34.000 UTC [25610] LOG:  checkpoint complete: wrote 1 buffers (0.0%)\n")
+
+	errors := &tailHarness{t: t, collector: collectors[2].(*Errors), q: deniedQuerier(log.settings())}
+	assert.Equal(t, missingRelation, errors.nextText(),
+		"pg_errors.txt opens where the history ended too, and holds its one entry since, with no header line")
 }
 
 func TestLogHistoryTailsReadTheFileTheHistoryReadAcrossARotation(t *testing.T) {

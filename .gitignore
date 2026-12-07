@@ -9,3 +9,10 @@ yc
 .codesight
 internal/capture/testdata/ed-*
 .DS_Store
+
+# End-user QA passes: only the README, new-pass.sh, .shellcheckrc and the template are committed
+/test/qa/*
+!/test/qa/README.md
+!/test/qa/new-pass.sh
+!/test/qa/.shellcheckrc
+!/test/qa/template/

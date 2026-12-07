@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -251,6 +252,9 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 	explain := postgres.NewExplain(p.explainMode(), slowQueries)
 	explain.Interval = normal
 
+	// Kept for the run's summary line, which says what pg_errors.txt's missing headers would.
+	errorsLog := postgres.NewErrors()
+
 	window := &postgres.Window{
 		Target:   target,
 		Duration: duration,
@@ -283,7 +287,7 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 			postgres.NewDeadlocks(),
 			postgres.NewTimeouts(),
 			postgres.NewCheckpointLog(),
-			postgres.NewErrors(),
+			errorsLog,
 			postgres.Sessions{Interval: fast},
 			postgres.Health{Interval: normal},
 			postgres.XIDAge{Interval: normal},
@@ -319,7 +323,7 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
 
-	result, err := p.uploadArtifacts(results, collected)
+	result, err := p.uploadArtifacts(results, collected, errorsLog.Summary())
 	if err != nil {
 		return result, err
 	}
@@ -382,7 +386,9 @@ func (p *PostgresCapture) explainMode() string {
 	return p.Target.Explain
 }
 
-func (p *PostgresCapture) uploadArtifacts(artifacts []postgres.ArtifactResult, collected postgres.Metadata) (Result, error) {
+func (p *PostgresCapture) uploadArtifacts(
+	artifacts []postgres.ArtifactResult, collected postgres.Metadata, errorsLog postgres.TailSummary,
+) (Result, error) {
 	defer func() {
 		for _, artifact := range artifacts {
 			if artifact.File != nil {
@@ -406,10 +412,24 @@ func (p *PostgresCapture) uploadArtifacts(artifacts []postgres.ArtifactResult, c
 
 		summary := postgresArtifactSummary(artifact, collected)
 
+		if artifact.Artifact.FileName == PostgresErrorsFileName {
+			if text := errorsLog.String(); text != "" {
+				summary += "; " + text
+			}
+		}
+
 		dt := pgSampledDataType(artifact.Artifact)
 		if dt == "" {
 			messages = append(messages, summary+"; not uploaded: dt value not yet assigned")
 			ok = false
+
+			continue
+		}
+
+		// A file with no header lines is empty when nothing was read into it. The
+		// upload helper skips an empty file as a failure; here it is not one.
+		if artifact.Artifact.NoHeaders && fileEmpty(artifact.File) {
+			messages = append(messages, summary+"; empty file, not uploaded")
 
 			continue
 		}
@@ -427,6 +447,12 @@ func (p *PostgresCapture) uploadArtifacts(artifacts []postgres.ArtifactResult, c
 	}
 
 	return Result{Msg: strings.Join(messages, " | "), Ok: ok}, nil
+}
+
+func fileEmpty(file *os.File) bool {
+	info, err := file.Stat()
+
+	return err == nil && info.Size() == 0
 }
 
 // postgresArtifactSummary gives pg_metadata.txt a reading rather than a sample

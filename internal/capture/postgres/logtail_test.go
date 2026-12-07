@@ -143,6 +143,16 @@ func (h *tailHarness) sampleContext() SampleContext {
 func (h *tailHarness) next() textBlock {
 	h.t.Helper()
 
+	blocks := parseTextArtifact(h.t, h.nextText())
+	require.Len(h.t, blocks, 1, "one sample writes exactly one block")
+
+	return blocks[0]
+}
+
+// nextText is one sample as written, for a tail with no header lines.
+func (h *tailHarness) nextText() string {
+	h.t.Helper()
+
 	h.index++
 
 	// Set only when given, so that no h.q is a nil RowQuerier, not one holding a nil pointer.
@@ -154,10 +164,7 @@ func (h *tailHarness) next() textBlock {
 	var buf bytes.Buffer
 	require.NoError(h.t, h.collector.Sample(context.Background(), q, &buf, h.sampleContext()))
 
-	blocks := parseTextArtifact(h.t, buf.String())
-	require.Len(h.t, blocks, 1, "one sample writes exactly one block")
-
-	return blocks[0]
+	return buf.String()
 }
 
 func (h *tailHarness) drain() []textBlock {
