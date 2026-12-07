@@ -34,9 +34,11 @@ func Build(dir string, flags ...string) (string, error) {
 	return bin, nil
 }
 
-// BuildForContainer builds cmd/yc for Linux through Dockerfile.base.alpine, for a run
-// inside a container of the given architecture, and returns the binary's path. The
-// image links procps' ncurses statically, which top needs.
+// BuildForContainer builds cmd/yc for Linux in the golang Alpine image for the
+// container's architecture, as Dockerfile.base.alpine does, and returns the binary's
+// path. procps links ncurses and the C library statically there, so the binary runs on
+// any Linux, a Debian database image's included. The source is mounted rather than
+// copied, and the build cache kept in a Docker volume, so a rebuild is quick.
 func BuildForContainer(dir, arch string) (string, error) {
 	root, err := ModuleRoot()
 	if err != nil {
@@ -48,14 +50,26 @@ func BuildForContainer(dir, arch string) (string, error) {
 		return "", err
 	}
 
+	modCache, err := exec.Command("go", "env", "GOMODCACHE").Output()
+	if err != nil {
+		return "", fmt.Errorf("go env GOMODCACHE: %w", err)
+	}
+
 	out := filepath.Join(dir, "linux-"+arch)
-	cmd := exec.Command("docker", "build", "--quiet",
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return "", err
+	}
+
+	cmd := exec.Command("docker", "run", "--rm",
 		"--platform", "linux/"+arch,
-		"--build-arg", "GO_VERSION="+goVersion,
-		"-f", filepath.Join(root, "Dockerfile.base.alpine"),
-		"--target", "export",
-		"-o", out,
-		root)
+		"-v", root+":/src:ro",
+		"-v", strings.TrimSpace(string(modCache))+":/go/pkg/mod",
+		"-v", "yc-e2e-go-build-"+arch+":/root/.cache/go-build",
+		"-v", out+":/out",
+		"-w", "/src",
+		"golang:"+goVersion+"-alpine",
+		"sh", "-c", "apk add --no-cache gcc musl-dev ncurses-dev ncurses-static git >/dev/null && "+
+			"go build -buildvcs=false -ldflags='-s -w' -o /out/yc ./cmd/yc")
 
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("building cmd/yc for linux/%s: %w\n%s", arch, err, output)

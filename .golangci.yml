@@ -38,9 +38,6 @@ linters:
           disabled: true  # Would require significant refactoring (ApiKey -> APIKey, etc)
 
   exclusions:
-    paths:
-      # Its helpers are still empty, and unused until its tests are written.
-      - test/e2e/postgres
     rules:
       # Test stubs must match the signature of the func-typed field they are
       # assigned to, so unused params/results there are not actionable.
