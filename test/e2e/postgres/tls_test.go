@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,11 +25,16 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-func TestATLSConnectionIsVerified(t *testing.T) {
+func TestTheTLSBlockEncryptsAndChecksAsConfigured(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
-	db := startDatabase(t, dir, databaseOptions{})
+	// The server logs each connection, with whether it was encrypted.
+	db := startDatabase(t, dir, databaseOptions{ServerOptions: []string{"-c", "log_connections=on"}})
+	// The cases that read the server's log of their own connections each connect to a
+	// database of their own, as the cases run at once.
+	db.exec(t, "CREATE DATABASE yc_tls_default")
+	db.exec(t, "CREATE DATABASE yc_tls_off")
 
 	// The server's certificate names the host the agent reaches it by, from another machine.
 	ca := newAuthority(t, "yc-e2e test CA")
@@ -82,6 +88,147 @@ func TestATLSConnectionIsVerified(t *testing.T) {
 		harness.RequireFinLast(t, srv)
 		harness.RequireNoViolations(t, srv)
 	})
+
+	t.Run("no tls key: encrypted, the certificate not checked", func(t *testing.T) {
+		t.Parallel()
+
+		dir := harness.TestDir(t)
+		srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+		config := db.config(t, dir, target{where: fromAnotherMachine, configFile: configFile{
+			noTLSKey: true, database: "yc_tls_default", captureDuration: "10s",
+		}})
+
+		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+		assert.NotContains(t, res.Console, "connection failed", "the console")
+
+		meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
+		for _, row := range []string{"target_sslmode,require\n", "target_tls_enabled,true\n", "target_tls_verify,false\n"} {
+			assert.Contains(t, meta, row, "pg_metadata.txt as the server received it")
+		}
+
+		connections := db.connectionsTo(t, "yc_tls_default")
+		require.NotEmpty(t, connections, "the agent's connections in the server's log")
+
+		for _, line := range connections {
+			assert.Contains(t, line, "SSL enabled", "the server's log of the agent's connection")
+		}
+
+		harness.RequireFinLast(t, srv)
+		harness.RequireNoViolations(t, srv)
+	})
+
+	t.Run("enabled: false: plaintext, with a warning", func(t *testing.T) {
+		t.Parallel()
+
+		dir := harness.TestDir(t)
+		srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+		config := db.config(t, dir, target{where: fromAnotherMachine, configFile: configFile{
+			database: "yc_tls_off", captureDuration: "10s",
+		}})
+
+		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+		assert.Contains(t, res.Console, "postgres.tls.enabled=false - the connection will not be encrypted", "the console")
+		assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "target_sslmode,disable\n",
+			"pg_metadata.txt as the server received it")
+
+		connections := db.connectionsTo(t, "yc_tls_off")
+		require.NotEmpty(t, connections, "the agent's connections in the server's log")
+
+		for _, line := range connections {
+			assert.NotContains(t, line, "SSL enabled", "the server's log of the agent's connection")
+		}
+
+		harness.RequireFinLast(t, srv)
+		harness.RequireNoViolations(t, srv)
+	})
+
+	t.Run("an address the certificate does not name, then serverName", func(t *testing.T) {
+		t.Parallel()
+
+		dir := harness.TestDir(t)
+		client := anotherMachine(t, dir)
+
+		// The database's address, which the certificate does not carry: it names the host.
+		hosts := strings.Fields(client.Exec(t, "getent", "ahostsv4", "host.docker.internal"))
+		require.NotEmpty(t, hosts, "the address of host.docker.internal")
+		address := hosts[0]
+
+		capture := func(dir string, tls []string) (harness.Result, *fakeserver.Server) {
+			writeFile(t, filepath.Join(dir, "ca.crt"), ca.certPEM)
+			srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+			config := writeConfig(t, dir, configFile{host: address, port: db.port, tls: tls, captureDuration: "10s"})
+
+			return harness.StartInContainer(t, client.Name, harness.Command{
+				Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, server, srv.APIKey()),
+			}).Wait(t, harness.RunTimeout), srv
+		}
+
+		res, srv := capture(dir, verified)
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+		assert.Contains(t, res.Console, "PostgreSQL connection failed: the server's TLS certificate failed verification",
+			"the console")
+		assert.Contains(t, res.Console, "x509: certificate is valid for 127.0.0.1, not "+address, "the console")
+		assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgSessions")), "status=connect_failed",
+			"pg_sessions.txt as the server received it")
+		harness.RequireNoViolations(t, srv)
+
+		named := filepath.Join(dir, "with-server-name")
+		require.NoError(t, os.Mkdir(named, 0o700))
+
+		res, srv = capture(named, append(verified, "serverName: host.docker.internal"))
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+		assert.NotContains(t, res.Console, "connection failed", "the console")
+
+		meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
+		for _, row := range []string{"target_sslmode,verify-full\n", "target_tls_server_name,host.docker.internal\n"} {
+			assert.Contains(t, meta, row, "pg_metadata.txt as the server received it")
+		}
+
+		harness.RequireFinLast(t, srv)
+		harness.RequireNoViolations(t, srv)
+	})
+
+	t.Run("verified with no caFile: the system's trust store", func(t *testing.T) {
+		t.Parallel()
+
+		dir := harness.TestDir(t)
+		srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+		config := db.config(t, dir, target{where: fromAnotherMachine, configFile: configFile{
+			tls: []string{"enabled: true", "verifyServerCertificate: true"}, captureDuration: "10s",
+		}})
+
+		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+		assert.Contains(t, res.Console, "PostgreSQL connection failed: the server's TLS certificate failed verification",
+			"the console")
+		assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "target_tls_ca_file,system\n",
+			"pg_metadata.txt as the server received it")
+		harness.RequireFinLast(t, srv)
+		harness.RequireNoViolations(t, srv)
+	})
+}
+
+// connectionsTo is the lines the server logged for each connection the agent's role was
+// authorized on database.
+func (d *database) connectionsTo(t *testing.T, database string) []string {
+	t.Helper()
+
+	var lines []string
+
+	for line := range strings.Lines(d.container.Exec(t, "sh", "-c", `cat "$PGDATA"/log/*.log`)) {
+		if strings.Contains(line, "connection authorized: user="+monitorUser+" database="+database+" ") {
+			lines = append(lines, line)
+		}
+	}
+
+	return lines
 }
 
 // enableTLS gives the server the certificate and key in the files named, owned by its

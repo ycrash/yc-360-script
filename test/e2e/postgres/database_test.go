@@ -174,6 +174,8 @@ type configFile struct {
 	noTLSKey bool
 	// captureDuration is a one-shot capture's window; 30s when empty.
 	captureDuration string
+	// agentOnDbHost declares that the agent runs on the database's machine.
+	agentOnDbHost bool
 }
 
 // writeConfig writes db.yaml into dir, readable by its owner alone, for the database c
@@ -223,6 +225,10 @@ func writeConfig(t *testing.T, dir string, c configFile, options ...string) stri
 	}
 
 	fmt.Fprintf(&b, "      captureDuration: %s\n      frequency: 10s\n", c.captureDuration)
+
+	if c.agentOnDbHost {
+		b.WriteString("      agentOnDbHost: true\n")
+	}
 
 	if err := os.WriteFile(filepath.Join(dir, "db.yaml"), []byte(b.String()), 0o600); err != nil {
 		t.Fatal(err)
@@ -320,10 +326,16 @@ func requireSummaries(t *testing.T, console string) {
 func startAgentElsewhere(t *testing.T, dir string, env string, args []string) *harness.Agent {
 	t.Helper()
 
-	client := harness.StartContainer(t, dir, postgresImage,
-		[]string{harness.ContainerHostOption, "--entrypoint", "sleep"}, "infinity")
-
-	return harness.StartInContainer(t, client.Name, harness.Command{
+	return harness.StartInContainer(t, anotherMachine(t, dir).Name, harness.Command{
 		Bin: ycLinux, Dir: dir, Env: []string{env}, Args: args,
 	})
+}
+
+// anotherMachine starts the container startAgentElsewhere runs yc in, for a test that
+// changes it before yc starts.
+func anotherMachine(t *testing.T, dir string) *harness.Container {
+	t.Helper()
+
+	return harness.StartContainer(t, dir, postgresImage,
+		[]string{harness.ContainerHostOption, "--entrypoint", "sleep"}, "infinity")
 }

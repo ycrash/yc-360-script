@@ -3,10 +3,16 @@
 package postgres
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"yc-agent/internal/dbfaults"
 	"yc-agent/internal/fakeserver"
 	"yc-agent/test/e2e/harness"
 )
@@ -76,4 +82,127 @@ func TestALogNotWrittenToAFileIsExplained(t *testing.T) {
 	harness.RequireFinLast(t, srv)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
+}
+
+func TestTheDocumentedLogAccessDeploymentsLetTheAgentReadTheLog(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the agent run as the postgres account", func(t *testing.T) {
+		t.Parallel()
+
+		dir := harness.TestDir(t)
+		db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}})
+
+		requireLogRead(t, captureWithDeadlock(t, dir, db, db.faults(t, dir), "postgres"), dataLogDir)
+	})
+
+	t.Run("the log moved out of the data directory, 0640, the agent's account in the postgres group", func(t *testing.T) {
+		t.Parallel()
+
+		dir := harness.TestDir(t)
+		db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}})
+
+		// As a DBA applies it to a running server: the directory, the two settings and a
+		// reload, then a new file, since the mode applies only to files created after it.
+		const moved = "/var/log/postgresql-yc/"
+		db.container.Exec(t, "install", "-d", "-o", "postgres", "-g", "postgres", "-m", "0750", moved)
+		db.exec(t, "ALTER SYSTEM SET log_directory = '"+moved+"'")
+		db.exec(t, "ALTER SYSTEM SET log_file_mode = '0640'")
+		db.exec(t, "SELECT pg_reload_conf()")
+		faults := db.faults(t, dir)
+		require.NoError(t, faults.RotateLog(t.Context()))
+		harness.WaitUntil(t, 30*time.Second, "the server to write its log in "+moved, func() bool {
+			return strings.HasPrefix(db.exec(t, "SELECT pg_current_logfile()"), moved)
+		})
+
+		requireLogRead(t, captureWithDeadlock(t, dir, db, faults, "nobody:postgres"), moved)
+
+		// The directory and the mode are one half; the group is the other.
+		dir = filepath.Join(dir, "without-the-group")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+		config := db.config(t, dir, target{where: onTheHost})
+
+		res := harness.StartInContainer(t, db.container.Name, harness.Command{
+			Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, server, srv.APIKey()),
+			User: "nobody",
+		}).Wait(t, harness.RunTimeout)
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+
+		for _, dt := range logFiles {
+			assert.True(t, hasLine(string(harness.Body(t, srv, fakeserver.Receiver, dt)),
+				"reason=unreadable log_access=none", "log_path="+moved),
+				"%s as the server received it says the log in %s could not be read", dt, moved)
+		}
+
+		harness.RequireNoViolations(t, srv)
+	})
+
+	t.Run("a data directory initialised for group access, the agent's account in the postgres group", func(t *testing.T) {
+		t.Parallel()
+
+		dir := harness.TestDir(t)
+		db := startDatabase(t, dir, databaseOptions{
+			DockerOptions: []string{harness.ContainerHostOption, "-e", "POSTGRES_INITDB_ARGS=--allow-group-access"},
+			ServerOptions: []string{"-c", "log_file_mode=0640"},
+		})
+
+		// The image creates the data directory as root, in root's group; initdb run by the
+		// postgres account, as an installation runs it, leaves it in postgres's.
+		db.container.Exec(t, "sh", "-c", `chgrp postgres "$PGDATA"`)
+
+		requireLogRead(t, captureWithDeadlock(t, dir, db, db.faults(t, dir), "nobody:postgres"), dataLogDir)
+	})
+}
+
+// dataLogDir is where the server writes its log by default: log/ in the data directory.
+const dataLogDir = "/var/lib/postgresql/18/docker/log/"
+
+// captureWithDeadlock runs a one-shot capture on the database's host as account, with a
+// deadlock from faults in its window, and returns the fake it was sent to.
+func captureWithDeadlock(t *testing.T, dir string, db *database, faults *dbfaults.Injector, account string) *fakeserver.Server {
+	t.Helper()
+
+	opts := serverOptions()
+	opts.Secrets = append(opts.Secrets, faults.Prefix())
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	config := db.config(t, dir, target{where: onTheHost})
+
+	agent := harness.StartInContainer(t, db.container.Name, harness.Command{
+		Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, server, srv.APIKey()),
+		User: account,
+	})
+	agent.WaitForConsole(t, "Confirmed this machine runs the database", time.Minute)
+	time.Sleep(logStartMargin)
+	require.NoError(t, faults.Deadlock(t.Context()))
+
+	res := agent.Wait(t, harness.RunTimeout)
+
+	assert.Equal(t, 0, res.ExitCode, "exit code")
+	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
+	harness.RequireFinLast(t, srv)
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+
+	return srv
+}
+
+// requireLogRead fails the test unless the capture read the server's log in logDir, the
+// deadlock with it.
+func requireLogRead(t *testing.T, srv *fakeserver.Server, logDir string) {
+	t.Helper()
+
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "log_access,direct\n",
+		"pg_metadata.txt as the server received it")
+
+	for _, dt := range logFiles {
+		body := string(harness.Body(t, srv, fakeserver.Receiver, dt))
+		assert.True(t, hasLine(body, "log_access=direct", "log_path="+logDir),
+			"%s as the server received it says it read the log in %s", dt, logDir)
+		assert.NotContains(t, body, "reason=", "%s as the server received it", dt)
+	}
+
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgDeadlocks")), "ERROR:  deadlock detected",
+		"pg_deadlocks.txt as the server received it")
 }
