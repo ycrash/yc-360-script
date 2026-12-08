@@ -71,8 +71,9 @@ func TestPostgresValidateDefaults(t *testing.T) {
 		assert.False(t, *p.TLS.VerifyServerCertificate, "and not verified")
 
 		require.Len(t, warnings, 2)
-		assert.Contains(t, warnings[0], "postgres.database not set")
-		assert.Contains(t, warnings[0], "pg_stat_statements")
+		assert.Equal(t, `postgres.database not set - defaulting to "postgres". Table health covers only the connected `+
+			"database, and query statistics require connecting to a database where pg_stat_statements is installed "+
+			"- name the application database to capture both.", warnings[0])
 		assert.Contains(t, warnings[1], "postgres.frequency is unset and defaults to 5m0s",
 			"the default does not fit a 2m window, and a block that set no frequency is told")
 	})
@@ -664,7 +665,8 @@ func TestPostgresValidateSSLModeIsRefused(t *testing.T) {
 		{"verify-ca", "sslmode: verify-ca has no tls: form"},
 		{"prefer", "sslmode: prefer has no tls: form, since it can fall back to plaintext"},
 		{"allow", "sslmode: allow has no tls: form, since it can fall back to plaintext"},
-		{"verify-fully", `sslmode: "verify-fully" is not a mode`},
+		{"verify-fully", `sslmode: "verify-fully" is not a mode; the tls: block takes enabled, ` +
+			"verifyServerCertificate, caFile and serverName"},
 	}
 
 	for _, tt := range tests {
@@ -722,6 +724,15 @@ func TestPostgresRefusesAKeyItDoesNotTake(t *testing.T) {
 	require.Error(t, err, "a dropped verifyServerCertificate: true would run unverified, without a word")
 	assert.ErrorContains(t, err, "postgres.tls.verifyservercertificate (line 8) is not a key tls: takes - "+
 		"its keys are enabled, verifyServerCertificate, caFile, serverName")
+}
+
+func TestPostgresNamesALoneKeyItDoesNotTake(t *testing.T) {
+	p := decodePostgresBlock(t, "hostname: db-prod-01.internal")
+
+	_, err := p.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "postgres.hostname (line 2) is not a key postgres: takes")
+	assert.NotContains(t, err.Error(), "empty or has no recognised keys", "the key is named, not the block called empty")
 }
 
 func TestPostgresValidateTLS(t *testing.T) {
@@ -794,7 +805,7 @@ func TestPostgresValidateTLS(t *testing.T) {
 	}{
 		"verification over plaintext": {
 			&PostgresTLS{Enabled: boolPtr(false), VerifyServerCertificate: boolPtr(true)},
-			"postgres.tls.verifyServerCertificate is true but tls.enabled is false",
+			"postgres.tls.verifyServerCertificate is true but tls.enabled is false - a certificate can only be checked over TLS",
 		},
 		"a CA file over plaintext": {
 			&PostgresTLS{Enabled: boolPtr(false), CAFile: "/etc/ycrash/ca.pem"},
