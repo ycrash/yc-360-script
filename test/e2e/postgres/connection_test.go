@@ -31,8 +31,9 @@ func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	})
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
-	// The window is 30s; with no connection there is nothing to wait for.
-	assert.Less(t, time.Since(started), 15*time.Second, "the run's time")
+	// With no connection the run ends before the 30s window. ping.out alone can take 15s:
+	// where no echo reply comes back, as on GitHub's runners, ping waits 10s after its sixth.
+	assert.Less(t, time.Since(started), 30*time.Second, "the run's time, against the 30s window")
 	requireConnectionError(t, res.Console, fmt.Sprintf("nothing is accepting connections at 127.0.0.1:%d. "+
 		"Check port and host in the postgres: block, and that the database is running.", port))
 
