@@ -73,13 +73,39 @@ jobs:
       - name: Run the matrix
         run: go test -tags pgintegration -timeout 30m -buildvcs=false -count=1 ./internal/capture/postgres/...
 
+      # Only inside the database's container does the agent share the server's
+      # process table, the one place the same-host checks answer yes: the package's
+      # test binary, which needs no cgo, is copied into pg17 and run there.
+      - name: Run the same-host checks inside pg17
+        run: |
+          CGO_ENABLED=0 GOOS=linux go test -tags pgintegration -buildvcs=false -c -o "$RUNNER_TEMP/yc-pgtest" ./internal/capture/postgres/
+          docker compose -f compose.pg.yaml cp "$RUNNER_TEMP/yc-pgtest" pg17:/tmp/yc-pgtest
+          docker compose -f compose.pg.yaml exec -T -w /tmp -e YC_PG_SAME_HOST=127.0.0.1:5432 pg17 \
+            /tmp/yc-pgtest -test.run '^TestSameHostSampler' -test.v -test.timeout 5m
+
+      # A streaming standby of pg17, for the reads a server in recovery answers.
+      # Started after the suite, which counts every connection to its servers.
+      - name: Start pg17's standby
+        run: |
+          docker compose -f compose.pg.yaml exec -T pg17 psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE yc_replicator WITH REPLICATION LOGIN PASSWORD 'yc-replicator-pw'"
+          docker compose -f compose.pg.yaml exec -T pg17 sh -c \
+            'echo "host replication yc_replicator all scram-sha-256" >> "$PGDATA/pg_hba.conf"'
+          docker compose -f compose.pg.yaml exec -T pg17 psql -U postgres -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()'
+          docker compose -f compose.pg.yaml --profile replica up -d --wait pg17-replica
+
+      - name: Run the standby checks
+        env:
+          YC_PG_STANDBY_PORT: '15427'
+        run: go test -tags pgintegration -timeout 10m -buildvcs=false -count=1 -run '^TestMatrixSamplerOnAStandby$' ./internal/capture/postgres/
+
       - name: Server logs on failure
         if: failure()
-        run: docker compose -f compose.pg.yaml logs --tail 200
+        run: docker compose -f compose.pg.yaml --profile replica logs --tail 200
 
       - name: Stop servers
         if: always()
-        run: docker compose -f compose.pg.yaml down -v
+        run: docker compose -f compose.pg.yaml --profile replica down -v
 
   mysql:
     name: MySQL 8.0-9 and Percona 8.4

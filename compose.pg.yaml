@@ -21,7 +21,8 @@
 # default is 0600 and they are owned by uid 999, which the host user is not.
 # That is the measured permission model of a real installation turned into a
 # fixture line - and it is exactly the question the fixture therefore CANNOT
-# ask, which is why manual-tests/9-log-tail.sh exists.
+# ask: only a locally installed server, or the agent run inside a database's
+# container as each OS account, can.
 #
 # Every server gets the same init script and the same command line except for
 # two settings, both of which encode the version in a path - which is what this
@@ -158,11 +159,15 @@ services:
       - ./internal/capture/postgres/testdata/pg_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro
       - /tmp/yc-pglogs/pg19:/tmp/yc-pglogs/pg19
 
-  # Opt-in services for manual-tests/16-replica.sh and 17-log-permissions.sh,
-  # started with --profile replica / --profile perms. Not part of the Go matrix.
+  # Opt-in services, started with --profile replica / --profile perms. The
+  # matrix suite uses neither; CI starts the replica after it, for the standby
+  # checks (TestMatrixSamplerOnAStandby).
 
-  # Physical standby of pg17, base-backed-up under a slot on first start. The
-  # scenario adds the replication role and pg_hba line to pg17.
+  # Physical standby of pg17, base-backed-up under a slot on first start. pg17
+  # needs the replication role and its pg_hba line first:
+  #   CREATE ROLE yc_replicator WITH REPLICATION LOGIN PASSWORD 'yc-replicator-pw';
+  #   echo 'host replication yc_replicator all scram-sha-256' >> $PGDATA/pg_hba.conf
+  #   SELECT pg_reload_conf();
   pg17-replica:
     <<: *pg-common
     image: postgres:17
@@ -180,7 +185,9 @@ services:
             -d 'host=pg17 port=5432 user=yc_replicator password=yc-replicator-pw application_name=yc-replica' \
             -D "$$PGDATA" -R -X stream -C -S yc_replica_slot
         fi
-        exec docker-entrypoint.sh postgres
+        # The base backup copies pg17's files, not its command line: load the
+        # library here, as a standby built from the primary's postgresql.conf would.
+        exec docker-entrypoint.sh postgres -c shared_preload_libraries=pg_stat_statements
 
   # pg17 with a real installation's log permissions: 0700 data directory, 0600
   # log files, no bind mount.

@@ -5165,7 +5165,7 @@ func matrixMakeUnreadable(t *testing.T, server matrixServer, path string) {
 
 	restore()
 	t.Skipf("neither this host nor the container can make %s unreadable to the test process; "+
-		"manual-tests/9-log-tail.sh is where this case is checked against a real installation", path)
+		"this case needs a real installation's log permissions", path)
 }
 
 func matrixChmodInContainer(t *testing.T, server matrixServer, path, mode string, strict bool) {
@@ -6053,14 +6053,14 @@ func TestMatrixExplainLiteralGateReadsTheObservedCap(t *testing.T) {
 // Every other check in this file runs the suite outside the fixture's containers,
 // so the agent is never the database's machine and the verdict is always no. These
 // run the suite *inside* the container, which is the one deployment that reaches
-// agent_on_db_host=yes. manual-tests/14-same-host.sh is what puts the binary there.
+// agent_on_db_host=yes: the test binary, built for Linux, is copied in and run there.
 func sameHostTarget(t *testing.T) Target {
 	t.Helper()
 
 	hostPort := os.Getenv("YC_PG_SAME_HOST")
 	if hostPort == "" {
-		t.Skip("set YC_PG_SAME_HOST=host:port to run the same-host checks; " +
-			"manual-tests/14-same-host.sh does it inside the fixture container")
+		t.Skip("set YC_PG_SAME_HOST=host:port to run the same-host checks, " +
+			"from this test binary copied into the database's container")
 	}
 
 	host, portText, ok := strings.Cut(hostPort, ":")
@@ -6887,11 +6887,19 @@ func TestMatrixSamplerOnAStandby(t *testing.T) {
 	port := os.Getenv("YC_PG_STANDBY_PORT")
 	if port == "" {
 		t.Skip("set YC_PG_STANDBY_PORT to the port of pg17's standby (compose profile replica, " +
-			"set up as manual-tests/16-replica.sh does) to run the standby reads")
+			"after the replication role and pg_hba line its comment names) to run the standby reads")
 	}
 
 	primary := matrixServer{major: 17, port: 15417}
 	standby := matrixServer{major: 17, port: matrixInt(t, port)}
+
+	// A standby reports where the primary's WAL ends once the primary has sent some
+	// since it connected: write a record, and wait for it to arrive.
+	matrixQuery(t, matrixTarget(primary, matrixSuperuser(t)), `SELECT pg_create_restore_point('yc_matrix_standby')::text`)
+	require.Eventually(t, func() bool {
+		return *matrixQuery(t, matrixTarget(standby, matrixSuperuser(t)),
+			`SELECT (latest_end_lsn IS NOT NULL)::text FROM pg_catalog.pg_stat_wal_receiver`)[0] == "true"
+	}, ModuleDeadline, 100*time.Millisecond, "the standby never reported where the primary's WAL ends")
 
 	for _, role := range matrixRoles {
 		if role.superuser {
@@ -6904,7 +6912,10 @@ func TestMatrixSamplerOnAStandby(t *testing.T) {
 			t.Logf("standby/%s:\n%s", role.user, file)
 
 			assert.Equal(t, StatusComplete, result.Status)
-			assert.Equal(t, matrixM3Sources(true, len(blocks["pg_stat_statements"].rows) > 0), sources)
+
+			// The texts block follows the statement block: the texts of its rows, or its reason=.
+			statements := blocks["pg_stat_statements"]
+			assert.Equal(t, matrixM3Sources(true, len(statements.rows) > 0 || statements.header["reason"] != ""), sources)
 
 			for source, block := range blocks {
 				assert.Equal(t, statusOK, block.header["status"], "%s: %s", source, block.header["error"])
