@@ -83,7 +83,11 @@ run_pass_teardown
 {
     cat "$BIN/build.txt"
     say ""
-    sha256_of "$BIN"/yc "$BIN"/yc-fake-server | sed "s|$BIN/||"
+    binaries=("$BIN"/yc "$BIN"/yc-fake-server)
+    if [ -x "$YC_LINUX" ]; then
+        binaries+=("$YC_LINUX")
+    fi
+    sha256_of "${binaries[@]}" | sed "s|$BIN/||"
     say ""
     say "yc: $("$YC" -version 2>&1 | grep -o 'yc-360 script version: .*' | tr -d '\033' | sed 's/\[[0-9;]*m//g')"
     say "go: $(go version 2>/dev/null)"

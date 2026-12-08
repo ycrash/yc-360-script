@@ -41,6 +41,7 @@ test/qa/2026-12-07-pg-errors/
   bin/
     yc                 the agent tested
     yc-fake-server     the fake yCrash server, from the same commit
+    linux/yc           the agent built for Linux, where pass.sh sets QA_LINUX_YC=yes
     build.txt          commit, branch, uncommitted changes, when built
     secrets.txt        strings the fake must never receive (the test passwords), written by fake_start
   scenarios/
@@ -64,7 +65,7 @@ test/qa/2026-12-07-pg-errors/
         yc-qa-001-pg17.txt            the server's docker run line, image and version
 ```
 
-A scenario with several agent runs, such as before and after a restart, gives each its own folder: `agent/1-first/`, `agent/2-second/` (`agent_run --label`). With `-onlyCapture`, `agent/` holds the `yc-<timestamp>.zst` bundle and its unpacked copy in `agent/unpacked/` (`bundle_unpack`). A config the agent refuses leaves only `command.txt` and `agent.log`.
+A scenario with several agent runs, such as before and after a restart, gives each its own folder: `agent/1-first/`, `agent/2-second/` (`agent_run --label`). An agent run inside a container, as on the database's own machine (`agent_run --container`), is copied back into its folder when it ends; its `command.txt` is the `docker exec` line. With `-onlyCapture`, `agent/` holds the `yc-<timestamp>.zst` bundle and its unpacked copy in `agent/unpacked/` (`bundle_unpack`). A config the agent refuses leaves only `command.txt` and `agent.log`.
 
 Scenarios are numbered `001`, `002`, … in the order they run, with a short slug: `003-log-not-on-this-machine`. A number is not reused within a pass; a scenario dropped from a pass is deleted with its folder, and the pass's README says so.
 
@@ -81,7 +82,7 @@ Then:
 
 1. Write the plan in the pass's `README.md`: what is checked, at which commit, the setup, and a table of scenarios with what the user does and what is expected.
 2. Write each scenario as `scenarios/NNN-slug/run.sh` plus its `inputs/`, starting from `template/scenarios/001-example-unreachable-database/`. Its `run.sh` defines `setup`, `steps`, `teardown` and `checks` as it needs them, ends with `scenario "<what>"`, and says in its header what it needs from the machine (Docker, tools, free ports).
-3. Put helpers only this pass needs in its `pass.sh`, with `pass_setup` and `pass_teardown` where its scenarios share something slow to make. One any pass could use goes in `template/lib.sh`, or in a `template/lib-<kind>.sh` when it is about one kind of party (a database engine, an application runtime), committed, then into the pass by copying it. `lib.sh` sources each `lib-<kind>.sh` it names.
+3. Put helpers only this pass needs in its `pass.sh`, with `pass_setup` and `pass_teardown` where its scenarios share something slow to make, and `QA_LINUX_YC=yes` where a scenario runs the agent inside a container. One any pass could use goes in `template/lib.sh`, or in a `template/lib-<kind>.sh` when it is about one kind of party (a database engine, an application runtime), committed, then into the pass by copying it. `lib.sh` sources each `lib-<kind>.sh` it names.
 4. `./run.sh`, then fill **Results** and **Findings** in the pass's README from `results.txt`, each `checks.txt` and the artifacts.
 
 ## Rerunning by hand
@@ -100,23 +101,35 @@ cd  test/qa/2026-12-07-pg-errors/scenarios/002-errors/agent && cat command.txt  
 |---|---|
 | `scenario "<what>"` | runs the scenario's `setup`, `steps`, `teardown` and `checks`, each it defines, in that order; teardown once whatever happens; exits 0 when every check passed, 1 when one failed, 3 on a skip |
 | `scenario_skip "<why>"`, `require_tools <tool>…`, `require_port_free <port>` | skip (tear down, exit 3) where a prerequisite is missing |
-| `fake_start [flags]`, `fake_stop` | the fake yCrash server on `$FAKE_PORT` (18099, or `QA_FAKE_PORT`), writing into `ycrash/`; flags script its replies (`yc-fake-server -h`) |
-| `agent_run [--label L] [--env NAME VAR]… [--during F] [--for S] -- <yc args>` | the agent in `agent/`, `F` run beside it, stopped after `S` seconds where given; sets `AGENT_DIR`, `AGENT_EXIT` |
+| `fake_start [--containers] [flags]`, `fake_stop` | the fake yCrash server on `$FAKE_PORT` (18099, or `QA_FAKE_PORT`), writing into `ycrash/`; flags script its replies (`yc-fake-server -h`; a database capture's requests carry `target_id=`, so give it `-target-id <id>`); with `--containers` an agent in a container reaches it too, at `$FAKE_CONTAINER_URL` |
+| `agent_run [--label L] [--env NAME VAR]… [--during F] [--for S] [--container C [--user U]] -- <yc args>` | the agent in `agent/`, `F` run beside it, stopped after `S` seconds where given; with `--container`, `bin/linux/yc` inside that container as `U`, with `inputs/` and the agent folder at the same places under `/tmp/qa` there; sets `AGENT_DIR`, `AGENT_EXIT` |
 | `bundle_unpack`, `agent_file <name>`, `received_file <dt>`, `db_summary_line <file>` | the bundle unpacked; a file the agent wrote; a body the fake received; a database file's summary on the console |
 | `check_contains`, `check_absent`, `check_matches`, `check_equals`, `check_exit` | one `PASS`/`FAIL` line each |
 | `check_fake_clean`, `check_uploads_done` | the fake recorded no violation; every upload reported sent |
-| `container_start <party> <name> <image> [docker opts] [-- command]`, `container_copy <name> <path> <destination>`, `container_stop <name>` | a Docker container for the scenario (a database, an application), its `docker run` line in `<party>/<name>.txt`, removed when the scenario ends; a file copied out of it |
+| `container_start <party> <name> <image> [docker opts] [-- command]`, `container_copy <name> <path> <destination>`, `container_stop <name>` | a Docker container for the scenario (a database, an application), its `docker run` line in `<party>/<name>.txt`, removed with its anonymous volumes when the scenario ends (on Linux it reaches this machine as `host.docker.internal`); a file copied out of it |
 | `cleanup_path <path>` | a file or directory removed when the scenario ends |
 
-Variables: `$YC`, `$FAKE_SERVER`, `$FAKE_URL`, `$FAKE_KEY`, `$SCENARIO_DIR`, `$INPUTS`, `$QA_SECRET_VARS` (the names of the variables holding test passwords; a `lib-<kind>.sh` or `pass.sh` adds its own, and the fake fails a run where one of their values reaches it).
+A scenario keeps the machine awake while it runs (`caffeinate`, where there is one), so a Mac on battery does not stall a capture.
+
+Variables: `$YC`, `$YC_LINUX`, `$FAKE_SERVER`, `$FAKE_URL`, `$FAKE_CONTAINER_URL`, `$FAKE_KEY`, `$SCENARIO_DIR`, `$INPUTS`, `$QA_SECRET_VARS` (the names of the variables holding test passwords; a `lib-<kind>.sh` or `pass.sh` adds its own, and the fake fails a run where one of their values reaches it).
 
 ### lib-postgres.sh
 
 | Helper | What it does |
 |---|---|
-| `pg_start [--log-here] <name> <port> <image> [docker opts] [-- server opts]` | a PostgreSQL container on `127.0.0.1:<port>`, set up as the capture matrix's servers: `pg_stat_statements` loaded, the roles `yc_monitor` (in `pg_monitor`) and `yc_restricted` (LOGIN only); with `--log-here` its log is in `$PG_LOG_DIR` (`/tmp/<name>-log`), at the same path here and in the container, as on the database host |
+| `pg_start [--log-here] [--matrix-fixture] <name> <port> <image> [docker opts] [-- server opts]` | a PostgreSQL container on `127.0.0.1:<port>`, set up as the capture matrix's servers: `pg_stat_statements` loaded, the roles `yc_monitor` (in `pg_monitor`) and `yc_restricted` (LOGIN only); with `--log-here` its log is in `$PG_LOG_DIR` (`/tmp/<name>-log`), at the same path here and in the container, as on the database host; with `--matrix-fixture` the matrix's own init script, with its tables (`yc_bloat_orders`, `yc_bulk`, the database `yc_second`) |
+| `pg_start_standby <name> <port> <primary> <primary port> <image> [-- server opts]` | a streaming standby of a `pg_start` server: the role `yc_replicator` on the primary, a base backup under the slot `<name>_slot` (`-` as `_`), `application_name` the standby's name |
 | `pg_super <port> <db> [psql args]` | `psql` as the superuser |
 | `pg_log_mark <port>`, `pg_log_copy` | the server log written since the mark, into `database/server.log`, where the log is readable here |
 | `require_pg <port>` | skip unless a server the tester started answers there |
 
-Variables: `$PG_SUPER_PW`, `$PG_MONITOR_PW`, `$PG_RESTRICTED_PW`.
+Variables: `$PG_SUPER_PW`, `$PG_MONITOR_PW`, `$PG_RESTRICTED_PW`, `$PG_REPLICATOR_PW`.
+
+### lib-mysql.sh
+
+| Helper | What it does |
+|---|---|
+| `my_start <name> <port> <image> [docker opts] [-- server opts]` | a MySQL container on `127.0.0.1:<port>`, set up by the matrix's `my_matrix_init.sql`: the roles `yc_monitor` and `yc_restricted` and the matrix's tables |
+| `my_root <container> [mysql args]` | the `mysql` client as root, run inside the server's container |
+
+Variables: `$MY_ROOT_PW`, `$MY_MONITOR_PW`, `$MY_RESTRICTED_PW`.

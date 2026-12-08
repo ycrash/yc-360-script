@@ -17,12 +17,19 @@ YC=$BIN/yc
 FAKE_SERVER=$BIN/yc-fake-server
 SECRETS=$BIN/secrets.txt
 
+# The agent built for Linux, to run inside a container (agent_run --container). Built
+# with the rest of bin/ where the pass sets QA_LINUX_YC=yes in its pass.sh.
+YC_LINUX=$BIN/linux/yc
+
 # The fake yCrash server. The key has the shape of a real one with the placeholder uuid.
 # FAKE_URL is for the scenarios that source this file.
 FAKE_PORT=${QA_FAKE_PORT:-18099}
 # shellcheck disable=SC2034
 FAKE_URL=http://127.0.0.1:$FAKE_PORT
 FAKE_KEY=qa-user@00000000-0000-0000-0000-000000000000
+# The fake as an agent inside a container reaches it (fake_start --containers).
+# shellcheck disable=SC2034
+FAKE_CONTAINER_URL=http://host.docker.internal:$FAKE_PORT
 
 # The names of the variables that hold test passwords. The fake server fails a run in
 # which any of their values reaches it, and every line these helpers record shows the
@@ -160,6 +167,7 @@ scenario_begin() {
     AGENT_DIR=
     AGENT_EXIT=
     AGENT_PID=
+    AGENT_CONTAINER=
     FAKE_PID=
     QA_CONTAINERS=
     QA_CLEANUP_PATHS=
@@ -176,6 +184,11 @@ scenario_begin() {
 
     trap scenario_teardown EXIT
     trap 'exit 130' INT TERM
+
+    # A Mac that sleeps stalls a capture's clock; keep it awake while the scenario runs.
+    if command -v caffeinate >/dev/null 2>&1; then
+        caffeinate -i -w $$ >/dev/null 2>&1 &
+    fi
 
     say ""
     say "=== $SCENARIO: $1"
@@ -201,6 +214,9 @@ scenario_teardown() {
         TEARDOWN_STARTED=yes
 
         if [ -n "$AGENT_PID" ]; then
+            if [ -n "$AGENT_CONTAINER" ]; then
+                agent_container_signal TERM
+            fi
             kill -TERM "$AGENT_PID" 2>/dev/null
             wait "$AGENT_PID" 2>/dev/null
             AGENT_PID=
@@ -277,6 +293,12 @@ build_bins() {
         say "build failed"
         exit 2
     }
+    if [ "${QA_LINUX_YC-}" = yes ]; then
+        build_linux_yc || {
+            say "the Linux build failed"
+            exit 2
+        }
+    fi
 
     {
         say "commit: $(git -C "$REPO" rev-parse HEAD)"
@@ -286,9 +308,25 @@ build_bins() {
     } > "$BIN/build.txt"
 }
 
+# build_linux_yc: bin/linux/yc, cmd/yc built for Linux on this machine's architecture
+# in the Go Alpine image, which has the static ncurses cmd/yc links.
+build_linux_yc() {
+    local go_version
+    go_version=$(sed -n 's/^go //p' "$REPO/go.mod")
+    mkdir -p "$BIN/linux"
+    say "building bin/linux/yc in golang:$go_version-alpine"
+    docker run --rm -v "$REPO:/src:ro" -v "$(go env GOMODCACHE):/go/pkg/mod" \
+        -v yc-qa-go-build:/root/.cache/go-build -v "$BIN/linux:/out" -w /src "golang:$go_version-alpine" \
+        sh -c "apk add --no-cache gcc musl-dev ncurses-dev ncurses-static git >/dev/null &&
+            go build -buildvcs=false -ldflags='-s -w' -o /out/yc ./cmd/yc"
+}
+
 require_bins() {
     if [ ! -x "$YC" ] || [ ! -x "$FAKE_SERVER" ] || [ ! -f "$BIN/build.txt" ]; then
         build_bins
+    elif [ "${QA_LINUX_YC-}" = yes ] && [ ! -x "$YC_LINUX" ]; then
+        say "bin/linux/yc is missing; ./run.sh --build builds all of bin/ again"
+        exit 2
     fi
 }
 
@@ -306,20 +344,34 @@ sha256_of() {
 
 # ------------------------------------------------------------- the fake server ---
 
-# fake_start [fake server flags...]: listens on FAKE_PORT; its log and every body it
-# received go to ycrash/. Extra flags script its replies (-status, -delay, -drop,
-# -fin-actions, -tls, ...; yc-fake-server -h). The test passwords go to bin/secrets.txt,
-# which the fake watches for.
+# fake_start [--containers] [fake server flags...]: listens on FAKE_PORT; its log and
+# every body it received go to ycrash/. Extra flags script its replies (-status, -delay,
+# -drop, -fin-actions, -target-id, -tls, ...; yc-fake-server -h). The test passwords go
+# to bin/secrets.txt, which the fake watches for.
+#   --containers  also reachable from a container, as FAKE_CONTAINER_URL: on Linux it
+#                 listens on Docker's bridge gateway (FAKE_URL follows), on a Mac Docker
+#                 forwards to the loopback
 fake_start() {
     local dir=$SCENARIO_DIR/ycrash
+    local address=127.0.0.1
     mkdir -p "$dir"
+
+    if [ "${1-}" = --containers ]; then
+        shift
+        if [ "$(uname -s)" = Linux ]; then
+            address=$(docker network inspect bridge --format '{{range .IPAM.Config}}{{.Gateway}} {{end}}' |
+                tr ' ' '\n' | grep -m1 -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')
+            # shellcheck disable=SC2034
+            FAKE_URL=http://$address:$FAKE_PORT
+        fi
+    fi
 
     if port_in_use "$FAKE_PORT"; then
         say "something already listens on 127.0.0.1:$FAKE_PORT; stop it or set QA_FAKE_PORT"
         exit 2
     fi
 
-    local args=(-addr "127.0.0.1:$FAKE_PORT" -api-key "$FAKE_KEY" -out "$dir/received" -log-level debug)
+    local args=(-addr "$address:$FAKE_PORT" -api-key "$FAKE_KEY" -out "$dir/received" -log-level debug)
     if [ ${#QA_SECRET_VARS[@]} -gt 0 ]; then
         local var
         for var in "${QA_SECRET_VARS[@]}"; do
@@ -361,17 +413,24 @@ fake_stop() {
 
 # -------------------------------------------------------------------- the agent ---
 
-# agent_run [--label L] [--env NAME VAR]... [--during FUNCTION] [--for SECONDS] -- <yc arguments>
+# agent_run [--label L] [--env NAME VAR]... [--during FUNCTION] [--for SECONDS]
+#           [--container NAME [--user USER]] -- <yc arguments>
 #
 # Runs bin/yc in agent/ (agent/<label>/ with --label), its console in agent.log, and
 # writes command.txt: the command to retype, each environment value by the variable
 # holding it (a password is never written out), and the outcome.
-#   --env NAME VAR  sets NAME to the value of the variable VAR, e.g. YC_PG_PASSWORD PG_MONITOR_PW
-#   --during F      runs the function F while the agent runs, e.g. to provoke errors
-#   --for S         stops the agent with SIGTERM S seconds after it started (for -m3, -port)
+#   --env NAME VAR    sets NAME to the value of the variable VAR, e.g. YC_PG_PASSWORD PG_MONITOR_PW
+#   --during F        runs the function F while the agent runs, e.g. to provoke errors
+#   --for S           stops the agent with SIGTERM S seconds after it started (for -m3, -port)
+#   --container NAME  runs bin/linux/yc inside that container instead, as on the
+#                     database's own machine: the scenario's inputs/ and agent folder are
+#                     copied to the same places under /tmp/qa there, so relative paths
+#                     work alike, and the agent folder is copied back when it ends. The
+#                     agent reaches the fake at FAKE_CONTAINER_URL.
+#   --user USER       the container account to run as: a name, or user:group
 # Sets AGENT_DIR and AGENT_EXIT.
 agent_run() {
-    local label='' during='' seconds=
+    local label='' during='' seconds='' container='' user=''
     local envs=()
 
     while [ $# -gt 0 ]; do
@@ -380,6 +439,8 @@ agent_run() {
             --env) envs+=("$2" "$3"); shift 3 ;;
             --during) during=$2; shift 2 ;;
             --for) seconds=$2; shift 2 ;;
+            --container) container=$2; shift 2 ;;
+            --user) user=$2; shift 2 ;;
             --) shift; break ;;
             *) say "agent_run: unknown option $1"; exit 2 ;;
         esac
@@ -391,22 +452,45 @@ agent_run() {
     fi
     mkdir -p "$AGENT_DIR"
 
-    local assign=() shown='' i=0 name var
+    local assign=() names=() shown='' i=0 name var
     while [ "$i" -lt "${#envs[@]}" ]; do
         name=${envs[$i]}
         var=${envs[$((i + 1))]}
         assign+=("$name=${!var}")
+        names+=("$name")
         shown="$shown$name=\"\$$var\" "
         i=$((i + 2))
     done
 
-    local started start
+    local started start relative=${AGENT_DIR#"$SCENARIO_DIR"/}
     started=$(date '+%Y-%m-%d %H:%M:%S %Z')
     start=$(date +%s)
 
-    say "  $(date '+%H:%M:%S') agent starts in ${AGENT_DIR#"$SCENARIO_DIR"/}"
-    (cd "$AGENT_DIR" && exec env ${assign[@]+"${assign[@]}"} "$YC" "$@") > "$AGENT_DIR/agent.log" 2>&1 &
-    AGENT_PID=$!
+    local retype
+    if [ -n "$container" ]; then
+        agent_container_prepare "$container" "$relative" "$user"
+        local exec_opts=(-w "$QA_CONTAINER_ROOT/$relative")
+        if [ -n "$user" ]; then
+            exec_opts+=(-u "$user")
+        fi
+        # -e NAME alone: docker takes the value from its own environment, so no password
+        # is on this machine's docker command line.
+        for name in ${names[@]+"${names[@]}"}; do
+            exec_opts+=(-e "$name")
+        done
+        retype=$(printf '%sdocker exec' "$shown"; printf ' %q' "${exec_opts[@]}" "$container" "$QA_CONTAINER_ROOT/yc" "$@")
+        say "  $(date '+%H:%M:%S') agent starts in $container:$QA_CONTAINER_ROOT/$relative"
+        env ${assign[@]+"${assign[@]}"} docker exec "${exec_opts[@]}" "$container" sh -c \
+            "echo \$\$ > $QA_CONTAINER_ROOT/agent.pid && exec $QA_CONTAINER_ROOT/yc \"\$@\"" yc "$@" \
+            > "$AGENT_DIR/agent.log" 2>&1 &
+        AGENT_PID=$!
+        AGENT_CONTAINER=$container
+    else
+        retype=$(printf '%s%q' "$shown" "$YC"; printf ' %q' "$@")
+        say "  $(date '+%H:%M:%S') agent starts in $relative"
+        (cd "$AGENT_DIR" && exec env ${assign[@]+"${assign[@]}"} "$YC" "$@") > "$AGENT_DIR/agent.log" 2>&1 &
+        AGENT_PID=$!
+    fi
 
     if [ -n "$during" ]; then
         "$during"
@@ -418,7 +502,11 @@ agent_run() {
             sleep 1
         done
         if kill -0 "$AGENT_PID" 2>/dev/null; then
-            kill -TERM "$AGENT_PID"
+            if [ -n "$container" ]; then
+                agent_container_signal TERM
+            else
+                kill -TERM "$AGENT_PID"
+            fi
             stopped="SIGTERM after ${seconds}s"
         fi
     fi
@@ -426,6 +514,10 @@ agent_run() {
     wait "$AGENT_PID"
     AGENT_EXIT=$?
     AGENT_PID=
+    if [ -n "$container" ]; then
+        AGENT_CONTAINER=
+        docker cp "$container:$QA_CONTAINER_ROOT/$relative/." "$AGENT_DIR/" >/dev/null 2>&1
+    fi
     local took=$(($(date +%s) - start))
     say "  $(date '+%H:%M:%S') agent exited $AGENT_EXIT after ${took}s"
 
@@ -435,9 +527,12 @@ agent_run() {
         if [ -d "$SCENARIO_DIR/ycrash" ]; then
             say "# The fake yCrash server must be running first: ../ycrash/command.txt"
         fi
-        printf '%s%q' "$shown" "$YC"
-        printf ' %q' "$@"
-        printf '\n\n'
+        if [ -n "$container" ]; then
+            say "# The agent ran inside the container $container, its files under $QA_CONTAINER_ROOT there:"
+            say "# copy bin/linux/yc and inputs/ there first (lib.sh's agent_container_prepare)."
+        fi
+        say "$retype"
+        say ""
         say "directory: $AGENT_DIR"
         say "started:   $started"
         say "duration:  ${took}s"
@@ -505,7 +600,12 @@ container_start() {
 
     local dir=$SCENARIO_DIR/$party
     mkdir -p "$dir"
-    docker rm -f "$name" >/dev/null 2>&1
+    docker rm -fv "$name" >/dev/null 2>&1
+
+    # On Linux a container reaches this machine as host.docker.internal only when told to.
+    if [ "$(uname -s)" = Linux ]; then
+        opts=(--add-host=host.docker.internal:host-gateway ${opts[@]+"${opts[@]}"})
+    fi
 
     local args=(run -d --name "$name" ${opts[@]+"${opts[@]}"} "$image" "$@")
     hide_secrets "$(printf 'docker'; printf ' %q' "${args[@]}")" > "$dir/$name.txt"
@@ -524,9 +624,40 @@ container_copy() {
     docker cp "$1:$2" "$SCENARIO_DIR/$3" >/dev/null 2>&1
 }
 
+# container_stop <name>: removes the container and its anonymous volumes, such as a
+# database image's data directory, which a plain docker rm leaves behind.
 container_stop() {
-    docker rm -f "$1" >/dev/null 2>&1
+    docker rm -fv "$1" >/dev/null 2>&1
     QA_CONTAINERS=$(say "$QA_CONTAINERS" | tr ' ' '\n' | grep -vx -- "$1" | tr '\n' ' ')
+}
+
+# Where agent_run --container puts the scenario's inputs/, its agent folder and the agent.
+QA_CONTAINER_ROOT=/tmp/qa
+
+# agent_container_prepare <container> <agent folder, relative to the scenario> [user]:
+# bin/linux/yc and inputs/ into the container, the agent folder made empty, all of it
+# the user's, and each config readable by the user alone, as the agent requires.
+agent_container_prepare() {
+    local container=$1 relative=$2 user=${3-}
+    if [ ! -x "$YC_LINUX" ]; then
+        say "agent_run --container needs bin/linux/yc: set QA_LINUX_YC=yes in pass.sh and run ./run.sh --build"
+        exit 2
+    fi
+
+    docker exec "$container" sh -c "mkdir -p $QA_CONTAINER_ROOT && rm -rf $QA_CONTAINER_ROOT/inputs $QA_CONTAINER_ROOT/$relative &&
+        mkdir -p $QA_CONTAINER_ROOT/$relative" || exit 2
+    docker cp "$YC_LINUX" "$container:$QA_CONTAINER_ROOT/yc" >/dev/null || exit 2
+    if [ -d "$INPUTS" ]; then
+        docker cp "$INPUTS" "$container:$QA_CONTAINER_ROOT/inputs" >/dev/null || exit 2
+    fi
+    docker exec "$container" sh -c "chmod 755 $QA_CONTAINER_ROOT $QA_CONTAINER_ROOT/yc &&
+        find $QA_CONTAINER_ROOT -name '*.yaml' -exec chmod 600 {} + &&
+        if [ -n '$user' ]; then chown -R '$user' $QA_CONTAINER_ROOT; fi" || exit 2
+}
+
+# agent_container_signal <signal>: to the agent agent_run --container started.
+agent_container_signal() {
+    docker exec "$AGENT_CONTAINER" sh -c "kill -$1 \$(cat $QA_CONTAINER_ROOT/agent.pid)" 2>/dev/null
 }
 
 # ----------------------------------------------------- per-kind helpers and the pass ---
@@ -534,6 +665,11 @@ container_stop() {
 if [ -f "$QA_ROOT/lib-postgres.sh" ]; then
     # shellcheck source=lib-postgres.sh
     . "$QA_ROOT/lib-postgres.sh"
+fi
+
+if [ -f "$QA_ROOT/lib-mysql.sh" ]; then
+    # shellcheck source=lib-mysql.sh
+    . "$QA_ROOT/lib-mysql.sh"
 fi
 
 if [ -f "$QA_ROOT/pass.sh" ]; then

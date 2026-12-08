@@ -8,7 +8,8 @@
 PG_SUPER_PW=yc-superuser-pw
 PG_MONITOR_PW=yc-monitor-pw
 PG_RESTRICTED_PW=yc-restricted-pw
-QA_SECRET_VARS+=(PG_SUPER_PW PG_MONITOR_PW PG_RESTRICTED_PW)
+PG_REPLICATOR_PW=yc-replicator-pw
+QA_SECRET_VARS+=(PG_SUPER_PW PG_MONITOR_PW PG_RESTRICTED_PW PG_REPLICATOR_PW)
 
 pg_super() { # <port> <database> [psql arguments...]
     local port=$1 db=$2
@@ -22,7 +23,7 @@ require_pg() {
     pg_super "$1" postgres -c 'SELECT 1' >/dev/null 2>&1 || scenario_skip "no PostgreSQL answers on port $1"
 }
 
-# pg_start [--log-here] <name> <port> <image> [docker run options...] [-- server options...]
+# pg_start [--log-here] [--matrix-fixture] <name> <port> <image> [docker run options...] [-- server options...]
 #
 # A PostgreSQL container for this scenario, on 127.0.0.1:<port>, set up as the capture
 # matrix's servers are: pg_stat_statements loaded, and the roles yc_monitor (a member of
@@ -32,12 +33,18 @@ require_pg() {
 # --log-here: the server's log in /tmp/<name>-log, at the same path here and in the
 # container and readable here, as on the database host, where an agent on this machine
 # reads it. Sets PG_LOG_DIR; the directory is removed when the scenario ends.
+# --matrix-fixture: the matrix's init script instead (the repository's
+# pg_matrix_init.sql): the same roles, and the tables, schema and second database its
+# tests read, such as yc_bloat_orders, yc_bulk and yc_second.
 pg_start() {
-    local log_here=
-    if [ "${1-}" = --log-here ]; then
-        log_here=yes
-        shift
-    fi
+    local log_here='' fixture=''
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --log-here) log_here=yes; shift ;;
+            --matrix-fixture) fixture=yes; shift ;;
+            *) break ;;
+        esac
+    done
     local name=$1 port=$2 image=$3
     shift 3
 
@@ -63,26 +70,78 @@ pg_start() {
         opts+=(-v "$PG_LOG_DIR:$PG_LOG_DIR")
         server+=(-c logging_collector=on -c log_directory="$PG_LOG_DIR" -c log_file_mode=0644)
     fi
+    if [ -n "$fixture" ]; then
+        opts+=(-v "$REPO/internal/capture/postgres/testdata/pg_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro")
+    fi
 
     container_start database "$name" "$image" -p "127.0.0.1:$port:5432" -e "POSTGRES_PASSWORD=$PG_SUPER_PW" \
         ${opts[@]+"${opts[@]}"} -- "${server[@]}" "$@"
 
+    pg_wait "$name" "$port"
+
+    if [ -z "$fixture" ]; then
+        pg_super "$port" postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" \
+            -c "CREATE ROLE yc_monitor LOGIN PASSWORD '$PG_MONITOR_PW' IN ROLE pg_monitor" \
+            -c "CREATE ROLE yc_restricted LOGIN PASSWORD '$PG_RESTRICTED_PW'" >/dev/null ||
+            scenario_skip "could not create the roles on $name"
+    fi
+
+    say "server_version: $(pg_super "$port" postgres -At -c 'SHOW server_version')" >> "$SCENARIO_DIR/database/$name.txt"
+}
+
+# pg_wait <name> <port>: until the server answers the superuser over TCP, which it does
+# only once the image's first-start setup has finished; skips after 90s.
+pg_wait() {
     local waited=0
-    until pg_super "$port" postgres -c 'SELECT 1' >/dev/null 2>&1; do
+    until pg_super "$2" postgres -c 'SELECT 1' >/dev/null 2>&1; do
         waited=$((waited + 1))
-        if [ "$waited" -gt 60 ]; then
-            scenario_skip "$name did not answer on port $port within 60s"
+        if [ "$waited" -gt 90 ]; then
+            scenario_skip "$1 did not answer on port $2 within 90s"
         fi
         sleep 1
     done
+}
 
-    pg_super "$port" postgres -v ON_ERROR_STOP=1 \
-        -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" \
-        -c "CREATE ROLE yc_monitor LOGIN PASSWORD '$PG_MONITOR_PW' IN ROLE pg_monitor" \
-        -c "CREATE ROLE yc_restricted LOGIN PASSWORD '$PG_RESTRICTED_PW'" >/dev/null ||
-        scenario_skip "could not create the roles on $name"
+# pg_start_standby <name> <port> <primary name> <primary port> <image> [-- server options...]
+#
+# A streaming standby of a pg_start server, on 127.0.0.1:<port>: the role yc_replicator
+# (PG_REPLICATOR_PW) and its pg_hba line on the primary, then a base backup under a
+# replication slot named after the standby (its name with _ for -, then _slot), the
+# standby's application_name its name. It reaches the primary at the primary
+# container's own address, on any machine.
+pg_start_standby() {
+    local name=$1 port=$2 primary=$3 primary_port=$4 image=$5
+    shift 5
+    if [ "${1-}" = -- ]; then
+        shift
+    fi
 
+    pg_super "$primary_port" postgres -v ON_ERROR_STOP=1 \
+        -c "CREATE ROLE yc_replicator WITH REPLICATION LOGIN PASSWORD '$PG_REPLICATOR_PW'" >/dev/null ||
+        scenario_skip "could not create yc_replicator on $primary"
+    docker exec "$primary" sh -c \
+        'printf "host replication yc_replicator all scram-sha-256\n" >> "$PGDATA/pg_hba.conf"' ||
+        scenario_skip "could not add the replication line to $primary's pg_hba.conf"
+    pg_super "$primary_port" postgres -c 'SELECT pg_reload_conf()' >/dev/null
+
+    local address
+    address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$primary" | awk '{print $1}')
+    local slot=${name//-/_}_slot
+    local conninfo="host=$address port=5432 user=yc_replicator password=$PG_REPLICATOR_PW application_name=$name"
+    local server
+    server=$(printf ' %q' -c shared_preload_libraries=pg_stat_statements "$@")
+
+    container_start database "$name" "$image" -p "127.0.0.1:$port:5432" -e "POSTGRES_PASSWORD=$PG_SUPER_PW" \
+        --entrypoint bash -- -c "if [ ! -s \"\$PGDATA/PG_VERSION\" ]; then
+            mkdir -p \"\$PGDATA\" && chown postgres \"\$PGDATA\" && chmod 700 \"\$PGDATA\" &&
+            gosu postgres pg_basebackup -d '$conninfo' -D \"\$PGDATA\" -R -X stream -C -S $slot || exit 1
+        fi
+        exec docker-entrypoint.sh postgres$server"
+
+    pg_wait "$name" "$port"
     say "server_version: $(pg_super "$port" postgres -At -c 'SHOW server_version')" >> "$SCENARIO_DIR/database/$name.txt"
+    say "primary: $primary, slot $slot" >> "$SCENARIO_DIR/database/$name.txt"
 }
 
 # pg_log_mark <port>: remembers where the server's current log file ends, where that

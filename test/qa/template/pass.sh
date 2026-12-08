@@ -11,3 +11,6 @@
 #
 #   pass_setup() { ...; }
 #   pass_teardown() { ...; }
+#
+# A pass whose scenarios run the agent inside a container (agent_run --container) sets
+# QA_LINUX_YC=yes here, so bin/ holds bin/linux/yc too.
