@@ -38,7 +38,7 @@ func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 		"Check port and host in the postgres: block, and that the database is running.", port))
 
 	// Every file is still sent, and says why it holds no reading. ping.out checks the
-	// internet, not the database, and is sent wherever ping is installed.
+	// internet, not the database, and is sent only where a ping gets a reply.
 	uploads := harness.Uploads(srv, fakeserver.Receiver)
 	delete(uploads, "ping")
 	assert.Equal(t, databaseUploads(), uploads, "uploads to /ycrash-receiver by dt")

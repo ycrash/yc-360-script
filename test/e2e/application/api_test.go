@@ -29,9 +29,9 @@ func TestAPICaptureActionRunsAFullCaptureAndReturnsTheReportURL(t *testing.T) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(harness.FreePort(t)))
 	_, port, _ := net.SplitHostPort(addr)
 
-	agent := harness.Start(t, harness.Command{Bin: yc, Dir: dir, Args: []string{
+	agent := harness.Start(t, harness.Command{Bin: yc, Dir: dir, Args: append([]string{
 		"-port", port, "-j", javaHome, "-jfrCaptureDuration", "10s", "-k", srv.APIKey(), "-s", srv.URL(),
-	}})
+	}, pingThisMachine...)})
 
 	harness.WaitUntil(t, 30*time.Second, "the agent's API to listen on "+addr, func() bool {
 		conn, err := net.Dial("tcp", addr)

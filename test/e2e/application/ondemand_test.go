@@ -42,12 +42,16 @@ func javaUploads() map[string]int {
 	return want
 }
 
+// pingThisMachine points ping.out at this machine: it is uploaded only when a reply comes
+// back, and a CI runner's pings to the internet get none.
+var pingThisMachine = []string{"-pingHost", "127.0.0.1"}
+
 // onDemandArgs captures app once, with its JFR recording cut to 10s.
 func onDemandArgs(app javaApp, server, key string) []string {
-	return []string{
+	return append([]string{
 		"-p", strconv.Itoa(app.pid), "-j", javaHome, "-jfrCaptureDuration", "10s",
 		"-k", key, "-s", server,
-	}
+	}, pingThisMachine...)
 }
 
 func TestOnDemandJavaCaptureUploadsEveryArtifactThenFin(t *testing.T) {
