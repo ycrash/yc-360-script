@@ -6470,8 +6470,10 @@ func matrixM3Blocks(t *testing.T, file string) ([]string, map[string]matrixM3Blo
 }
 
 // matrixM3Sources are the blocks of a connected cycle, in file order. A run's first
-// sample has the text block where the statement block listed a statement.
-func matrixM3Sources(standby, texts bool) []string {
+// sample has the text block where the statement block listed a statement, and ends
+// with host_volumes where the agent block answered yes: on Linux the matrix's host
+// sees its containers' backends.
+func matrixM3Sources(standby, texts, onDBHost bool) []string {
 	sources := []string{
 		"pg_metadata_target", "agent", "pg_metadata_server", m3LogSource, "pg_stat_database",
 		"pg_stat_activity_counts", "pg_locks_waits", "pg_prepared_xacts", "health_check",
@@ -6488,7 +6490,19 @@ func matrixM3Sources(standby, texts bool) []string {
 		sources = append(sources, "pg_stat_statements_text")
 	}
 
+	if onDBHost {
+		sources = append(sources, "host_volumes")
+	}
+
 	return sources
+}
+
+// matrixAnsweredYes reports whether a sample's agent block says the agent shares a
+// machine with the database.
+func matrixAnsweredYes(t *testing.T, blocks map[string]matrixM3Block) bool {
+	t.Helper()
+
+	return blocks["agent"].values(t)["agent_on_db_host"] == OnDBHostYes
 }
 
 func matrixRoleOID(t *testing.T, server matrixServer, role string) string {
@@ -6515,8 +6529,9 @@ func TestMatrixSamplerReadsEveryBlock(t *testing.T) {
 
 				assert.Equal(t, StatusComplete, result.Status)
 				assert.Equal(t, 1, result.SamplesWritten)
-				assert.Equal(t, matrixM3Sources(false, role.monitor), sources,
-					"a primary's sample has no standby reads, and texts only where statements were listed")
+				assert.Equal(t, matrixM3Sources(false, role.monitor, matrixAnsweredYes(t, blocks)), sources,
+					"a primary's sample has no standby reads, texts only where statements were listed, "+
+						"and host volumes only on the database's host")
 
 				for source, block := range blocks {
 					assert.Equal(t, statusOK, block.header["status"], "%s: %s", source, block.header["error"])
@@ -6915,7 +6930,8 @@ func TestMatrixSamplerOnAStandby(t *testing.T) {
 
 			// The texts block follows the statement block: the texts of its rows, or its reason=.
 			statements := blocks["pg_stat_statements"]
-			assert.Equal(t, matrixM3Sources(true, len(statements.rows) > 0 || statements.header["reason"] != ""), sources)
+			assert.Equal(t, matrixM3Sources(true, len(statements.rows) > 0 || statements.header["reason"] != "",
+				matrixAnsweredYes(t, blocks)), sources)
 
 			for source, block := range blocks {
 				assert.Equal(t, statusOK, block.header["status"], "%s: %s", source, block.header["error"])
