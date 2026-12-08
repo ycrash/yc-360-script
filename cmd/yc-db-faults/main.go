@@ -42,6 +42,10 @@ Events:
   marker=NAME         an ERROR naming the relation yc_marker_NAME, to find in a capture
   rotate              the logging collector starts a new log file
   session=DURATION    a session runs a statement carrying a value for DURATION
+  bound=N             a statement runs N times with a value bound as $1, each execution
+                      logged with its parameters (explain: all plans it with that value)
+  plans=N             a statement carrying a value runs N times, auto_explain logging
+                      each plan (explain: logged copies them)
   fill=DURATION       connections fill every slot a non-superuser may take, for DURATION
   load=CLIENTSxDURATION  steady reads and writes, e.g. load=4x10m
   sleep=DURATION      waits
@@ -155,6 +159,10 @@ func runEvents(ctx context.Context, f *dbfaults.Injector, events []string) error
 
 				return err
 			})
+		case "bound":
+			err = times(value, func(n int) error { return f.BoundStatements(ctx, n) })
+		case "plans":
+			err = times(value, func(n int) error { return f.LoggedPlans(ctx, n) })
 		case "fill":
 			err = forDuration(value, func(d time.Duration) error {
 				release, _, err := f.FillConnections(ctx)
@@ -179,6 +187,16 @@ func runEvents(ctx context.Context, f *dbfaults.Injector, events []string) error
 	}
 
 	return nil
+}
+
+// times runs event with the count value gives, a whole number above zero.
+func times(value string, event func(n int) error) error {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		return fmt.Errorf("%q is not a count of executions, such as 40", value)
+	}
+
+	return event(n)
 }
 
 func timeouts(ctx context.Context, f *dbfaults.Injector) error {

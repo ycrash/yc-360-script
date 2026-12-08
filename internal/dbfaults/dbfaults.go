@@ -1,6 +1,7 @@
 // Package dbfaults injects faults into a PostgreSQL test server, the events a database
 // capture records: deadlocks, timeouts, errors, sessions and statements that carry values,
-// a full set of connection slots, and steady load. Every value it sends starts with a
+// statements whose values or plans the server logs, a full set of connection slots, and
+// steady load. Every value it sends starts with a
 // prefix made for the run (Prefix), so a test can check that none reaches the yCrash server.
 //
 // It is for test servers only: it logs FATAL entries, can fill every connection slot, and
@@ -171,6 +172,11 @@ func (f *Injector) logf(format string, args ...any) {
 // connect opens a session in the simple protocol, so the server logs each statement as it
 // was written, values included.
 func (f *Injector) connect(ctx context.Context, user, password, database string) (*pgx.Conn, error) {
+	return f.connectIn(ctx, pgx.QueryExecModeSimpleProtocol, user, password, database)
+}
+
+// connectIn opens a session that sends its statements in mode.
+func (f *Injector) connectIn(ctx context.Context, mode pgx.QueryExecMode, user, password, database string) (*pgx.Conn, error) {
 	dsn := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(user, password),
@@ -188,7 +194,7 @@ func (f *Injector) connect(ctx context.Context, user, password, database string)
 		return nil, fmt.Errorf("dbfaults: %w", err)
 	}
 
-	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	cfg.DefaultQueryExecMode = mode
 
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
@@ -560,6 +566,73 @@ func (f *Injector) Statements(ctx context.Context) error {
 	}
 
 	f.logf("statements: a table comment and a role password, kept by pg_stat_statements: %t", present)
+
+	return nil
+}
+
+// planQuery joins the injector's table to itself, a statement worth a plan, filtered on a
+// value.
+const planQuery = "SELECT count(*) FROM " + Schema + ".items a JOIN " + Schema + ".items b ON a.id <> b.id WHERE a.note = "
+
+// BoundStatements runs planQuery n times in a session of its own, prepared, with a value
+// bound as $1, and the server logging each execution with its parameters, cut at 1024
+// characters: the record from which a capture under explain: all plans a statement with
+// the values that ran.
+func (f *Injector) BoundStatements(ctx context.Context, n int) error {
+	s, err := f.connectIn(ctx, pgx.QueryExecModeCacheStatement, f.target.User, f.target.Password, f.target.Database)
+	if err != nil {
+		return err
+	}
+	defer s.Close(context.Background())
+
+	for _, statement := range []string{"SET log_min_duration_statement = 0", "SET log_parameter_max_length = 1024"} {
+		if _, err := s.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("dbfaults: bound statements: %w", err)
+		}
+	}
+
+	value := f.plant("bound")
+
+	for range n {
+		if _, err := s.Exec(ctx, planQuery+"$1", value); err != nil {
+			return fmt.Errorf("dbfaults: bound statements: %w", err)
+		}
+	}
+
+	f.logf("bound statements: %d executions, each logged with the value bound as $1", n)
+
+	return nil
+}
+
+// LoggedPlans runs planQuery n times, its value written into the statement, in a session
+// that loads auto_explain and logs every plan, verbose, with its query identifier: the
+// plans a capture under explain: logged copies.
+func (f *Injector) LoggedPlans(ctx context.Context, n int) error {
+	s, err := f.session(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.Close(context.Background())
+
+	for _, statement := range []string{
+		"LOAD 'auto_explain'",
+		"SET auto_explain.log_min_duration = 0",
+		"SET auto_explain.log_verbose = on",
+	} {
+		if _, err := s.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("dbfaults: logged plans: %w", err)
+		}
+	}
+
+	value := f.plant("plan")
+
+	for range n {
+		if _, err := s.Exec(ctx, planQuery+"'"+value+"'"); err != nil {
+			return fmt.Errorf("dbfaults: logged plans: %w", err)
+		}
+	}
+
+	f.logf("logged plans: %d executions, each plan logged by auto_explain", n)
 
 	return nil
 }

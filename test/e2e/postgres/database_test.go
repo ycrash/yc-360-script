@@ -176,6 +176,8 @@ type configFile struct {
 	captureDuration string
 	// agentOnDbHost declares that the agent runs on the database's machine.
 	agentOnDbHost bool
+	// explain is the explain: key's value; left out when empty.
+	explain string
 }
 
 // writeConfig writes db.yaml into dir, readable by its owner alone, for the database c
@@ -228,6 +230,10 @@ func writeConfig(t *testing.T, dir string, c configFile, options ...string) stri
 
 	if c.agentOnDbHost {
 		b.WriteString("      agentOnDbHost: true\n")
+	}
+
+	if c.explain != "" {
+		b.WriteString("      explain: " + c.explain + "\n")
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, "db.yaml"), []byte(b.String()), 0o600); err != nil {
