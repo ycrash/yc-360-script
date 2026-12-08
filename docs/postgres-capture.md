@@ -172,9 +172,11 @@ and `samples_written`, and says `status=partial`.
 
 The agent works out for itself whether it is running on the database's machine,
 and captures host artifacts only when it establishes that it is (see *Where to
-run it*). This key declares the deployment for the one case it cannot check: the
-database is down, so there is no connection and no backend process to look for —
-which is exactly when `dmesg` holds the kill and `df` holds the full disk.
+run it*). This key declares the deployment where the check answers `unknown`.
+The case that matters most is a database that is down, so there is no
+connection and no backend process to look for — which is exactly when `dmesg`
+holds the kill and `df` holds the full disk. An agent in a container of its own
+is another.
 
 It never overrides a measurement. A run that establishes the database is
 elsewhere skips host capture anyway and logs the disagreement;
@@ -877,8 +879,9 @@ least three connections under any `CONNECTION LIMIT`.
 
 ### One exception: `explain: all`
 
-`pg_monitor` does not let the agent plan a query. Under `explain: all` every
-candidate comes back `error=permission denied for table …`, and that file is a
+`pg_monitor` does not let the agent plan a query. Under `explain: all` its
+candidates come back `error=permission denied for table …`, or `for schema …`
+where the table sits in a schema the role cannot use, and that file is a
 finding rather than an absence — the grant is the fix:
 
 ```sql
@@ -886,8 +889,10 @@ GRANT pg_read_all_data TO yc_monitor;
 ```
 
 `pg_read_all_data` is a predefined role since PostgreSQL 14. It is broader than
-this needs; the narrower alternative is per-table `GRANT SELECT` on the tables
-you expect to appear.
+this needs, and it answers both refusals: it reads every table and uses every
+schema. The narrower alternative is `GRANT SELECT` on each table you expect to
+appear, and `GRANT USAGE ON SCHEMA` on each schema they sit in; every role can
+use `public` unless that was revoked.
 
 **With the qualifier that matters:** `EXPLAIN` runs the executor's permission
 checks, so this grant yields plans for SELECT-shaped candidates only. INSERT,
@@ -896,6 +901,12 @@ UPDATE, DELETE and MERGE candidates still return `permission denied` under
 result, and the answer is **not** to grant write privileges to a monitoring
 role — an unplanned write candidate is a smaller loss than a monitoring role
 that can write.
+
+**A refused candidate is also an `ERROR` in the server log,** so it appears in
+`pg_errors.txt` and in anything that watches the log. A capture causes at most
+five: every `EXPLAIN` the agent submits counts towards the five plans it may ask
+for, refused or not. Where the server logs the failing statement, as it does by
+default, that statement opens with `/* yCrash-DB-Agent */`.
 
 `explain: all` also wants `database:` pointed at the application database. Under
 the `postgres` default most candidates are counted `excluded_other_database`, and
@@ -1494,7 +1505,11 @@ while it runs, the answer is `unknown` with `reason=probe_timeout`, and host
 artifacts are skipped unless `agentOnDbHost: true` is set. `host_artifacts` says what
 the run did with it, so a bundle with no host files explains itself, and
 `host_metrics_available` says the same as `true` or `false`. The agent log
-carries the deployment change that would turn most reasons into a `yes`.
+carries the deployment change that would turn most reasons into a `yes`. An
+agent in a container of its own answers `unknown` with `reason=container`: it
+sees no process outside that container, so it cannot tell a sidecar on the
+database's machine from another machine, and a `no` would switch host capture
+off for the sidecar. A sidecar takes host artifacts with `agentOnDbHost: true`.
 
 Two things follow. A run against a managed service or a remote host never
 uploads a foreign machine's process list and connection table under the
