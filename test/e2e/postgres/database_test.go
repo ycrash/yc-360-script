@@ -309,7 +309,7 @@ func hasLine(text string, parts ...string) bool {
 }
 
 // requireSummaries fails the test unless the console says every file was sent, with a
-// summary line for each file but the metadata, whose line is a reading of its own.
+// summary line for each; the metadata's gives the log access and the same-host answer.
 func requireSummaries(t *testing.T, console string) {
 	t.Helper()
 
@@ -317,8 +317,8 @@ func requireSummaries(t *testing.T, console string) {
 		t.Errorf("the console does not say the capture was sent")
 	}
 
-	for dt, file := range files {
-		if dt != "pgMeta" && !strings.Contains(console, file+" written (") {
+	for _, file := range files {
+		if !strings.Contains(console, file+" written (") {
 			t.Errorf("the console has no summary line for %s", file)
 		}
 	}

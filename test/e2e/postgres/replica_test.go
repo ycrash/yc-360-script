@@ -21,6 +21,8 @@ const (
 	// primary shows for it.
 	standbyName = "yc-standby"
 	standbySlot = "yc_standby_slot"
+	// standbyOwnSlot is a slot made on the standby itself, for a standby of its own.
+	standbyOwnSlot = "yc_standby_own_slot"
 )
 
 func TestAPrimaryAndItsStandbyAreCaptured(t *testing.T) {
@@ -45,6 +47,8 @@ func TestAPrimaryAndItsStandbyAreCaptured(t *testing.T) {
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
+		assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "replication_configured,true\n",
+			"pg_metadata.txt as the server received it")
 
 		replication := string(harness.Body(t, srv, fakeserver.Receiver, "pgReplication"))
 		assert.True(t, hasLine(replication, ","+replicator+","+standbyName+",", ",streaming,"),
@@ -64,11 +68,19 @@ func TestAPrimaryAndItsStandbyAreCaptured(t *testing.T) {
 		srv, server := harness.StartServerForContainers(t, dir, opts)
 		config := standby.config(t, dir, target{where: fromAnotherMachine})
 
+		// A slot the standby holds WAL for, as for a standby that streams from it.
+		standby.exec(t, "SELECT pg_create_physical_replication_slot('"+standbyOwnSlot+"', true)")
+
 		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 		requireSummaries(t, res.Console)
+
+		// The slot's row, with where it holds WAL from and how much it holds.
+		replication := string(harness.Body(t, srv, fakeserver.Receiver, "pgReplication"))
+		assert.Regexp(t, `(?m)^`+standbyOwnSlot+`,,physical,,,false,false,,,,[0-9A-F]+/[0-9A-F]+,\d+,`, replication,
+			"pg_replication.txt as the server received it names the standby's own slot")
 
 		// A standby in recovery refuses some reads a primary answers; the capture asks
 		// none of them.

@@ -5,6 +5,7 @@ package postgres
 import (
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,12 +33,31 @@ func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	// The window is 30s; with no connection there is nothing to wait for.
 	assert.Less(t, time.Since(started), 15*time.Second, "the run's time")
-	assert.Contains(t, res.Console,
-		fmt.Sprintf("PostgreSQL connection failed: nothing is accepting connections at 127.0.0.1:%d.", port),
-		"the console")
-	assert.Contains(t, res.Console, "Check port and host in the postgres: block", "the console")
-	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgSessions")), "status=connect_failed",
-		"pg_sessions.txt as the server received it")
+	requireConnectionError(t, res.Console, fmt.Sprintf("nothing is accepting connections at 127.0.0.1:%d. "+
+		"Check port and host in the postgres: block, and that the database is running.", port))
+
+	// Every file is still sent, and says why it holds no reading. ping.out checks the
+	// internet, not the database, and is sent wherever ping is installed.
+	uploads := harness.Uploads(srv, fakeserver.Receiver)
+	delete(uploads, "ping")
+	assert.Equal(t, databaseUploads(), uploads, "uploads to /ycrash-receiver by dt")
+	for dt := range files {
+		if dt != "pgMeta" {
+			assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, dt)), "status=connect_failed",
+				"%s as the server received it", dt)
+		}
+	}
+
+	// The target as configured needs no connection; the server's block is replaced by what
+	// the agent knows without one.
+	meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
+	for _, part := range []string{"source=pg_metadata_target", "source=pg_metadata_agent", "log_access,unknown\n", "connect_error="} {
+		assert.Contains(t, meta, part, "pg_metadata.txt as the server received it")
+	}
+	assert.NotContains(t, meta, "source=pg_metadata_server", "pg_metadata.txt as the server received it")
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "meta")), "tags=postgres",
+		"meta-info.txt as the server received it")
+
 	harness.RequireFinLast(t, srv)
 	harness.RequireNoViolations(t, srv)
 }
@@ -56,9 +76,8 @@ func TestAWrongPasswordIsExplainedAndTheCaptureStillSent(t *testing.T) {
 		captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console,
-		`PostgreSQL connection failed: the server rejected the login of user "yc_monitor": the username or the password is wrong`,
-		"the console")
+	requireConnectionError(t, res.Console,
+		`the server rejected the login of user "yc_monitor": the username or the password is wrong`, "not-the-password")
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgSessions")), "status=connect_failed",
 		"pg_sessions.txt as the server received it")
 	harness.RequireFinLast(t, srv)
@@ -85,7 +104,7 @@ func TestConnectionMistakesAreExplained(t *testing.T) {
 		{
 			name:   "a host name that does not resolve",
 			config: configFile{host: "no-such-host.invalid", port: 5432},
-			want:   `the host name "no-such-host.invalid" could not be resolved`,
+			want:   `the host name "no-such-host.invalid" could not be resolved. Check host in the postgres: block.`,
 		},
 		{
 			name:   "a server that never answers",
@@ -139,7 +158,7 @@ func TestConnectionMistakesAreExplained(t *testing.T) {
 			}
 
 			assert.Equal(t, 0, res.ExitCode, "exit code")
-			assert.Contains(t, res.Console, "PostgreSQL connection failed: "+tt.want, "the console")
+			requireConnectionError(t, res.Console, tt.want)
 			assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgSessions")), "status=connect_failed",
 				"pg_sessions.txt as the server received it")
 			harness.RequireFinLast(t, srv)
@@ -164,13 +183,38 @@ func TestAServerWithNoFreeConnectionIsExplained(t *testing.T) {
 	release()
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console, "PostgreSQL connection failed: the server has no free connection slot "+
-		"(max_connections, or the role's or the database's CONNECTION LIMIT).", "the console")
+	requireConnectionError(t, res.Console, "the server has no free connection slot "+
+		"(max_connections, or the role's or the database's CONNECTION LIMIT).")
 	assert.Contains(t, res.Console, "Free a connection or raise the limit, then run the capture again", "the console")
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgSessions")), "status=connect_failed",
 		"pg_sessions.txt as the server received it")
 	harness.RequireFinLast(t, srv)
 	harness.RequireNoViolations(t, srv)
+}
+
+// requireConnectionError fails the test unless the console gives the connection error
+// once, as an error with want's cause and fix that says no database data was captured,
+// and shows neither the test's passwords nor any of passwords.
+func requireConnectionError(t *testing.T, console, want string, passwords ...string) {
+	t.Helper()
+
+	var lines []string
+
+	for line := range strings.Lines(console) {
+		if strings.Contains(line, "connection failed:") {
+			lines = append(lines, line)
+		}
+	}
+
+	if assert.Len(t, lines, 1, "the console's lines that give the connection error") {
+		assert.Contains(t, lines[0], "ERR", "the connection error's level")
+		assert.Contains(t, lines[0], "PostgreSQL connection failed: "+want, "the connection error")
+		assert.Contains(t, lines[0], "No database data was captured. Details: ", "the connection error")
+	}
+
+	for _, password := range append(passwords, monitorPassword, superPassword, restrictedPassword) {
+		assert.NotContains(t, console, password, "the console")
+	}
 }
 
 // listenWithoutAnswering accepts connections on a port of this machine and never answers

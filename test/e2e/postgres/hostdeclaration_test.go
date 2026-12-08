@@ -40,11 +40,16 @@ func TestADeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *testing.T
 		assert.Contains(t, res.Console, "this run measured that the database is on another machine (pid_absent); "+
 			"host capture stays off - the measurement wins.", "the console")
 		assert.NotContains(t, res.Console, "Confirmed this machine runs the database", "the console")
+		assert.Contains(t, res.Console, "Host capture skipped: this run could not establish that this machine runs the "+
+			"database (agent_on_db_host=no, reason=pid_absent).", "the console")
+		assert.Contains(t, res.Console, "the database runs on another machine", "the console")
 
 		assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 
 		meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
-		for _, row := range []string{"agent_on_db_host,no\n", "agent_on_db_host_reason,pid_absent\n", "host_artifacts,skipped\n"} {
+		for _, row := range []string{
+			"agent_on_db_host,no\n", "agent_on_db_host_reason,pid_absent\n", "host_artifacts,skipped\n", "host_metrics_available,false\n",
+		} {
 			assert.Contains(t, meta, row, "pg_metadata.txt as the server received it")
 		}
 
@@ -75,6 +80,8 @@ func TestADeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *testing.T
 		for _, row := range []string{"agent_on_db_host,yes\n", "agent_on_db_host_by,configured\n"} {
 			assert.Contains(t, meta, row, "pg_metadata.txt as the server received it")
 		}
+
+		assert.Contains(t, meta, "connect_error=", "pg_metadata.txt says why the database did not answer")
 
 		harness.RequireFinLast(t, srv)
 		harness.RequireEveryRequest(t, srv, 200)

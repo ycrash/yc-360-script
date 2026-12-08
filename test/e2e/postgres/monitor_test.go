@@ -131,6 +131,8 @@ func TestMonitoringSendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 		assert.Equal(t, targetID, sample.Query.Get("target_id"), "sample %d's target_id", sample.Seq)
 	}
 
+	assert.Contains(t, res.Console, "Running M3 mode: database monitoring (postgres: block, no application target)",
+		"the console")
 	assert.Contains(t, res.Console, "pg_m3.txt: target_id="+targetID+" status=complete", "the console")
 	assert.GreaterOrEqual(t, len(harness.RequestsTo(srv, fakeserver.M3Fin)), 2, "requests to /m3-fin")
 	harness.RequireEveryRequest(t, srv, 200)
@@ -232,8 +234,12 @@ func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 
 	assert.Equal(t, want, harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
 	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "agent_on_db_host_by,backend_pid\n",
+		"the full capture's pg_metadata.txt as the server received it")
 
-	// The samples go on beside the full capture, and say it is running.
+	// The samples go on beside the full capture, and say it is running. Each measures
+	// that it runs on the database's host; each whole one ends with the sizes of the
+	// volumes the database writes to.
 	during := 0
 
 	for _, sample := range samples(srv) {
@@ -244,7 +250,14 @@ func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 			during++
 		}
 
-		assert.Contains(t, string(body), "agent_on_db_host,yes", "sample %d", sample.Seq)
+		assert.Contains(t, string(body), "agent_on_db_host,yes\n", "sample %d", sample.Seq)
+		assert.Contains(t, string(body), "agent_on_db_host_by,backend_pid\n", "sample %d", sample.Seq)
+
+		if sampleStatus(body) == "complete" {
+			volumes := block(string(body), "host_volumes")
+			assert.Regexp(t, `(?m)^data_directory,/var/lib/postgresql/18/docker,\d+,\d+,$`, volumes, "sample %d", sample.Seq)
+			assert.Regexp(t, `(?m)^wal,/var/lib/postgresql/18/docker/pg_wal,\d+,\d+,$`, volumes, "sample %d", sample.Seq)
+		}
 	}
 
 	assert.Positive(t, during, "samples sent while the full capture ran")

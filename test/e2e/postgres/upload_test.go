@@ -41,6 +41,8 @@ func TestUploadFaultsOnADatabaseCaptureAreReported(t *testing.T) {
 
 		// The agent exits 0 whatever the server answered.
 		assert.Equal(t, 0, res.ExitCode, "exit code")
+		assert.NotContains(t, res.Console, "panic:", "the console")
+		assert.NotContains(t, res.Console, monitorPassword, "the console")
 
 		return res, srv
 	}
@@ -52,6 +54,7 @@ func TestUploadFaultsOnADatabaseCaptureAreReported(t *testing.T) {
 
 		assert.Contains(t, res.Console, databaseNotSent, "the console")
 		assert.NotContains(t, res.Console, databaseSent, "the console")
+		assert.Contains(t, res.Console, "status code 401", "the console")
 
 		requests := srv.Requests()
 		assert.NotEmpty(t, requests, "requests to the server")
@@ -73,6 +76,7 @@ func TestUploadFaultsOnADatabaseCaptureAreReported(t *testing.T) {
 		res, srv := capture(t, opts, "")
 
 		assert.Contains(t, res.Console, databaseNotSent, "the console")
+		assert.Contains(t, res.Console, "status code 500", "the console")
 
 		uploads := harness.RequestsTo(srv, fakeserver.Receiver)
 		assert.NotEmpty(t, uploads, "uploads to /ycrash-receiver")

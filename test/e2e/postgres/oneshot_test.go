@@ -5,6 +5,7 @@ package postgres
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 	"testing"
 	"time"
@@ -32,8 +33,11 @@ func TestCaptureFromAnotherMachineUploadsEveryFile(t *testing.T) {
 	res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
+	assert.Contains(t, res.Console, "Running database-only capture (no PID; postgres: block configured)", "the console")
 	assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 	requireSummaries(t, res.Console)
+	// In a container of its own the agent cannot see the database's processes, and says it cannot tell.
+	assert.Contains(t, res.Console, "pg_metadata.txt written (log_access=none, agent_on_db_host=unknown)", "the console")
 
 	// The log is on the database's machine: each log file says it could not be read.
 	for _, dt := range logFiles {
@@ -62,11 +66,15 @@ func TestCaptureOnTheDatabaseHostAddsTheLogAndHostFiles(t *testing.T) {
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	assert.Contains(t, res.Console, "Confirmed this machine runs the database", "the console")
 	requireSummaries(t, res.Console)
+	assert.Contains(t, res.Console, "pg_metadata.txt written (log_access=direct, agent_on_db_host=yes)", "the console")
 
 	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 
-	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "agent_on_db_host,yes",
-		"pg_metadata.txt as the server received it")
+	// Measured: the agent found the process serving its own connection.
+	meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
+	for _, row := range []string{"agent_on_db_host,yes\n", "agent_on_db_host_by,backend_pid\n", "host_artifacts,captured\n"} {
+		assert.Contains(t, meta, row, "pg_metadata.txt as the server received it")
+	}
 
 	for _, dt := range logFiles {
 		body := string(harness.Body(t, srv, fakeserver.Receiver, dt))
@@ -96,12 +104,23 @@ func TestOnlyCaptureKeepsTheCaptureInABundleAndSendsNothing(t *testing.T) {
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	assert.Empty(t, srv.Requests(), "requests to the server")
 
+	// Each file is written and kept, not sent.
+	for _, file := range files {
+		assert.Regexp(t, regexp.QuoteMeta(file)+` written \([^)]*\); in only capture mode`, res.Console,
+			"the console's line for %s", file)
+	}
+
 	names := harness.BundleFiles(t, harness.OneBundle(t, run))
 	for _, file := range files {
 		assert.Contains(t, names, file, "a file the bundle holds")
 	}
 
 	assert.Contains(t, names, "pg_errors.txt", "a file the bundle holds")
+
+	// There is no application, so none of an application's files.
+	for _, file := range []string{"gc.log", "threaddump.out"} {
+		assert.NotContains(t, names, file, "a file the bundle holds")
+	}
 }
 
 func TestStoppingACaptureEarlySendsWhatItHas(t *testing.T) {

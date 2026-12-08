@@ -104,7 +104,9 @@ func TestTheTLSBlockEncryptsAndChecksAsConfigured(t *testing.T) {
 		assert.NotContains(t, res.Console, "connection failed", "the console")
 
 		meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
-		for _, row := range []string{"target_sslmode,require\n", "target_tls_enabled,true\n", "target_tls_verify,false\n"} {
+		for _, row := range []string{
+			"target_sslmode,require\n", "target_tls_enabled,true\n", "target_tls_verify,false\n", "target_tls_ca_file,\n",
+		} {
 			assert.Contains(t, meta, row, "pg_metadata.txt as the server received it")
 		}
 
@@ -132,8 +134,11 @@ func TestTheTLSBlockEncryptsAndChecksAsConfigured(t *testing.T) {
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		assert.Contains(t, res.Console, "postgres.tls.enabled=false - the connection will not be encrypted", "the console")
-		assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "target_sslmode,disable\n",
-			"pg_metadata.txt as the server received it")
+
+		meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
+		for _, row := range []string{"target_sslmode,disable\n", "target_tls_enabled,false\n"} {
+			assert.Contains(t, meta, row, "pg_metadata.txt as the server received it")
+		}
 
 		connections := db.connectionsTo(t, "yc_tls_off")
 		require.NotEmpty(t, connections, "the agent's connections in the server's log")

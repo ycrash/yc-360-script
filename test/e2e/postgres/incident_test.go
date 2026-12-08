@@ -67,6 +67,7 @@ func TestAnIncidentOnTheDatabaseHostReachesTheServerRedacted(t *testing.T) {
 			"ERROR:  canceling statement due to lock timeout",
 			"STATEMENT:  UPDATE yc_faults.items SET note = '<redacted>' WHERE id = <redacted>\n",
 			"FATAL:  terminating connection due to idle-in-transaction timeout",
+			"CONTEXT:  while updating tuple (",
 		},
 		"pgErrors": {
 			`ERROR:  duplicate key value violates unique constraint "items_code_key"`,
@@ -76,13 +77,30 @@ func TestAnIncidentOnTheDatabaseHostReachesTheServerRedacted(t *testing.T) {
 			`ERROR:  invalid input syntax for type integer: "<redacted>"`,
 			`FATAL:  database "yc_faults_missing" does not exist`,
 		},
-		"pgSessions":    {"SELECT pg_sleep(<redacted>), '<redacted>'"},
+		"pgSessions":    {"SELECT pg_sleep(<redacted>), '<redacted>'", "/* yCrash-DB-Agent */ "},
 		"pgSlowQueries": {"COMMENT ON TABLE yc_faults.items IS '<redacted>'", "ALTER ROLE yc_faults_role PASSWORD '<redacted>'"},
 	} {
 		body := string(harness.Body(t, srv, fakeserver.Receiver, dt))
 		for _, entry := range entries {
 			assert.Contains(t, body, entry, "%s as the server received it", dt)
 		}
+	}
+
+	// pg_errors.txt holds the log's entries alone, none of those the other two tails copy.
+	copied := string(harness.Body(t, srv, fakeserver.Receiver, "pgErrors"))
+	assert.NotRegexp(t, `(?m)^#`, copied, "pg_errors.txt has no header line")
+	for _, entry := range []string{"deadlock detected", "statement timeout", "lock timeout", "idle-in-transaction timeout"} {
+		assert.NotContains(t, copied, entry, "pg_errors.txt as the server received it")
+	}
+
+	// A block that carries captured text counts the values it replaced.
+	for dt, block := range map[string]string{
+		"pgSessions":    `source=pg_stat_activity .* redacted=[1-9]`,
+		"pgSlowQueries": `source=pg_stat_statements .* redacted=[1-9]`,
+		"pgTimeouts":    ` redacted=[1-9]`,
+	} {
+		assert.Regexp(t, `(?m)^#.*`+block, string(harness.Body(t, srv, fakeserver.Receiver, dt)),
+			"%s as the server received it", dt)
 	}
 
 	harness.RequireFinLast(t, srv)

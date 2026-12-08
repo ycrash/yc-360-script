@@ -33,6 +33,7 @@ func TestALogTheAgentCannotReadIsExplained(t *testing.T) {
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	assert.Contains(t, res.Console, "Confirmed this machine runs the database", "the console")
+	assert.Contains(t, res.Console, "pg_metadata.txt written (log_access=none, agent_on_db_host=yes)", "the console")
 	assert.True(t, hasLine(res.Console, "pg_errors.txt written (",
 		"; log file not read (cannot open /var/lib/postgresql/18/docker/log/postgresql-",
 		"); empty file, not uploaded"), "the console's line for pg_errors.txt names the file it could not open:\n%s", res.Console)
@@ -42,10 +43,13 @@ func TestALogTheAgentCannotReadIsExplained(t *testing.T) {
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "log_access,none\n",
 		"pg_metadata.txt as the server received it")
 
+	// A log it could not read is not read as one with nothing in it.
 	for _, dt := range logFiles {
-		assert.True(t, hasLine(string(harness.Body(t, srv, fakeserver.Receiver, dt)),
+		body := string(harness.Body(t, srv, fakeserver.Receiver, dt))
+		assert.True(t, hasLine(body,
 			"reason=unreadable log_access=none", "log_path=/var/lib/postgresql/18/docker/log/", "log_readable=false"),
 			"%s as the server received it says the log could not be read, and where it is", dt)
+		assert.NotContains(t, body, "matched=", "%s as the server received it", dt)
 	}
 
 	harness.RequireFinLast(t, srv)
@@ -93,7 +97,8 @@ func TestTheDocumentedLogAccessDeploymentsLetTheAgentReadTheLog(t *testing.T) {
 		dir := harness.TestDir(t)
 		db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}})
 
-		requireLogRead(t, captureWithDeadlock(t, dir, db, db.faults(t, dir), "postgres"), dataLogDir)
+		// It may read the data directory, so it finds the log in current_logfiles there.
+		requireLogRead(t, captureWithDeadlock(t, dir, db, db.faults(t, dir), "postgres"), dataLogDir, "current_logfiles")
 	})
 
 	t.Run("the log moved out of the data directory, 0640, the agent's account in the postgres group", func(t *testing.T) {
@@ -115,7 +120,8 @@ func TestTheDocumentedLogAccessDeploymentsLetTheAgentReadTheLog(t *testing.T) {
 			return strings.HasPrefix(db.exec(t, "SELECT pg_current_logfile()"), moved)
 		})
 
-		requireLogRead(t, captureWithDeadlock(t, dir, db, faults, "nobody:postgres"), moved)
+		// The data directory is still closed to it, so the server names the file.
+		requireLogRead(t, captureWithDeadlock(t, dir, db, faults, "nobody:postgres"), moved, "pg_current_logfile")
 
 		// The directory and the mode are one half; the group is the other.
 		dir = filepath.Join(dir, "without-the-group")
@@ -131,9 +137,10 @@ func TestTheDocumentedLogAccessDeploymentsLetTheAgentReadTheLog(t *testing.T) {
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 
 		for _, dt := range logFiles {
-			assert.True(t, hasLine(string(harness.Body(t, srv, fakeserver.Receiver, dt)),
-				"reason=unreadable log_access=none", "log_path="+moved),
+			body := string(harness.Body(t, srv, fakeserver.Receiver, dt))
+			assert.True(t, hasLine(body, "reason=unreadable log_access=none", "log_path="+moved),
 				"%s as the server received it says the log in %s could not be read", dt, moved)
+			assert.NotContains(t, body, "matched=", "%s as the server received it", dt)
 		}
 
 		harness.RequireNoViolations(t, srv)
@@ -152,7 +159,7 @@ func TestTheDocumentedLogAccessDeploymentsLetTheAgentReadTheLog(t *testing.T) {
 		// postgres account, as an installation runs it, leaves it in postgres's.
 		db.container.Exec(t, "sh", "-c", `chgrp postgres "$PGDATA"`)
 
-		requireLogRead(t, captureWithDeadlock(t, dir, db, db.faults(t, dir), "nobody:postgres"), dataLogDir)
+		requireLogRead(t, captureWithDeadlock(t, dir, db, db.faults(t, dir), "nobody:postgres"), dataLogDir, "current_logfiles")
 	})
 }
 
@@ -188,9 +195,9 @@ func captureWithDeadlock(t *testing.T, dir string, db *database, faults *dbfault
 	return srv
 }
 
-// requireLogRead fails the test unless the capture read the server's log in logDir, the
-// deadlock with it.
-func requireLogRead(t *testing.T, srv *fakeserver.Server, logDir string) {
+// requireLogRead fails the test unless the capture read the server's log in logDir, found
+// through route, the deadlock with it.
+func requireLogRead(t *testing.T, srv *fakeserver.Server, logDir, route string) {
 	t.Helper()
 
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "log_access,direct\n",
@@ -198,8 +205,8 @@ func requireLogRead(t *testing.T, srv *fakeserver.Server, logDir string) {
 
 	for _, dt := range logFiles {
 		body := string(harness.Body(t, srv, fakeserver.Receiver, dt))
-		assert.True(t, hasLine(body, "log_access=direct", "log_path="+logDir),
-			"%s as the server received it says it read the log in %s", dt, logDir)
+		assert.True(t, hasLine(body, "log_access=direct", "log_path="+logDir, "log_resolved_by="+route),
+			"%s as the server received it says it read the log in %s, found through %s", dt, logDir, route)
 		assert.NotContains(t, body, "reason=", "%s as the server received it", dt)
 	}
 
