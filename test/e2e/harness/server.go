@@ -32,11 +32,14 @@ func StartServer(t *testing.T, dir string, opts fakeserver.Options) *fakeserver.
 
 // StartServerForContainers starts the fake where yc inside a container started with
 // ContainerHostOption reaches it, on HostAddress, and returns that URL as the container
-// sees it.
+// sees it. With opts.TLS it serves HTTPS, its certificate naming host.docker.internal.
 func StartServerForContainers(t *testing.T, dir string, opts fakeserver.Options) (*fakeserver.Server, string) {
 	t.Helper()
 
 	opts = withLog(t, dir, opts)
+	if opts.TLS {
+		opts.TLSHosts = append(opts.TLSHosts, containerHostName)
+	}
 
 	srv, err := fakeserver.New(opts)
 	if err != nil {
@@ -48,10 +51,15 @@ func StartServerForContainers(t *testing.T, dir string, opts fakeserver.Options)
 		t.Fatal(err)
 	}
 
-	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, TLSConfig: srv.TLSConfig()}
 
 	go func() {
-		if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		serve := func() error { return hs.Serve(ln) }
+		if opts.TLS {
+			serve = func() error { return hs.ServeTLS(ln, "", "") }
+		}
+
+		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			t.Errorf("the fake server stopped: %v", err)
 		}
 	}()
@@ -60,8 +68,17 @@ func StartServerForContainers(t *testing.T, dir string, opts fakeserver.Options)
 
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 
-	return srv, "http://host.docker.internal:" + port
+	scheme := "http"
+	if opts.TLS {
+		scheme = "https"
+	}
+
+	return srv, scheme + "://" + containerHostName + ":" + port
 }
+
+// containerHostName is the name a container started with ContainerHostOption reaches
+// this machine by.
+const containerHostName = "host.docker.internal"
 
 func withLog(t *testing.T, dir string, opts fakeserver.Options) fakeserver.Options {
 	t.Helper()

@@ -126,6 +126,25 @@ func TestConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 			want: []string{"options.databases (line 3) is not a key the configuration file takes - write the database as a postgres: or mysql: block under options:"},
 		},
 		{
+			name: "a password variable that is not set",
+			old:  "password: ${YC_PG_PASSWORD}", new: "password: ${YC_PG_PASSWORD_NOT_SET}",
+			want: []string{"postgres.password references ${YC_PG_PASSWORD_NOT_SET}, which is not set in the environment"},
+		},
+		{
+			name: "explain: true",
+			old:  "      captureDuration: 30s\n", new: "      captureDuration: 30s\n      explain: true\n",
+			want: []string{`postgres.explain is "true" - it takes "logged" or "all"; omit the key to capture no plans`},
+		},
+		{
+			name: "the block at the top level, not under options:",
+			old:  "options:\n  postgres:\n", new: "postgres:\n",
+			want: []string{
+				"No target given, so there is nothing to capture.",
+				"configure a postgres: or mysql: block for a database capture",
+			},
+			afterStartup: true,
+		},
+		{
 			name:         "-p",
 			args:         []string{"-p", "1"},
 			want:         []string{"A postgres: or mysql: block and an application target can not run together - the database capture is a separate run."},

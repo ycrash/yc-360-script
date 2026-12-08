@@ -7,8 +7,10 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"yc-agent/internal/fakeserver"
 	"yc-agent/test/e2e/harness"
@@ -22,11 +24,14 @@ func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	port := harness.FreePort(t)
 	config := writeConfig(t, dir, configFile{host: "127.0.0.1", port: port})
 
+	started := time.Now()
 	res := harness.Run(t, harness.Command{
 		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, srv.URL(), srv.APIKey()),
 	})
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
+	// The window is 30s; with no connection there is nothing to wait for.
+	assert.Less(t, time.Since(started), 15*time.Second, "the run's time")
 	assert.Contains(t, res.Console,
 		fmt.Sprintf("PostgreSQL connection failed: nothing is accepting connections at 127.0.0.1:%d.", port),
 		"the console")
@@ -67,6 +72,7 @@ func TestConnectionMistakesAreExplained(t *testing.T) {
 	db := startDatabase(t, dir, databaseOptions{})
 	db.exec(t, "CREATE DATABASE yc_closed")
 	db.exec(t, "REVOKE CONNECT ON DATABASE yc_closed FROM PUBLIC")
+	db.exec(t, fmt.Sprintf("CREATE ROLE yc_nologin NOLOGIN PASSWORD '%s'", monitorPassword))
 	silentPort := listenWithoutAnswering(t)
 
 	tests := []struct {
@@ -95,6 +101,11 @@ func TestConnectionMistakesAreExplained(t *testing.T) {
 			name:   "a database the role may not connect to",
 			config: configFile{database: "yc_closed"},
 			want:   `user "yc_monitor" may not connect to database "yc_closed" (no CONNECT privilege)`,
+		},
+		{
+			name:   "a role that may not log in",
+			config: configFile{user: "yc_nologin"},
+			want:   `the server refused user "yc_nologin" on database "postgres": the user does not exist, may not log in`,
 		},
 		{
 			name:   "no tls key, against a server without SSL",
@@ -135,6 +146,31 @@ func TestConnectionMistakesAreExplained(t *testing.T) {
 			harness.RequireNoViolations(t, srv)
 		})
 	}
+}
+
+func TestAServerWithNoFreeConnectionIsExplained(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{ServerOptions: []string{"-c", "max_connections=20"}})
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine})
+
+	// Another application holds every connection the server has for roles like the agent's.
+	release, _, err := db.faults(t, dir).FillConnections(t.Context())
+	require.NoError(t, err)
+
+	res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+	release()
+
+	assert.Equal(t, 0, res.ExitCode, "exit code")
+	assert.Contains(t, res.Console, "PostgreSQL connection failed: the server has no free connection slot "+
+		"(max_connections, or the role's or the database's CONNECTION LIMIT).", "the console")
+	assert.Contains(t, res.Console, "Free a connection or raise the limit, then run the capture again", "the console")
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgSessions")), "status=connect_failed",
+		"pg_sessions.txt as the server received it")
+	harness.RequireFinLast(t, srv)
+	harness.RequireNoViolations(t, srv)
 }
 
 // listenWithoutAnswering accepts connections on a port of this machine and never answers
