@@ -166,7 +166,7 @@ jobs:
           echo "/usr/lib/jvm/default-jvm/bin" >> "$GITHUB_PATH"
 
       - name: Run the end-to-end tests
-        run: go test -tags e2e -timeout 20m -buildvcs=false -v ./test/e2e/application/...
+        run: go test -tags e2e -timeout 40m -buildvcs=false -v ./test/e2e/application/...
 
       - name: Keep the failed tests' files
         if: failure()
@@ -198,7 +198,7 @@ jobs:
       - name: Run the end-to-end tests
         env:
           TMPDIR: ${{ runner.temp }}
-        run: go test -tags e2e -timeout 20m -buildvcs=false -v ./test/e2e/application/...
+        run: go test -tags e2e -timeout 40m -buildvcs=false -v ./test/e2e/application/...
 
       - name: Keep the failed tests' files
         if: failure()

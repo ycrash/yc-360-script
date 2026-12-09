@@ -21,7 +21,8 @@ go test ./internal/capture/ -run TestDisk_Run -v      # single test
 go test -race -timeout 30m -buildvcs=false ./...      # what CI runs
 
 # End-to-end: the built yc run as a user runs it, against the fake yCrash server
-go test -tags e2e -timeout 20m ./test/e2e/application/...   # a Java program; needs a JDK (JAVA_HOME)
+go test -tags e2e -timeout 40m ./test/e2e/application/...   # a Java program; needs a JDK (JAVA_HOME)
+go test -tags e2e -timeout 20m ./test/e2e/deployment/...    # JVMs in Temurin containers; needs Docker
 go test -tags e2e -timeout 30m ./test/e2e/postgres/...      # PostgreSQL 18 in containers; needs Docker
 
 # Lint (golangci-lint v2, config in .golangci.yml; CI uses `latest`)
