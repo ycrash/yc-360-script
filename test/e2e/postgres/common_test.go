@@ -49,6 +49,9 @@ type database struct {
 	// harness.HostAddress. It is fixed, so it stays the same when the container is
 	// stopped and started again.
 	port int
+	// serverArgs are the settings on the server's command line, which startServer gives
+	// it again.
+	serverArgs []string
 }
 
 // databaseOptions says how a test's PostgreSQL is started.
@@ -57,6 +60,10 @@ type databaseOptions struct {
 	DockerOptions []string
 	// ServerOptions are added to the server's command line.
 	ServerOptions []string
+	// OutlivesServer keeps the container running once PostgreSQL stops, as the database's
+	// machine does, so that stopServer and startServer stop and start the database while
+	// an agent runs beside it in there.
+	OutlivesServer bool
 }
 
 // startDatabase starts PostgreSQL in a container, with pg_stat_statements loaded and its
@@ -75,6 +82,14 @@ func startDatabase(t *testing.T, dir string, opts databaseOptions) *database {
 		"-c", "shared_preload_libraries=pg_stat_statements",
 		"-c", "logging_collector=on",
 	}, opts.ServerOptions...)
+	d.serverArgs = command
+
+	if opts.OutlivesServer {
+		// bash runs the image's entrypoint as its child rather than becoming it, and
+		// goes on once the server has stopped.
+		dockerOptions = append(dockerOptions, "--entrypoint", "bash")
+		command = append([]string{"-c", `docker-entrypoint.sh postgres "$@"; exec sleep infinity`, "bash"}, command...)
+	}
 
 	d.container = harness.StartContainer(t, dir, postgresImage, dockerOptions, command...)
 	d.waitReady(t)
@@ -94,6 +109,24 @@ func (d *database) waitReady(t *testing.T) {
 
 		return err == nil
 	})
+}
+
+// stopServer stops PostgreSQL with a fast shutdown, as its service manager does, in a
+// container started with OutlivesServer.
+func (d *database) stopServer(t *testing.T) {
+	t.Helper()
+
+	d.container.Exec(t, "gosu", "postgres", "bash", "-c", `pg_ctl stop -D "$PGDATA" -m fast -w`)
+}
+
+// startServer starts PostgreSQL again with the settings it first had, and waits until it
+// accepts connections. None of those settings holds a space.
+func (d *database) startServer(t *testing.T) {
+	t.Helper()
+
+	d.container.Exec(t, "gosu", "postgres", "bash", "-c",
+		`pg_ctl start -D "$PGDATA" -w -t 60 -l /tmp/pg_ctl.log -o "$1"`, "bash", strings.Join(d.serverArgs, " "))
+	d.waitReady(t)
 }
 
 // faults opens a fault injector on d, connecting from this machine as the superuser; it

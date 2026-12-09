@@ -5,6 +5,7 @@ package postgres
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,6 +20,17 @@ import (
 
 // logPaths finds the log_path= of each block of pg_log_history.txt, one per log file.
 var logPaths = regexp.MustCompile(`(?m)^# engine=postgres source=pg_log_history .* log_path=\S+`)
+
+// fullCaptureUploads is what a full capture on the database's host sends to
+// /ycrash-receiver, each once: the database's files, the log before the incident and the
+// host's files. Under -m3 the agent's own log is not sent.
+func fullCaptureUploads() map[string]int {
+	want := hostUploads()
+	delete(want, "agentlog")
+	want["pgLogHistory"] = 1
+
+	return want
+}
 
 func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	t.Parallel()
@@ -59,19 +71,7 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 
 	assert.Contains(t, res.Console, "the samples continue while it runs", "the console")
 
-	// The full capture sends the log before the incident and, on the database's host,
-	// the host files; the database's image has no ping, and under -m3 the agent's own
-	// log is not sent.
-	want := map[string]int{"meta": 1, "pgLogHistory": 1}
-	for dt := range files {
-		want[dt] = 1
-	}
-
-	for _, dt := range []string{"top", "ps", "vmstat", "ns", "df", "dmesg", "kernel"} {
-		want[dt] = 1
-	}
-
-	assert.Equal(t, want, harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
+	assert.Equal(t, fullCaptureUploads(), harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
 	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta")), "agent_on_db_host_by,backend_pid\n",
 		"the full capture's pg_metadata.txt as the server received it")
@@ -238,6 +238,183 @@ func TestM3ActsOnlyOnACaptureOfItsOwnDatabase(t *testing.T) {
 	left, err := filepath.Glob(filepath.Join(dir, "yc-db-*"))
 	require.NoError(t, err)
 	assert.Empty(t, left, "full capture directories left behind")
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
+	t.Parallel()
+
+	// On the database's host top runs beside the reads and alone takes 40s, so a cycle
+	// there needs a longer period.
+	const hostPeriod = time.Minute
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}, OutlivesServer: true})
+	faults := db.faults(t, dir)
+
+	// Before the agent starts, the server logs errors that carry values.
+	ctx := t.Context()
+	require.NoError(t, faults.Errors(ctx))
+	require.NoError(t, faults.LogMarker(ctx, "before_outage"))
+
+	opts := serverOptions()
+	opts.Secrets = append(opts.Secrets, faults.Prefix())
+	// The server asks for a full capture in its third reply; the database is down from
+	// the first.
+	opts.FinReplies = []fakeserver.FinReply{{}, {}, {Actions: []string{"capture-db " + targetID}}, {}}
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	config := db.config(t, dir, target{where: onTheHost}, "m3Frequency: 1m")
+
+	agent := harness.StartInContainer(t, db.container.Name, harness.Command{
+		Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: monitorArgs(config, server, srv.APIKey()),
+	})
+
+	// PostgreSQL stops once the first cycle has ended; the agent beside it goes on.
+	harness.WaitUntil(t, 2*hostPeriod, "the first cycle's end", func() bool {
+		return len(harness.RequestsTo(srv, fakeserver.M3Fin)) >= 1
+	})
+
+	stopped := time.Now()
+	db.stopServer(t)
+
+	agent.WaitForConsole(t, "The server asked for a full capture of the database "+targetID+", for the incident at",
+		4*hostPeriod)
+	agent.WaitForConsole(t, "The full capture of the database "+targetID+" has ended.", 5*time.Minute)
+
+	// Once the full capture has ended, PostgreSQL starts again in a new log file, and logs
+	// a marker and errors that carry values.
+	db.startServer(t)
+
+	started := time.Now()
+	_, err := db.container.TryExec("psql", "-U", "postgres", "-c", "SELECT * FROM yc_marker_after_restart")
+	require.Error(t, err, "the marker's statement, which fails so that the server logs it")
+	require.NoError(t, faults.Errors(ctx))
+
+	harness.WaitUntil(t, 3*hostPeriod, "a sample with what was logged after the restart", func() bool {
+		for _, sample := range samples(srv) {
+			body, err := sample.Body()
+			if err == nil && strings.Contains(block(string(body), "log_error_lines"), "yc_marker_after_restart") {
+				return true
+			}
+		}
+
+		return false
+	})
+	res := agent.Stop(t, syscall.SIGTERM)
+
+	sent := samples(srv)
+	statuses := make([]string, len(sent))
+
+	for i, sample := range sent {
+		statuses[i] = statusOf(t, sample)
+	}
+
+	down := slices.IndexFunc(statuses, func(status string) bool { return status != "complete" })
+	require.Positive(t, down, "complete samples before the outage: %v", statuses)
+
+	back := down + slices.Index(statuses[down:], "complete")
+	require.Greater(t, back, down+1, "samples sent while the database was down: %v", statuses)
+
+	// Before the outage the samples measure that the agent runs on the database's host.
+	for _, sample := range sent[:down] {
+		assert.Contains(t, bodyOf(t, sample), "agent_on_db_host_by,backend_pid\n", "sample %d, before the outage", sample.Seq)
+	}
+
+	// The outage's first cycle finds its connection ended by the shutdown, and each one
+	// after it is refused.
+	assert.Equal(t, "connection_lost", statuses[down], "the status of the outage's first sample")
+	assert.Contains(t, closingLine(bodyOf(t, sent[down])), "(SQLSTATE 57P01)", "the outage's first sample's closing line")
+
+	for i := down + 1; i < back; i++ {
+		assert.Equal(t, "connect_failed", statuses[i], "the status of sample %d, while the database was down", sent[i].Seq)
+	}
+
+	// Each keeps the last answer the agent measured, ends with the volumes the database
+	// writes to, and still reads the log.
+	for _, sample := range sent[down:back] {
+		body := bodyOf(t, sample)
+		assert.Contains(t, body, "agent_on_db_host,yes\n", "sample %d, while the database was down", sample.Seq)
+		assert.Contains(t, body, "agent_on_db_host_by,carried\n", "sample %d, while the database was down", sample.Seq)
+
+		volumes := block(body, "host_volumes")
+		assert.Regexp(t, `(?m)^data_directory,/var/lib/postgresql/18/docker,\d+,\d+,$`, volumes, "sample %d", sample.Seq)
+		assert.Regexp(t, `(?m)^wal,/var/lib/postgresql/18/docker/pg_wal,\d+,\d+,$`, volumes, "sample %d", sample.Seq)
+		assert.Regexp(t, `(?m)^# sample_id=.* matched=\d+`, block(body, "log_error_lines"),
+			"sample %d's log block, while the database was down", sample.Seq)
+	}
+
+	// top and df go on with the samples while the database is down.
+	for _, dt := range []string{"top", "df"} {
+		n := 0
+
+		for _, r := range harness.RequestsTo(srv, fakeserver.M3Receiver) {
+			if r.DT == dt && r.Time.After(stopped) && r.Time.Before(started) {
+				n++
+			}
+		}
+
+		assert.Positive(t, n, "%s sent while the database was down", dt)
+	}
+
+	// The full capture, with no server to read, takes the cycles' answer and log file: it
+	// sends the host's files, the log before the incident, and log tails read through the
+	// cycles' file that close connect_failed.
+	assert.Equal(t, fullCaptureUploads(), harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+	assert.Contains(t, res.Console, "PostgreSQL connection failed: nothing is accepting connections at 127.0.0.1:5432.",
+		"the console")
+
+	meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
+	assert.Contains(t, meta, "source=pg_metadata_agent", "the full capture's pg_metadata.txt")
+	assert.Contains(t, meta, "agent_on_db_host_by,carried\n", "the full capture's pg_metadata.txt")
+
+	for _, dt := range logFiles {
+		body := string(harness.Body(t, srv, fakeserver.Receiver, dt))
+		assert.Contains(t, body, "log_resolved_by=m3", "the full capture's %s", files[dt])
+		assert.Contains(t, body, "status=connect_failed", "the full capture's %s", files[dt])
+	}
+
+	history := string(harness.Body(t, srv, fakeserver.Receiver, "pgLogHistory"))
+	for _, entry := range []string{
+		`ERROR:  relation "yc_marker_before_outage" does not exist`,
+		"DETAIL:  Key (code)=(<redacted>) already exists.",
+	} {
+		assert.Contains(t, history, entry, "pg_log_history.txt as the server received it")
+	}
+
+	// After the restart the samples measure again on a new connection, so a new run, and
+	// read what was logged since from the server's new log file, its values replaced.
+	firstRun, _ := runOf(bodyOf(t, sent[0]))
+	backRun, backID := runOf(bodyOf(t, sent[back]))
+	assert.NotEqual(t, firstRun, backRun, "the capture_id of the first sample after the restart")
+	assert.Equal(t, "1", backID, "the sample_id of the first sample after the restart")
+	assert.Contains(t, bodyOf(t, sent[back]), "agent_on_db_host_by,backend_pid\n", "the first sample after the restart")
+
+	var logged strings.Builder
+	for _, sample := range sent[back:] {
+		logged.WriteString(block(bodyOf(t, sample), "log_error_lines"))
+	}
+
+	for _, entry := range []string{
+		`ERROR:  relation "yc_marker_after_restart" does not exist`,
+		`ERROR:  invalid input syntax for type integer: "<redacted>"`,
+	} {
+		assert.Contains(t, logged.String(), entry, "the log_error_lines of the samples after the restart")
+	}
+
+	assert.NotEqual(t, headerValue(block(bodyOf(t, sent[0]), "log_error_lines"), "log_path"),
+		headerValue(block(bodyOf(t, sent[len(sent)-1]), "log_error_lines"), "log_path"),
+		"the log file the samples read before the outage and after the restart")
+
+	// Every cycle starts on the period's clock, and none is skipped.
+	first := openedAt(t, bodyOf(t, sent[0]))
+	for _, sample := range sent {
+		body := bodyOf(t, sample)
+		assert.Zero(t, openedAt(t, body).Sub(first)%hostPeriod, "sample %d's start, on the %s clock", sample.Seq, hostPeriod)
+		assert.Regexp(t, noneSkipped, closingLine(body), "sample %d's closing line", sample.Seq)
+	}
+
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }
