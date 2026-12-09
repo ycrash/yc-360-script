@@ -4,7 +4,9 @@ package postgres
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -65,6 +67,68 @@ func sampleStatus(sample []byte) string {
 }
 
 var statusValue = regexp.MustCompile(`\bstatus=(\S+)`)
+
+// closingLine is an M3 sample's closing line, which says how its cycle ended.
+func closingLine(sample string) string {
+	var closing string
+
+	for line := range strings.Lines(sample) {
+		if strings.HasPrefix(line, "# engine=postgres source=pg_m3 ") && !strings.Contains(line, "status=started") {
+			closing = line
+		}
+	}
+
+	return closing
+}
+
+// openedAt is when the cycle that sent an M3 sample was scheduled to start: the ts= of
+// the sample's opening line.
+func openedAt(t *testing.T, sample string) time.Time {
+	t.Helper()
+
+	for line := range strings.Lines(sample) {
+		if strings.HasPrefix(line, "# engine=postgres source=pg_m3 ") && strings.Contains(line, "status=started") {
+			at, err := time.Parse(time.RFC3339Nano, headerValue(line, "ts"))
+			require.NoError(t, err, "the opening line's ts: %s", line)
+
+			return at
+		}
+	}
+
+	t.Fatalf("no opening line in the sample:\n%s", sample)
+
+	return time.Time{}
+}
+
+// runOf is the capture_id and sample_id an M3 sample's blocks carry: the run, one per
+// connection, and the sample's place in it.
+func runOf(sample string) (captureID, sampleID string) {
+	for line := range strings.Lines(sample) {
+		if captureID == "" && strings.HasPrefix(line, "# capture_id=") {
+			captureID = headerValue(line, "capture_id")
+		}
+
+		if sampleID == "" && strings.HasPrefix(line, "# sample_id=") {
+			sampleID = headerValue(line, "sample_id")
+		}
+	}
+
+	return captureID, sampleID
+}
+
+// headerValue is the unquoted value of key on a header line.
+func headerValue(line, key string) string {
+	for field := range strings.FieldsSeq(line) {
+		if value, ok := strings.CutPrefix(field, key+"="); ok {
+			return value
+		}
+	}
+
+	return ""
+}
+
+// noneSkipped finds cycles_skipped=0 on a closing line.
+var noneSkipped = regexp.MustCompile(`\bcycles_skipped=0\b`)
 
 // logPaths finds the log_path= of each block of pg_log_history.txt, one per log file.
 var logPaths = regexp.MustCompile(`(?m)^# engine=postgres source=pg_log_history .* log_path=\S+`)
@@ -129,6 +193,28 @@ func TestMonitoringSendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 	for _, sample := range sent {
 		assert.Equal(t, "complete", statusOf(t, sample), "sample %d's status", sample.Seq)
 		assert.Equal(t, targetID, sample.Query.Get("target_id"), "sample %d's target_id", sample.Seq)
+	}
+
+	// The samples of one connection are one run, numbered from 1, the statement texts in
+	// its first sample alone; each cycle starts on the period's clock, at a whole second.
+	first := bodyOf(t, sent[0])
+	run, _ := runOf(first)
+	assert.NotEmpty(t, run, "the first sample's capture_id")
+	assert.NotEmpty(t, statementTexts(first), "statement texts in the first sample")
+
+	for i, sample := range sent {
+		body := bodyOf(t, sample)
+		captureID, sampleID := runOf(body)
+		assert.Equal(t, run, captureID, "sample %d's capture_id", sample.Seq)
+		assert.Equal(t, strconv.Itoa(i+1), sampleID, "sample %d's sample_id", sample.Seq)
+		assert.Equal(t, openedAt(t, body).Truncate(time.Second), openedAt(t, body), "sample %d's start", sample.Seq)
+		assert.Regexp(t, noneSkipped, closingLine(body), "sample %d's closing line", sample.Seq)
+
+		if i > 0 {
+			assert.Equal(t, period, openedAt(t, body).Sub(openedAt(t, bodyOf(t, sent[i-1]))),
+				"time between the starts of samples %d and %d", sent[i-1].Seq, sample.Seq)
+			assert.Empty(t, statementTexts(body), "statement texts in sample %d", sample.Seq)
+		}
 	}
 
 	assert.Contains(t, res.Console, "Running M3 mode: database monitoring (postgres: block, no application target)",
@@ -394,4 +480,237 @@ func statementTexts(sample string) []string {
 	}
 
 	return ids
+}
+
+func TestMonitoringStartsANewRunWhenItsConnectionIsEnded(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{})
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
+
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
+
+	// A DBA ends the connection the agent holds from cycle to cycle: its oldest session,
+	// since a cycle's health check closes its own once answered.
+	ended := db.exec(t, "SELECT count(pg_terminate_backend(pid)) FROM (SELECT pid FROM pg_stat_activity "+
+		"WHERE usename = '"+monitorUser+"' AND application_name = 'yCrash-DB-Agent' ORDER BY backend_start LIMIT 1) s")
+	require.Equal(t, "1", strings.TrimSpace(ended), "connections ended")
+
+	harness.WaitUntil(t, 3*period, "two samples after the connection was ended", func() bool {
+		return len(samples(srv)) >= 3
+	})
+	res := agent.Stop(t, syscall.SIGTERM)
+
+	sent := samples(srv)
+	first, lost, next := bodyOf(t, sent[0]), bodyOf(t, sent[1]), bodyOf(t, sent[2])
+
+	// The next cycle finds the connection gone and says why; the one after opens another,
+	// which starts a new run and sends the statement texts again.
+	assert.Equal(t, "connection_lost", sampleStatus([]byte(lost)), "the status of the sample after the connection was ended")
+	assert.Contains(t, closingLine(lost), "terminating connection due to administrator command (SQLSTATE 57P01)",
+		"the closing line of the sample after the connection was ended")
+	assert.Contains(t, res.Console, "PostgreSQL connection lost: FATAL: terminating connection due to administrator "+
+		"command (SQLSTATE 57P01). The next cycle opens a new connection.", "the console")
+
+	firstRun, _ := runOf(first)
+	lostRun, lostID := runOf(lost)
+	nextRun, nextID := runOf(next)
+	assert.Equal(t, firstRun, lostRun, "the capture_id of the sample that found the connection gone")
+	assert.Equal(t, "2", lostID, "the sample_id of the sample that found the connection gone")
+	assert.Equal(t, "complete", sampleStatus([]byte(next)), "the status of the sample on a new connection")
+	assert.NotEqual(t, firstRun, nextRun, "the capture_id of the sample on a new connection")
+	assert.Equal(t, "1", nextID, "the sample_id of the sample on a new connection")
+	assert.Subset(t, statementTexts(next), statementTexts(first), "statement texts in the sample on a new connection")
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestMonitoringContinuesThroughAFrozenDatabase(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{})
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
+
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
+
+	// The database stops answering without closing anything.
+	db.container.Pause(t)
+
+	frozen := len(samples(srv))
+	harness.WaitUntil(t, 3*period, "two samples while the database is frozen", func() bool {
+		return len(samples(srv)) >= frozen+2
+	})
+	db.container.Unpause(t)
+
+	thawed := len(samples(srv))
+	harness.WaitUntil(t, 3*period, "a sample after the database answers again", func() bool {
+		return len(samples(srv)) > thawed
+	})
+	agent.Stop(t, syscall.SIGTERM)
+
+	sent := samples(srv)
+
+	// Each cycle that starts while the database is frozen ends by its deadline, 30s after
+	// its start at 40s, and says why it is incomplete; none runs into the next.
+	for _, sample := range sent[frozen:thawed] {
+		body := bodyOf(t, sample)
+		assert.Contains(t, []string{"connection_lost", "connect_failed"}, sampleStatus([]byte(body)),
+			"the status of sample %d, sent while the database was frozen", sample.Seq)
+		assert.Less(t, sample.Time.Sub(openedAt(t, body)), 31*time.Second,
+			"time from sample %d's start to its arrival", sample.Seq)
+	}
+
+	assert.Equal(t, "complete", statusOf(t, sent[thawed]), "the status of the first sample after the database answers")
+
+	for i := 1; i < len(sent); i++ {
+		body := bodyOf(t, sent[i])
+		assert.Equal(t, period, openedAt(t, body).Sub(openedAt(t, bodyOf(t, sent[i-1]))),
+			"time between the starts of samples %d and %d", sent[i-1].Seq, sent[i].Seq)
+		assert.Regexp(t, noneSkipped, closingLine(body), "sample %d's closing line", sent[i].Seq)
+	}
+
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestMonitoringStopsWithinTheMarginWhileTheDatabaseIsFrozen(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{})
+	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
+	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
+
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
+
+	// The database freezes before the next cycle, which is stopped 3s after it starts,
+	// its first read waiting on a database that never answers.
+	db.container.Pause(t)
+	time.Sleep(time.Until(openedAt(t, bodyOf(t, samples(srv)[0])).Add(period + 3*time.Second)))
+
+	signalled := time.Now()
+	agent.Stop(t, syscall.SIGTERM)
+	took := time.Since(signalled)
+
+	// A stop starts no further read and waits for the cycle at most the margin before its
+	// deadline, 10s at 40s; the read running ends at its own 10s limit, so the sample is
+	// sent within it.
+	assert.Less(t, took, 12*time.Second, "time from SIGTERM to exit")
+
+	sent := samples(srv)
+	if assert.Len(t, sent, 2, "samples") {
+		assert.Equal(t, "connection_lost", statusOf(t, sent[1]), "the status of the cycle stopped while the database was frozen")
+	}
+
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestMonitoringActsOnlyOnACaptureOfItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{})
+
+	// The second reply asks for everything at once, each action with an incident time; the
+	// third asks again while that capture runs; the fourth asks once it has ended.
+	opts := serverOptions()
+	opts.FinReplies = []fakeserver.FinReply{
+		{},
+		{
+			Actions: []string{"capture 4242", "capture-db other-db", "capture-db " + targetID, "capture-db " + targetID},
+			Timestamps: []string{"2026-12-09T01-00-00", "2026-12-09T01-00-01", "2026-12-09T01-00-02",
+				"2026-12-09T01-00-03"},
+		},
+		{Actions: []string{"capture-db " + targetID}},
+		{Actions: []string{"capture-db " + targetID}},
+		{},
+	}
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	// The full capture runs past the next cycle.
+	config := writeConfig(t, dir, configFile{host: "host.docker.internal", port: db.port, captureDuration: "60s"},
+		"m3Frequency: 40s")
+
+	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent.WaitForConsole(t, "The full capture of the database "+targetID+" has ended.", 4*period)
+	harness.WaitUntil(t, 2*period, "the second full capture", func() bool {
+		return strings.Count(agent.Console(), "The server asked for a full capture of the database "+targetID) >= 2
+	})
+
+	// A stop ends the second capture early, which sends what it has.
+	time.Sleep(5 * time.Second)
+
+	signalled := time.Now()
+	res := agent.Stop(t, syscall.SIGTERM)
+	took := time.Since(signalled)
+
+	for _, line := range []string{
+		`Ignored the server's action "capture 4242": this installation monitors the database ` + targetID +
+			", and a process is captured by its application's own installation.",
+		`Ignored the server's action "capture-db other-db": it names another database; this installation monitors ` +
+			targetID + ".",
+		`Ignored the server's action "capture-db ` + targetID + `": the same reply already asked for this capture.`,
+		`Ignored the server's action "capture-db ` + targetID + `": a full capture of this database has been running since `,
+		"The server asked for a full capture of the database " + targetID + ", for the incident at 2026-12-09T01-00-02.",
+	} {
+		assert.Contains(t, res.Console, line, "the console")
+	}
+
+	assert.Equal(t, 2, strings.Count(res.Console, "The server asked for a full capture of the database "+targetID),
+		"full captures started")
+	assert.Less(t, took, 10*time.Second, "time from SIGTERM to exit during a full capture")
+
+	// The first capture is dated by the incident time at its action's position; the
+	// second, asked for with none, by when its reply came.
+	dates := map[string]int{}
+	for _, r := range harness.RequestsTo(srv, fakeserver.Receiver) {
+		dates[r.Query.Get("ts")]++
+	}
+
+	assert.Len(t, dates, 2, "the dates of the full captures' uploads: %v", dates)
+	assert.Positive(t, dates["2026-12-09T01-00-02"], "uploads dated by the incident time: %v", dates)
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 2, "requests to /yc-fin")
+
+	var cancelled bool
+
+	for _, r := range harness.RequestsTo(srv, fakeserver.Receiver) {
+		if r.DT == "pgSessions" && r.Query.Get("ts") != "2026-12-09T01-00-02" {
+			cancelled = strings.Contains(bodyOf(t, r), " status=cancelled ")
+		}
+	}
+
+	assert.True(t, cancelled, "the stopped capture's pg_sessions.txt closes cancelled")
+
+	// The samples go on beside both captures, every 40s, and say when one runs.
+	sent := samples(srv)
+	during := 0
+
+	for i, sample := range sent {
+		body := bodyOf(t, sample)
+		assert.Equal(t, "complete", sampleStatus([]byte(body)), "sample %d's status", sample.Seq)
+
+		if i > 0 {
+			assert.Equal(t, period, openedAt(t, body).Sub(openedAt(t, bodyOf(t, sent[i-1]))),
+				"time between the starts of samples %d and %d", sent[i-1].Seq, sample.Seq)
+		}
+
+		if strings.Contains(body, "deep_capture_running,true\n") {
+			during++
+		}
+	}
+
+	assert.Positive(t, during, "samples sent while a full capture ran")
+
+	left, err := filepath.Glob(filepath.Join(dir, "yc-db-*"))
+	require.NoError(t, err)
+	assert.Empty(t, left, "full capture directories left behind")
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
 }

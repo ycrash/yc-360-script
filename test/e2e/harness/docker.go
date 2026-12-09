@@ -77,6 +77,23 @@ func (c *Container) Start(t *testing.T) {
 	c.docker(t, "start", c.Name)
 }
 
+// Pause freezes every process in the container, as a hung disk or a stalled virtual
+// machine does: the network still accepts connections to it, and nothing answers. The
+// test's end thaws it first, so that it can be removed.
+func (c *Container) Pause(t *testing.T) {
+	t.Helper()
+
+	c.docker(t, "pause", c.Name)
+	t.Cleanup(func() { _ = exec.Command("docker", "unpause", c.Name).Run() })
+}
+
+// Unpause lets a paused container's processes run again.
+func (c *Container) Unpause(t *testing.T) {
+	t.Helper()
+
+	c.docker(t, "unpause", c.Name)
+}
+
 // Exec runs a command inside the container and returns its output, and fails the test
 // if it fails.
 func (c *Container) Exec(t *testing.T, command ...string) string {
