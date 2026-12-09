@@ -179,3 +179,80 @@ func keys[V any](m map[string]V) []string {
 
 	return out
 }
+
+// captureRequests are one capture's requests to /ycrash-receiver, /yc-receiver-heap and
+// /yc-fin, which all carry its ts=.
+type captureRequests struct {
+	ts       string
+	requests []fakeserver.Request
+}
+
+// captures groups srv's capture requests by ts=, in the order each capture's first
+// request arrived.
+func captures(srv *fakeserver.Server) []captureRequests {
+	var out []captureRequests
+
+	index := map[string]int{}
+
+	for _, r := range srv.Requests() {
+		switch fakeserver.Endpoint(r.Path) {
+		case fakeserver.Receiver, fakeserver.HeapReceiver, fakeserver.Fin:
+		default:
+			continue
+		}
+
+		ts := r.Query.Get("ts")
+
+		i, ok := index[ts]
+		if !ok {
+			i = len(out)
+			index[ts] = i
+			out = append(out, captureRequests{ts: ts})
+		}
+
+		out[i].requests = append(out[i].requests, r)
+	}
+
+	return out
+}
+
+// uploads counts the capture's uploads to /ycrash-receiver by dt.
+func (c captureRequests) uploads() map[string]int {
+	counts := map[string]int{}
+
+	for _, r := range c.requests {
+		if r.Path == string(fakeserver.Receiver) {
+			counts[r.DT]++
+		}
+	}
+
+	return counts
+}
+
+// find is the capture's one request to endpoint with dt, and fails the test unless
+// there is exactly one.
+func (c captureRequests) find(t *testing.T, endpoint fakeserver.Endpoint, dt string) fakeserver.Request {
+	t.Helper()
+
+	var found []fakeserver.Request
+
+	for _, r := range c.requests {
+		if r.Path == string(endpoint) && r.DT == dt {
+			found = append(found, r)
+		}
+	}
+
+	require.Len(t, found, 1, "the capture ts=%s's requests to %s with dt=%q", c.ts, endpoint, dt)
+
+	return found[0]
+}
+
+// body is the stored body of the capture's one upload with dt.
+func (c captureRequests) body(t *testing.T, dt string) []byte {
+	t.Helper()
+
+	body, err := c.find(t, fakeserver.Receiver, dt).Body()
+	require.NoError(t, err)
+
+	return body
+}

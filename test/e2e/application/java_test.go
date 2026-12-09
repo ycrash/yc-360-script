@@ -30,6 +30,12 @@ func (a javaApp) stop() {
 	<-a.exited
 }
 
+// javaOptions changes how startJavaWith starts a JVM.
+type javaOptions struct {
+	// token replaces the JVM's own token, for JVMs that share one.
+	token string
+}
+
 // javaReady is the line YcBusy prints once its threads run.
 const javaReady = "YcBusy ready"
 
@@ -43,6 +49,13 @@ const javaStartTimeout = 30 * time.Second
 func startJava(t *testing.T, dir string) javaApp {
 	t.Helper()
 
+	return startJavaWith(t, dir, javaOptions{})
+}
+
+// startJavaWith is startJava with opts.
+func startJavaWith(t *testing.T, dir string, opts javaOptions) javaApp {
+	t.Helper()
+
 	jvmDir, err := os.MkdirTemp(dir, "java-")
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +64,9 @@ func startJava(t *testing.T, dir string) javaApp {
 	app := javaApp{
 		gcLog: filepath.Join(jvmDir, "gc.log"),
 		token: "yc.e2e.id=" + filepath.Base(dir) + "-" + filepath.Base(jvmDir),
+	}
+	if opts.token != "" {
+		app.token = opts.token
 	}
 
 	gcFlags := []string{"-Xlog:gc*:file=" + app.gcLog}
