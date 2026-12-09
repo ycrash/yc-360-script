@@ -39,6 +39,10 @@ type javaOptions struct {
 	// non-nil list starts the JVM with no GC logging. startJavaWith then waits only for
 	// YcBusy's ready line.
 	gcFlags []string
+	// flags are more JVM flags.
+	flags []string
+	// env is added to the JVM's environment, and so to no command line.
+	env []string
 	// dir is the JVM's working directory, created if missing, instead of a new one.
 	dir string
 }
@@ -95,10 +99,11 @@ func startJavaWith(t *testing.T, dir string, opts javaOptions) javaApp {
 	}
 
 	args := append([]string{"-D" + app.token, "-Xmx256m"}, gcFlags...)
-	args = append(args, "-cp", classes, "YcBusy")
+	args = append(append(args, opts.flags...), "-cp", classes, "YcBusy")
 
 	cmd := exec.Command(filepath.Join(javaHome, "bin", "java"), args...)
 	cmd.Dir = jvmDir
+	cmd.Env = append(os.Environ(), opts.env...)
 	cmd.Stdout = out
 	cmd.Stderr = out
 
