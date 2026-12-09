@@ -256,3 +256,37 @@ func (c captureRequests) body(t *testing.T, dt string) []byte {
 
 	return body
 }
+
+// appLogs are the bodies of srv's applog uploads by logName, and fail the test if a
+// name arrives twice.
+func appLogs(t *testing.T, srv *fakeserver.Server) map[string][]byte {
+	t.Helper()
+
+	logs := map[string][]byte{}
+
+	for _, r := range harness.RequestsTo(srv, fakeserver.Receiver) {
+		if r.DT != "applog" {
+			continue
+		}
+
+		name := r.Query.Get("logName")
+		require.NotContains(t, logs, name, "applog uploads named %s", name)
+
+		body, err := r.Body()
+		require.NoError(t, err)
+
+		logs[name] = body
+	}
+
+	return logs
+}
+
+// writeScript writes an executable shell script named name into dir, and returns its path.
+func writeScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700))
+
+	return path
+}

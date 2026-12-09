@@ -13,7 +13,8 @@ import (
 
 // javaApp is a running YcBusy JVM.
 type javaApp struct {
-	pid   int
+	pid int
+	// gcLog is the GC log startJava named, or empty when the test set its own flags.
 	gcLog string
 	// token is a string only this JVM's command line holds, for processTokens: tests
 	// run in parallel, each with a JVM of its own.
@@ -34,6 +35,12 @@ func (a javaApp) stop() {
 type javaOptions struct {
 	// token replaces the JVM's own token, for JVMs that share one.
 	token string
+	// gcFlags replace the GC log flag, -Xlog:gc*:file=<its directory>/gc.log; an empty,
+	// non-nil list starts the JVM with no GC logging. startJavaWith then waits only for
+	// YcBusy's ready line.
+	gcFlags []string
+	// dir is the JVM's working directory, created if missing, instead of a new one.
+	dir string
 }
 
 // javaReady is the line YcBusy prints once its threads run.
@@ -56,8 +63,13 @@ func startJava(t *testing.T, dir string) javaApp {
 func startJavaWith(t *testing.T, dir string, opts javaOptions) javaApp {
 	t.Helper()
 
-	jvmDir, err := os.MkdirTemp(dir, "java-")
-	if err != nil {
+	jvmDir := opts.dir
+	if jvmDir == "" {
+		var err error
+		if jvmDir, err = os.MkdirTemp(dir, "java-"); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.MkdirAll(jvmDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -70,6 +82,10 @@ func startJavaWith(t *testing.T, dir string, opts javaOptions) javaApp {
 	}
 
 	gcFlags := []string{"-Xlog:gc*:file=" + app.gcLog}
+	if opts.gcFlags != nil {
+		gcFlags = opts.gcFlags
+		app.gcLog = ""
+	}
 
 	outPath := filepath.Join(jvmDir, "java.out")
 
@@ -125,11 +141,16 @@ func startJavaWith(t *testing.T, dir string, opts javaOptions) javaApp {
 	}
 }
 
-// javaIsReady reports whether YcBusy printed its ready line and its GC log is not empty.
+// javaIsReady reports whether YcBusy printed its ready line and its GC log, if it has
+// one, is not empty.
 func javaIsReady(outPath, gcLog string) bool {
 	out, err := os.ReadFile(outPath)
 	if err != nil || !strings.Contains(string(out), javaReady) {
 		return false
+	}
+
+	if gcLog == "" {
+		return true
 	}
 
 	info, err := os.Stat(gcLog)
