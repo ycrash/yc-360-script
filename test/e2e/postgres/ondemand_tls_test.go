@@ -25,7 +25,7 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-func TestTheTLSBlockEncryptsAndChecksAsConfigured(t *testing.T) {
+func TestOnDemandTLSBlockEncryptsAndChecksAsConfigured(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)

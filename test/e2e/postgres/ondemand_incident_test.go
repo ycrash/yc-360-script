@@ -13,7 +13,7 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-func TestAnIncidentOnTheDatabaseHostReachesTheServerRedacted(t *testing.T) {
+func TestOnDemandIncidentOnTheDatabaseHostReachesTheServerRedacted(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)

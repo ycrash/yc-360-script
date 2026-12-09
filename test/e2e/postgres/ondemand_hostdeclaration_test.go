@@ -15,7 +15,7 @@ import (
 const declarationWarning = "postgres.agentOnDbHost=true - this machine's process list, connection table, " +
 	"kernel messages and kernel settings will be captured and filed under the database"
 
-func TestADeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *testing.T) {
+func TestOnDemandDeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *testing.T) {
 	t.Parallel()
 
 	t.Run("on another machine, the database answering", func(t *testing.T) {

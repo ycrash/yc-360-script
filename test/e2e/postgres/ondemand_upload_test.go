@@ -18,7 +18,7 @@ const (
 	databaseNotSent = "POSTGRES CAPTURE\nIs transmission completed: false"
 )
 
-func TestUploadFaultsOnADatabaseCaptureAreReported(t *testing.T) {
+func TestOnDemandUploadFaultsAreReported(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)

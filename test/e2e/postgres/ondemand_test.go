@@ -22,7 +22,7 @@ func captureArgs(config, server, key string) []string {
 	return []string{"-c", config, "-k", key, "-s", server}
 }
 
-func TestCaptureFromAnotherMachineUploadsEveryFile(t *testing.T) {
+func TestOnDemandFromAnotherMachineUploadsEveryFile(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -51,7 +51,7 @@ func TestCaptureFromAnotherMachineUploadsEveryFile(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestCaptureOnTheDatabaseHostAddsTheLogAndHostFiles(t *testing.T) {
+func TestOnDemandOnTheDatabaseHostAddsTheLogAndHostFiles(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -88,7 +88,7 @@ func TestCaptureOnTheDatabaseHostAddsTheLogAndHostFiles(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestOnlyCaptureKeepsTheCaptureInABundleAndSendsNothing(t *testing.T) {
+func TestOnDemandOnlyCaptureKeepsTheCaptureInABundleAndSendsNothing(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -123,7 +123,7 @@ func TestOnlyCaptureKeepsTheCaptureInABundleAndSendsNothing(t *testing.T) {
 	}
 }
 
-func TestStoppingACaptureEarlySendsWhatItHas(t *testing.T) {
+func TestOnDemandStoppedEarlySendsWhatItHas(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)

@@ -17,7 +17,7 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
+func TestOnDemandPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -63,7 +63,7 @@ func TestAPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestAWrongPasswordIsExplainedAndTheCaptureStillSent(t *testing.T) {
+func TestOnDemandWrongPasswordIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -85,7 +85,7 @@ func TestAWrongPasswordIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestConnectionMistakesAreExplained(t *testing.T) {
+func TestOnDemandConnectionMistakesAreExplained(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -168,7 +168,7 @@ func TestConnectionMistakesAreExplained(t *testing.T) {
 	}
 }
 
-func TestAServerWithNoFreeConnectionIsExplained(t *testing.T) {
+func TestOnDemandServerWithNoFreeConnectionIsExplained(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)

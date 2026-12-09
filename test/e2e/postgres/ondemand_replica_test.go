@@ -25,7 +25,7 @@ const (
 	standbyOwnSlot = "yc_standby_own_slot"
 )
 
-func TestAPrimaryAndItsStandbyAreCaptured(t *testing.T) {
+func TestOnDemandPrimaryAndItsStandbyAreCaptured(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)

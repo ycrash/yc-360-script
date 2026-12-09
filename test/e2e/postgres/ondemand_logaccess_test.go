@@ -17,7 +17,7 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-func TestALogTheAgentCannotReadIsExplained(t *testing.T) {
+func TestOnDemandLogTheAgentCannotReadIsExplained(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -57,7 +57,7 @@ func TestALogTheAgentCannotReadIsExplained(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestALogNotWrittenToAFileIsExplained(t *testing.T) {
+func TestOnDemandLogNotWrittenToAFileIsExplained(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -88,7 +88,7 @@ func TestALogNotWrittenToAFileIsExplained(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestTheDocumentedLogAccessDeploymentsLetTheAgentReadTheLog(t *testing.T) {
+func TestOnDemandDocumentedLogAccessDeploymentsLetTheAgentReadTheLog(t *testing.T) {
 	t.Parallel()
 
 	t.Run("the agent run as the postgres account", func(t *testing.T) {

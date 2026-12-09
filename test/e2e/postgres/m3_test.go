@@ -162,7 +162,24 @@ func block(sample, source string) string {
 	return b.String()
 }
 
-func TestMonitoringSendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
+func TestM3FrequencyBelow40sIsRefused(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	srv := harness.StartServer(t, dir, serverOptions())
+	config := writeConfig(t, dir, configFile{host: "127.0.0.1", port: harness.FreePort(t)}, "m3Frequency: 20s")
+
+	res := harness.Run(t, harness.Command{
+		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: monitorArgs(config, srv.URL(), srv.APIKey()),
+	})
+
+	assert.NotEqual(t, 0, res.ExitCode, "exit code")
+	assert.Contains(t, res.Console, "20s is too short an m3Frequency for database monitoring", "the console")
+	assert.Contains(t, res.Console, "set m3Frequency: 1m", "the console")
+	assert.Empty(t, srv.Requests(), "requests to the server")
+}
+
+func TestM3SendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -225,7 +242,7 @@ func TestMonitoringSendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringContinuesThroughADatabaseRestart(t *testing.T) {
+func TestM3ContinuesThroughADatabaseRestart(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -267,7 +284,7 @@ func TestMonitoringContinuesThroughADatabaseRestart(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
+func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -387,7 +404,7 @@ func TestMonitoringRunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
+func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -425,7 +442,7 @@ func TestMonitoringContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringContinuesWhileTheServerIsDown(t *testing.T) {
+func TestM3ContinuesWhileTheServerIsDown(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -482,7 +499,7 @@ func statementTexts(sample string) []string {
 	return ids
 }
 
-func TestMonitoringStartsANewRunWhenItsConnectionIsEnded(t *testing.T) {
+func TestM3StartsANewRunWhenItsConnectionIsEnded(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -528,7 +545,7 @@ func TestMonitoringStartsANewRunWhenItsConnectionIsEnded(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringContinuesThroughAFrozenDatabase(t *testing.T) {
+func TestM3ContinuesThroughAFrozenDatabase(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -579,7 +596,7 @@ func TestMonitoringContinuesThroughAFrozenDatabase(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringStopsWithinTheMarginWhileTheDatabaseIsFrozen(t *testing.T) {
+func TestM3StopsWithinTheMarginWhileTheDatabaseIsFrozen(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -613,7 +630,7 @@ func TestMonitoringStopsWithinTheMarginWhileTheDatabaseIsFrozen(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
-func TestMonitoringActsOnlyOnACaptureOfItsOwnDatabase(t *testing.T) {
+func TestM3ActsOnlyOnACaptureOfItsOwnDatabase(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)

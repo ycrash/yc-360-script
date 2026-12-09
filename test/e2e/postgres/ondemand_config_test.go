@@ -16,7 +16,7 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-func TestAConfigOthersCanReadIsRefused(t *testing.T) {
+func TestOnDemandConfigOthersCanReadIsRefused(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -34,23 +34,6 @@ func TestAConfigOthersCanReadIsRefused(t *testing.T) {
 	assert.Empty(t, srv.Requests(), "requests to the server")
 }
 
-func TestAnM3FrequencyBelow40sIsRefused(t *testing.T) {
-	t.Parallel()
-
-	dir := harness.TestDir(t)
-	srv := harness.StartServer(t, dir, serverOptions())
-	config := writeConfig(t, dir, configFile{host: "127.0.0.1", port: harness.FreePort(t)}, "m3Frequency: 20s")
-
-	res := harness.Run(t, harness.Command{
-		Bin: yc, Dir: dir, Env: []string{passwordEnv}, Args: append(captureArgs(config, srv.URL(), srv.APIKey()), "-m3"),
-	})
-
-	assert.NotEqual(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console, "20s is too short an m3Frequency for database monitoring", "the console")
-	assert.Contains(t, res.Console, "set m3Frequency: 1m", "the console")
-	assert.Empty(t, srv.Requests(), "requests to the server")
-}
-
 // goodConfig is a database config the agent accepts; each mistake changes one thing in it.
 const goodConfig = `version: "1"
 options:
@@ -65,7 +48,7 @@ options:
       captureDuration: 30s
 `
 
-func TestConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
+func TestOnDemandConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 	t.Parallel()
 
 	apiPort := strconv.Itoa(harness.FreePort(t))

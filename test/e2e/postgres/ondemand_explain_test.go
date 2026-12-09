@@ -18,7 +18,7 @@ import (
 const explainWarning = "postgres.explain=all - captured query text, with the parameter values the server logged, " +
 	"will be submitted back to the database as EXPLAIN statements"
 
-func TestThePlansAUserAsksForArriveWithTheirValuesReplaced(t *testing.T) {
+func TestOnDemandPlansAUserAsksForArriveWithTheirValuesReplaced(t *testing.T) {
 	t.Parallel()
 
 	t.Run("explain: all", func(t *testing.T) {

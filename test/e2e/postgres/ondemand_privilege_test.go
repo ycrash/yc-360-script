@@ -15,7 +15,7 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-func TestALoginOnlyRoleCapturesWhatItMaySee(t *testing.T) {
+func TestOnDemandLoginOnlyRoleCapturesWhatItMaySee(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
