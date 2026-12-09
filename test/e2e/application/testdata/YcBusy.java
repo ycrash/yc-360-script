@@ -2,14 +2,20 @@ import java.util.ArrayList;
 import java.util.List;
 
 // YcBusy allocates steadily on four threads, so that its GC log has events and its
-// thread dumps have threads to show.
+// thread dumps have threads to show. It prints a line once they run, which the tests
+// wait for before attaching.
 public class YcBusy {
+    static final String READY = "YcBusy ready";
+
     public static void main(String[] args) throws Exception {
         for (int i = 0; i < 3; i++) {
             Thread worker = new Thread(YcBusy::churn, "yc-worker-" + i);
             worker.setDaemon(true);
             worker.start();
         }
+
+        System.out.println(READY);
+        System.out.flush();
         churn();
     }
 

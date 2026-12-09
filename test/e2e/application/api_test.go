@@ -3,8 +3,6 @@
 package application
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"yc-agent/internal/fakeserver"
 	"yc-agent/test/e2e/harness"
@@ -33,41 +30,24 @@ func TestAPICaptureActionRunsAFullCaptureAndReturnsTheReportURL(t *testing.T) {
 		"-port", port, "-j", javaHome, "-jfrCaptureDuration", "10s", "-k", srv.APIKey(), "-s", srv.URL(),
 	}, pingThisMachine...)})
 
-	harness.WaitUntil(t, 30*time.Second, "the agent's API to listen on "+addr, func() bool {
-		conn, err := net.Dial("tcp", addr)
-		if err == nil {
-			conn.Close()
-		}
+	waitForListen(t, addr)
 
-		return err == nil
-	})
-
-	request, err := json.Marshal(map[string]any{
-		"Key": srv.APIKey(), "Actions": []string{fmt.Sprintf("capture %d", app.pid)}, "WaitFor": true,
-	})
-	require.NoError(t, err)
-
-	client := &http.Client{Timeout: harness.RunTimeout}
-	resp, err := client.Post("http://"+addr+"/action", "application/json", bytes.NewReader(request))
-	require.NoError(t, err)
-
-	var reply struct {
-		Code                int
-		Msg                 string
-		DashboardReportURLs []string
-	}
-
-	err = json.NewDecoder(resp.Body).Decode(&reply)
-	resp.Body.Close()
-	require.NoError(t, err, "decoding the /action reply")
+	// The keys as the API page writes them; the agent matches them in any case.
+	reply := action(t, "http://"+addr+"/action", map[string]any{
+		"key": srv.APIKey(), "actions": []string{fmt.Sprintf("capture %d", app.pid)}, "waitFor": true,
+	}, nil)
 
 	harness.WaitUntil(t, 30*time.Second, "the agent's log to arrive after /yc-fin", func() bool {
 		return harness.Uploads(srv, fakeserver.Receiver)["agentlog"] > 0
 	})
 	agent.Stop(t, syscall.SIGTERM)
 
-	assert.Equal(t, 0, reply.Code, "the reply's Code, with Msg %q", reply.Msg)
-	assert.Equal(t, []string{srv.URL() + "/report"}, reply.DashboardReportURLs, "the reply's report URLs")
+	assert.Equal(t, http.StatusOK, reply.Status, "the /action reply's status")
+	// Scripts reading the reply with jq or Python match its keys by case.
+	assert.ElementsMatch(t, []string{"Code", "Msg", "DashboardReportURLs"}, keys(reply.Body), "the reply's keys")
+	assert.Equal(t, float64(0), reply.Body["Code"], "the reply's Code, with Msg %q", reply.Body["Msg"])
+	assert.Equal(t, []any{srv.URL() + "/report"}, reply.Body["DashboardReportURLs"], "the reply's report URLs")
+	requireStartupAttendanceFirst(t, srv, false)
 	assert.Equal(t, javaUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 	harness.RequireFinLast(t, srv)
 	harness.RequireEveryRequest(t, srv, 200)

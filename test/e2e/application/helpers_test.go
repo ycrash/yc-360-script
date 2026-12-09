@@ -1,0 +1,149 @@
+//go:build e2e
+
+package application
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/fakeserver"
+	"yc-agent/test/e2e/harness"
+)
+
+// requireStartupAttendanceFirst fails the test unless the first request was the startup
+// /yc-attendance, which says m3=true only under -m3. M3 and API modes send a daily one
+// later, so it is the first, not the only one.
+func requireStartupAttendanceFirst(t *testing.T, srv *fakeserver.Server, m3 bool) {
+	t.Helper()
+
+	requests := srv.Requests()
+	require.NotEmpty(t, requests, "requests to the server")
+
+	first := requests[0]
+	require.Equal(t, string(fakeserver.Attendance), first.Path, "the first request")
+	assert.Equal(t, "startup", first.Query.Get("type"), "the first attendance's type")
+
+	if m3 {
+		assert.Equal(t, "true", first.Query.Get("m3"), "the first attendance's m3")
+	} else {
+		assert.False(t, first.Query.Has("m3"), "the first attendance carries no m3")
+	}
+}
+
+// captureDirs lists the capture directories, yc-*/, in dir.
+func captureDirs(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := filepath.Glob(filepath.Join(dir, "yc-*"))
+	require.NoError(t, err)
+
+	var dirs []string
+
+	for _, entry := range entries {
+		if info, err := os.Stat(entry); err == nil && info.IsDir() {
+			dirs = append(dirs, entry)
+		}
+	}
+
+	return dirs
+}
+
+// requireNoCaptureDir fails the test if a capture directory, yc-*/, was left in dir.
+func requireNoCaptureDir(t *testing.T, dir string) {
+	t.Helper()
+
+	assert.Empty(t, captureDirs(t, dir), "capture directories left in %s", dir)
+}
+
+// waitForListen waits until something accepts TCP connections on addr.
+func waitForListen(t *testing.T, addr string) {
+	t.Helper()
+
+	harness.WaitUntil(t, 30*time.Second, "the agent's API to listen on "+addr, func() bool {
+		conn, err := net.Dial("tcp", addr)
+		if err == nil {
+			conn.Close()
+		}
+
+		return err == nil
+	})
+}
+
+// meta reads a meta-info.txt body, one key=value per line.
+func meta(body []byte) map[string]string {
+	values := map[string]string{}
+
+	for line := range strings.SplitSeq(string(body), "\n") {
+		if key, value, ok := strings.Cut(strings.TrimRight(line, "\r"), "="); ok {
+			values[key] = value
+		}
+	}
+
+	return values
+}
+
+// actionReply is an /action reply: its HTTP status, its headers and its JSON body.
+type actionReply struct {
+	Status int
+	Header http.Header
+	Body   map[string]any
+}
+
+// action posts body as JSON to an agent's /action URL, with headers, and decodes the
+// reply as a map, so that a test sees the keys exactly as a script reading it would.
+func action(t *testing.T, url string, body any, headers map[string]string) actionReply {
+	t.Helper()
+
+	data, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	return rawAction(t, http.MethodPost, url, data, headers)
+}
+
+// rawAction sends body as it is to an agent's /action URL, with method and headers, and
+// decodes the reply as action does.
+func rawAction(t *testing.T, method, url string, body []byte, headers map[string]string) actionReply {
+	t.Helper()
+
+	req, err := http.NewRequest(method, url, bytes.NewReader(body))
+	require.NoError(t, err)
+
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	client := &http.Client{Timeout: harness.RunTimeout}
+
+	resp, err := client.Do(req)
+	require.NoError(t, err, "%s %s", method, url)
+	defer resp.Body.Close()
+
+	reply := actionReply{Status: resp.StatusCode, Header: resp.Header}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&reply.Body), "decoding the /action reply")
+
+	return reply
+}
+
+// keys lists a map's keys.
+func keys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+
+	return out
+}

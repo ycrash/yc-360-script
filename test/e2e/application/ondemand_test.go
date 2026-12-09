@@ -64,11 +64,15 @@ func TestOnDemandJavaCaptureUploadsEveryArtifactThenFin(t *testing.T) {
 	res := harness.Run(t, harness.Command{Bin: yc, Dir: dir, Args: onDemandArgs(app, srv.URL(), srv.APIKey())})
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
+	requireStartupAttendanceFirst(t, srv, false)
 	assert.Equal(t, javaUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 	harness.RequireFinLast(t, srv)
 	assert.Contains(t, res.Console, srv.URL()+"/report", "the report URL /yc-fin answered with")
 	// The ps output includes the agent's own command line, -k key and all.
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "ps")), srv.APIKey(), "the key in the ps output")
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "ping")), "127.0.0.1", "the host -pingHost names")
+	// The capture's directory is removed once it is uploaded, -d being on by default.
+	requireNoCaptureDir(t, dir)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }
