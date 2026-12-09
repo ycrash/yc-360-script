@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -348,6 +349,25 @@ func attemptTo(sampler *Sampler, attempts *testAttempts) {
 			check.Dial, check.Clock, check.After = attempts.dial, attempts.clock, attempts.after
 		}
 	}
+}
+
+// attemptStarted returns a channel closed when sampler's health check first dials.
+func attemptStarted(sampler *Sampler) <-chan struct{} {
+	started := make(chan struct{})
+	once := sync.OnceFunc(func() { close(started) })
+
+	for _, block := range sampler.Blocks {
+		if check, ok := block.(*dbcore.HealthCheckBlock[RowQuerier, Facts]); ok {
+			dial := check.Dial
+			check.Dial = func(ctx context.Context) (RowQuerier, dbcore.Closer, error) {
+				once()
+
+				return dial(ctx)
+			}
+		}
+	}
+
+	return started
 }
 
 // testSamplerWith returns a sampler of one-minute cycles that connect through dial
@@ -702,17 +722,28 @@ func TestSamplerCancelledDuringARead(t *testing.T) {
 	conn := newFakeM3Conn()
 	ctx, cancel := context.WithCancel(context.Background())
 
+	sampler := testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector())
+	attempting := attemptStarted(sampler)
+
 	var lockReadErr error
 
 	conn.onQuery = func(statementCtx context.Context, sql string) {
 		if sql == m3LockWaitsSQL {
+			// The health check's attempt runs beside the reads, in its own goroutine: wait
+			// for it to start, so the cancel does not race it.
+			select {
+			case <-attempting:
+			case <-time.After(10 * time.Second):
+				t.Error("the health check made no attempt")
+			}
+
 			cancel()
 
 			lockReadErr = statementCtx.Err()
 		}
 	}
 
-	result, file := sampleOnce(t, ctx, testSamplerWith(testSamplerOptions(), connectTo(conn), baseInspector()))
+	result, file := sampleOnce(t, ctx, sampler)
 
 	assert.Equal(t, golden(t, "pg_m3_cancelled.txt"), file)
 	assert.Equal(t, StatusCancelled, result.Status)
