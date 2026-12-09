@@ -222,6 +222,117 @@ func TestOnDemandFinReplyOtherThan200StillPrintsTheReportURL(t *testing.T) {
 	harness.RequireNoViolations(t, srv)
 }
 
+func TestOnDemandSendsAppNameAndTags(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	app := startJava(t, dir)
+	srv := harness.StartServer(t, dir, fakeserver.Options{})
+
+	// The tags page's form, a space after the comma.
+	res := harness.Run(t, harness.Command{Bin: yc, Dir: dir, Args: append(
+		onDemandArgs(app, srv.URL(), srv.APIKey()), "-a", "OrderService", "-tags", "prod, checkout")})
+
+	assert.Equal(t, 0, res.ExitCode, "exit code")
+	requireJavaCapture(t, srv)
+
+	m := meta(harness.Body(t, srv, fakeserver.Receiver, "meta"))
+	assert.Equal(t, "OrderService", m["appName"], "meta's appName")
+	assert.Equal(t, "prod, checkout", m["tags"], "meta's tags")
+}
+
+func TestOnDemandPrintsTheServerReply(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	app := startJava(t, dir)
+
+	t.Run("the docs' reply", func(t *testing.T) {
+		run := subDir(t, dir, "docs")
+
+		// The script-response page's example, written as the server writes it, & unescaped.
+		urls := map[string]string{
+			"dashboardReportURL": "http://192.168.1.70:8080/tier1app/yc-report.jsp?ou=buggycompany&de=192.168.1.70&app=yc&ts=2020-06-11T11-43-26",
+			"gcMetricsURL":       "http://192.168.1.70:8080/tier1app/yc-reader?ou=buggycompany&de=192.168.1.70&app=yc&ts=2020-06-11T11-43-26&dt=gc&apiKey=XXXXXXXX",
+			"threadMetricsURL":   "http://192.168.1.70:8080/tier1app/yc-reader?ou=buggycompany&de=192.168.1.70&app=yc&ts=2020-06-11T11-43-26&dt=td&apiKey=XXXXXXXX",
+			"heapMetricsURL":     "http://192.168.1.70:8080/tier1app/yc-reader?ou=buggycompany&de=192.168.1.70&app=yc&ts=2020-06-11T11-43-26&dt=hd&apiKey=XXXXXXXX",
+		}
+		body := `{"dashboardReportURL":"` + urls["dashboardReportURL"] + `","gcMetricsURL":"` + urls["gcMetricsURL"] +
+			`","threadMetricsURL":"` + urls["threadMetricsURL"] + `","heapMetricsURL":"` + urls["heapMetricsURL"] + `"}`
+		srv := harness.StartServer(t, run, fakeserver.Options{
+			Replies: map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Fin: {{Body: &body}}},
+		})
+
+		res := harness.Run(t, harness.Command{Bin: yc, Dir: run, Args: onDemandArgs(app, srv.URL(), srv.APIKey())})
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+		requireJavaCapture(t, srv)
+		// Users' scripts read the reply from stdout as the server sent it.
+		assert.Contains(t, res.Console, "\n"+body+"\n", "the reply on the console")
+
+		table := resultTable(res.Console)
+		for key, url := range urls {
+			assert.Equal(t, url, table[key], "the table's %s row", key)
+		}
+
+		assert.Equal(t, "success", table["Status"], "the table's Status row")
+	})
+
+	t.Run("a value that is not a string", func(t *testing.T) {
+		run := subDir(t, dir, "number")
+		body := `{"dashboardReportURL":"http://127.0.0.1/report","count":3}`
+		srv := harness.StartServer(t, run, fakeserver.Options{
+			Replies: map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Fin: {{Body: &body}}},
+		})
+
+		res := harness.Run(t, harness.Command{Bin: yc, Dir: run, Args: onDemandArgs(app, srv.URL(), srv.APIKey())})
+
+		assert.Equal(t, 0, res.ExitCode, "exit code")
+		assert.Contains(t, res.Console, "\n"+body+"\n", "the reply on the console")
+		// The reply is read as strings only, so one number leaves the table out altogether.
+		assert.Empty(t, resultTable(res.Console), "the result table")
+	})
+}
+
+// resultTable reads the boxed table the agent prints after /yc-fin: one key and value
+// per row, a value too long for 80 columns continued on rows with no key.
+func resultTable(console string) map[string]string {
+	table := map[string]string{}
+
+	start := strings.LastIndex(console, "╭")
+	if start < 0 {
+		return table
+	}
+
+	var key string
+
+	for line := range strings.SplitSeq(console[start:], "\n") {
+		if strings.HasPrefix(line, "╰") {
+			break
+		}
+
+		row, ok := strings.CutPrefix(line, "│ ")
+		if !ok {
+			continue
+		}
+
+		k, v, ok := strings.Cut(strings.TrimSuffix(strings.TrimRight(row, " "), "│"), "│")
+		if !ok {
+			continue
+		}
+
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if k != "" {
+			key = k
+			table[key] = v
+		} else if key != "" {
+			table[key] += v
+		}
+	}
+
+	return table
+}
+
 // bundleHolds are the files of everyPlatform's data types, and the agent's own log, that
 // an -onlyCapture bundle holds.
 var bundleHolds = []string{
