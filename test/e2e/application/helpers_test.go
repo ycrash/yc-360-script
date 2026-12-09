@@ -40,6 +40,38 @@ func requireStartupAttendanceFirst(t *testing.T, srv *fakeserver.Server, m3 bool
 	}
 }
 
+// requireJavaCapture fails the test unless srv received one Java capture: every artifact
+// once, /yc-fin after them, each request answered 200, and no violation.
+func requireJavaCapture(t *testing.T, srv *fakeserver.Server) {
+	t.Helper()
+
+	assert.Equal(t, javaUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
+	harness.RequireFinLast(t, srv)
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+// subDir creates dir/name, for a second agent in one test: each agent writes its
+// console.log and command.txt in its own directory.
+func subDir(t *testing.T, dir, name string) string {
+	t.Helper()
+
+	sub := filepath.Join(dir, name)
+	require.NoError(t, os.Mkdir(sub, 0o700))
+
+	return sub
+}
+
+// writeConfig writes a -c file in dir, readable by its owner only, and returns its path.
+func writeConfig(t *testing.T, dir, content string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, "yc-config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	return path
+}
+
 // captureDirs lists the capture directories, yc-*/, in dir.
 func captureDirs(t *testing.T, dir string) []string {
 	t.Helper()
