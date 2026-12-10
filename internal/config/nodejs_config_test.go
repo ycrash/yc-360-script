@@ -29,8 +29,14 @@ func TestNodejsDefaults(t *testing.T) {
 	if c.NodejsCPUProfileDuration.Duration().Seconds() != 30 {
 		t.Errorf("default NodejsCPUProfileDuration = %v, want 30s", c.NodejsCPUProfileDuration)
 	}
+	if !c.NodejsCPUProfile {
+		t.Errorf("default NodejsCPUProfile = false, want true")
+	}
 	if c.NodejsWorkerCPUProfile {
 		t.Errorf("default NodejsWorkerCPUProfile = true, want false")
+	}
+	if !c.NodejsPromiseStacks {
+		t.Errorf("default NodejsPromiseStacks = false, want true")
 	}
 	if c.NodejsWorkerProfileCount != 10 {
 		t.Errorf("default NodejsWorkerProfileCount = %d, want 10", c.NodejsWorkerProfileCount)
@@ -38,37 +44,66 @@ func TestNodejsDefaults(t *testing.T) {
 	if c.NodejsDiagnosticWindow.Duration().Seconds() != 30 {
 		t.Errorf("default NodejsDiagnosticWindow = %v, want 30s", c.NodejsDiagnosticWindow)
 	}
-	// Memory Profile ends with a full GC in the customer's process: opt-in only.
-	if c.NodejsMemoryProfile {
-		t.Errorf("default NodejsMemoryProfile = true, want false")
+	// Memory Profile ends with a full GC. It is on by default and turned off
+	// with -nodejsMemoryProfile=false or -minimalTouch.
+	if !c.NodejsMemoryProfile {
+		t.Errorf("default NodejsMemoryProfile = false, want true")
 	}
 }
 
 // Steps:
-//  1. Parse a command line that passes -nodejsMemoryProfile.
-//  2. Parse a command line that does not.
+//  1. Parse a command line that does not mention the profile flags.
+//  2. Parse a command line that turns each one off with =false.
+//  3. Parse -minimalTouch with the flags left at their defaults.
 //
 // Expected output:
-//   - With the flag, NodejsMemoryProfile is true.
-//   - Without it, NodejsMemoryProfile stays false.
+//   - The three captures stay on when the flags are omitted.
+//   - =false turns each stored flag off.
+//   - -minimalTouch leaves the stored flags on and the enabled helpers return false.
 func TestNodejsMemoryProfileFlag(t *testing.T) {
 	saved := GlobalConfig
 	t.Cleanup(func() { GlobalConfig = saved })
 
 	GlobalConfig = defaultConfig()
-	if err := ParseFlags([]string{"yc", "-nodejsMemoryProfile"}); err != nil {
-		t.Fatalf("ParseFlags: %v", err)
-	}
-	if !GlobalConfig.NodejsMemoryProfile {
-		t.Errorf("NodejsMemoryProfile = false after -nodejsMemoryProfile, want true")
-	}
-
-	GlobalConfig = defaultConfig()
 	if err := ParseFlags([]string{"yc", "-nodejsCaptureMode=hook"}); err != nil {
 		t.Fatalf("ParseFlags: %v", err)
 	}
-	if GlobalConfig.NodejsMemoryProfile {
-		t.Errorf("NodejsMemoryProfile = true without the flag, want false")
+	if !GlobalConfig.NodejsMemoryProfile || !NodeMemoryProfileEnabled() {
+		t.Errorf("Memory Profile should stay on when the flag is omitted")
+	}
+	if !GlobalConfig.NodejsCPUProfile || !NodeCPUProfileEnabled() {
+		t.Errorf("CPU Profile should stay on when the flag is omitted")
+	}
+	if !GlobalConfig.NodejsPromiseStacks || !NodePromiseStacksEnabled() {
+		t.Errorf("promise stacks should stay on when the flag is omitted")
+	}
+
+	GlobalConfig = defaultConfig()
+	if err := ParseFlags([]string{"yc", "-nodejsMemoryProfile=false", "-nodejsCPUProfile=false", "-nodejsPromiseStacks=false"}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	if GlobalConfig.NodejsMemoryProfile || NodeMemoryProfileEnabled() {
+		t.Errorf("Memory Profile still enabled after -nodejsMemoryProfile=false")
+	}
+	if GlobalConfig.NodejsCPUProfile || NodeCPUProfileEnabled() {
+		t.Errorf("CPU Profile still enabled after -nodejsCPUProfile=false")
+	}
+	if GlobalConfig.NodejsPromiseStacks || NodePromiseStacksEnabled() {
+		t.Errorf("promise stacks still enabled after -nodejsPromiseStacks=false")
+	}
+
+	GlobalConfig = defaultConfig()
+	if err := ParseFlags([]string{"yc", "-minimalTouch", "-nodejsWorkerCPUProfile"}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	if !GlobalConfig.NodejsCPUProfile || !GlobalConfig.NodejsMemoryProfile || !GlobalConfig.NodejsPromiseStacks {
+		t.Errorf("minimalTouch should not clear the stored flags")
+	}
+	if !GlobalConfig.NodejsWorkerCPUProfile {
+		t.Errorf("worker CPU flag should be true when passed")
+	}
+	if NodeCPUProfileEnabled() || NodeMemoryProfileEnabled() || NodePromiseStacksEnabled() || NodeWorkerCPUProfileEnabled() {
+		t.Errorf("minimalTouch should turn off CPU profile, Memory Profile, promise stacks, and worker CPU profiles")
 	}
 }
 

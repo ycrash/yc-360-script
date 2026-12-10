@@ -294,9 +294,9 @@ func (t *NodeWorkerCPUProfiles) Run(cctx CaptureContext) (Result, error) {
 // default 30s).
 //
 // Customer-process overhead: NOT continuous and NOT part of the M3 steady
-// cycle. Opt-in via -nodejsMemoryProfile (default false) for on-demand,
-// onlyCapture and M3 incident FullCapture, because of what happens at the end
-// of the window rather than during it:
+// cycle. On by default for on-demand, onlyCapture and M3 incident FullCapture.
+// Turn it off with -nodejsMemoryProfile=false, or with -minimalTouch. The
+// reason is what happens at the end of the window rather than during it:
 //   - During the window V8 samples one allocation per 512 KiB allocated. In our
 //     measurements that cost was not distinguishable from run-to-run noise.
 //   - At the end of the window V8 runs one full garbage collection, on the
@@ -466,7 +466,7 @@ func (t *NodePendingPromises) Run(cctx CaptureContext) (Result, error) {
 	window := nodeDiagnosticWindowSeconds()
 	interval := nodeHandleGrowthIntervalSeconds(window)
 	return nodeDiagnosticCapture(t.Endpoint(), t.Pid, t.Ctx, cctx.Dir, NodePendingPromisesFileName, "Pending Promises", nodeDTPendingPromises, func(outPath string) error {
-		_, err := t.Ctx.Client.DumpPendingPromises(outPath, window, interval)
+		_, err := t.Ctx.Client.DumpPendingPromises(outPath, window, interval, config.NodePromiseStacksEnabled())
 		return err
 	})
 }

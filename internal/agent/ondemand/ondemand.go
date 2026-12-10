@@ -483,38 +483,49 @@ Ignored errors: %v
 				Ctx: nodeCtx,
 			}))
 
-			// CPU profile (hook-only).
-			nodeCPUProfile = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeCPUProfile{
-				Pid: pid,
-				Ctx: nodeCtx,
-			}))
+			// CPU profile (hook-only). On by default. -nodejsCPUProfile=false or
+			// -minimalTouch skips it.
+			if config.NodeCPUProfileEnabled() {
+				nodeCPUProfile = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeCPUProfile{
+					Pid: pid,
+					Ctx: nodeCtx,
+				}))
+			} else if config.GlobalConfig.MinimalTouch {
+				logger.Log("CPU Profile skipped for PID %d: -minimalTouch is set", pid)
+			} else {
+				logger.Log("CPU Profile skipped for PID %d: -nodejsCPUProfile=false", pid)
+			}
 
 			// Per-worker CPU profiles: opt-in only (-nodejsWorkerCPUProfile). Off by
 			// default in all modes (on-demand, onlyCapture, and M3 incident FullCapture)
 			// because concurrent V8 sampling across many worker isolates is a major
 			// CPU-spike source. When enabled, caps via -nodejsWorkerProfileCount.
-			if config.GlobalConfig.NodejsWorkerCPUProfile {
+			// -minimalTouch skips them even when the flag is set.
+			if config.NodeWorkerCPUProfileEnabled() {
 				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"WORKER CPU PROFILES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeWorkerCPUProfiles{
 					Pid: pid,
 					Ctx: nodeCtx,
 				}))})
+			} else if config.GlobalConfig.MinimalTouch {
+				logger.Log("Worker CPU Profiles skipped for PID %d: -minimalTouch is set", pid)
 			} else {
 				logger.Log("Worker CPU Profiles skipped for PID %d: -nodejsWorkerCPUProfile argument is not passed to the command", pid)
 			}
 
 			// Memory Profile (which functions allocated the memory that is still
-			// alive): opt-in only (-nodejsMemoryProfile). Off by default in all modes
-			// (on-demand, onlyCapture, and M3 incident FullCapture, which reaches this
-			// code through ProcessPids) because V8 runs one full garbage collection
-			// on the application's main thread when the sampling window ends, and
-			// that pause grows with the live heap. See capture.NodeHeapProfile.
-			if config.GlobalConfig.NodejsMemoryProfile {
+			// alive). On by default. -nodejsMemoryProfile=false or -minimalTouch
+			// skips it, because V8 runs one full garbage collection on the
+			// application's main thread when the sampling window ends, and that
+			// pause grows with the live heap. See capture.NodeHeapProfile.
+			if config.NodeMemoryProfileEnabled() {
 				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapProfile{
 					Pid: pid,
 					Ctx: nodeCtx,
 				}))})
+			} else if config.GlobalConfig.MinimalTouch {
+				logger.Log("Memory Profile skipped for PID %d: -minimalTouch is set", pid)
 			} else {
-				logger.Log("Memory Profile skipped for PID %d: -nodejsMemoryProfile argument is not passed to the command", pid)
+				logger.Log("Memory Profile skipped for PID %d: -nodejsMemoryProfile=false", pid)
 			}
 
 			// Diagnostic Report page artifacts (hook-only).

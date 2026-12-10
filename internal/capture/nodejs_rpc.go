@@ -253,7 +253,8 @@ func nodeHookMethodUnsupported(err error, method string) bool {
 // interval the cost while sampling was not measurable against run-to-run
 // noise. The cost that is measurable is at the end: stopping the sampler makes
 // V8 run one full garbage collection (see nodeHeapProfileMargin), which is why
-// this capture is opt-in (-nodejsMemoryProfile).
+// this capture is on by default. Turn it off with -nodejsMemoryProfile=false
+// or -minimalTouch.
 func (c *NodeHookClient) DumpHeapProfile(outPath string, windowSeconds int) (*NodeHeapProfileResult, error) {
 	if err := validateNodeWindow("dumpHeapProfile", windowSeconds); err != nil {
 		return nil, err
@@ -431,7 +432,7 @@ type NodePendingPromisesResult struct {
 // DumpPendingPromises samples net pending Promise count every intervalSeconds
 // for windowSeconds via window-only async_hooks PROMISE tracking. Async.
 // intervalSeconds MUST be >= 1 and strictly less than windowSeconds.
-func (c *NodeHookClient) DumpPendingPromises(outPath string, windowSeconds, intervalSeconds int) (*NodePendingPromisesResult, error) {
+func (c *NodeHookClient) DumpPendingPromises(outPath string, windowSeconds, intervalSeconds int, stacks bool) (*NodePendingPromisesResult, error) {
 	if err := validateNodeWindow("dumpPendingPromises", windowSeconds); err != nil {
 		return nil, err
 	}
@@ -442,7 +443,7 @@ func (c *NodeHookClient) DumpPendingPromises(outPath string, windowSeconds, inte
 		return nil, fmt.Errorf("dumpPendingPromises intervalSeconds (%d) must be smaller than windowSeconds (%d)", intervalSeconds, windowSeconds)
 	}
 	timeout := time.Duration(windowSeconds)*time.Second + nodeAsyncMargin
-	resp, err := c.call("dumpPendingPromises", map[string]any{"outPath": outPath, "windowSeconds": windowSeconds, "intervalSeconds": intervalSeconds}, timeout)
+	resp, err := c.call("dumpPendingPromises", map[string]any{"outPath": outPath, "windowSeconds": windowSeconds, "intervalSeconds": intervalSeconds, "stacks": stacks}, timeout)
 	if err != nil {
 		return nil, err
 	}
