@@ -72,27 +72,27 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 			number: 1045,
 			cause: `the server rejected the login of user "yc_monitr": the username or the password is wrong, ` +
 				"or the account does not allow connections from this machine",
-			fix: "Check username and password in the mysql: block, and the account's host part ('user'@'host')",
+			fix: "Check username and password in the db: block, and the account's host part ('user'@'host')",
 		},
 		{
 			number: 1044,
 			cause:  `database "orders_db" does not exist, or user "yc_monitr" has no access to it`,
-			fix:    "Check database in the mysql: block, or grant the user access to it",
+			fix:    "Check database in the db: block, or grant the user access to it",
 		},
 		{
 			number: 1049,
 			cause:  `database "orders_db" does not exist on the server`,
-			fix:    "Check database in the mysql: block",
+			fix:    "Check database in the db: block",
 		},
 		{
 			number: 1130,
 			cause:  "the server has no account that allows connections from this machine's address",
-			fix:    "Check username in the mysql: block, and the account's host part ('user'@'host')",
+			fix:    "Check username in the db: block, and the account's host part ('user'@'host')",
 		},
 		{
 			number: 3159,
 			cause:  "the server accepts only encrypted connections (require_secure_transport)",
-			fix:    "Set tls: enabled: true in the mysql: block",
+			fix:    "Set tls: enabled: true in the db: block",
 		},
 		{
 			number: 1040,
@@ -124,7 +124,7 @@ func TestDescribeConnectFailureNamesAClosedPort(t *testing.T) {
 
 	cause, fix := describeRealConnect(t, Target{Host: "127.0.0.1", Port: port, Username: "u", TLS: TLS{Disabled: true}})
 	assert.Equal(t, "nothing is accepting connections at 127.0.0.1:"+strconv.Itoa(port), cause)
-	assert.Equal(t, "Check port and host in the mysql: block, and that the database is running", fix)
+	assert.Equal(t, "Check port and host in the db: block, and that the database is running", fix)
 }
 
 func TestDescribeConnectFailureNamesTheAgentsOwnRefusals(t *testing.T) {
@@ -133,15 +133,15 @@ func TestDescribeConnectFailureNamesTheAgentsOwnRefusals(t *testing.T) {
 
 	failure := DescribeConnectFailure(classifyConnectError(errors.New("write: refused"), guard), Target{})
 	assert.Contains(t, failure.Cause, "the server's RSA public key over a plaintext connection")
-	assert.Equal(t, "Set tls: enabled: true in the mysql: block, then check username and password", failure.Fix)
+	assert.Equal(t, "Set tls: enabled: true in the db: block, then check username and password", failure.Fix)
 
 	failure = DescribeConnectFailure(fmt.Errorf("login: %w", gomysql.ErrNoTLS), Target{})
 	assert.Equal(t, "tls is enabled for this target, but the server does not accept encrypted connections", failure.Cause)
-	assert.Equal(t, "Enable TLS on the server, or set tls: enabled: false in the mysql: block", failure.Fix)
+	assert.Equal(t, "Enable TLS on the server, or set tls: enabled: false in the db: block", failure.Fix)
 }
 
 func TestDescribeConnectFailureFallsBackToTheAddress(t *testing.T) {
 	failure := DescribeConnectFailure(gomysql.ErrInvalidConn, Target{Host: "db", Port: 8080})
 	assert.Equal(t, "the connection to db:8080 failed", failure.Cause)
-	assert.Equal(t, "Check host, port and tls in the mysql: block", failure.Fix)
+	assert.Equal(t, "Check host, port and tls in the db: block", failure.Fix)
 }

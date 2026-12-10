@@ -165,7 +165,7 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 // opts passes on, so M3 can name the directory of its cycle.
 func ProcessDatabase(hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
 	if !config.GlobalConfig.DBTargetConfigured() {
-		logger.Log("No postgres: or mysql: block is configured, no action needed.")
+		logger.Log("No db: block is configured, no action needed.")
 
 		return
 	}
@@ -651,7 +651,7 @@ Ignored errors: %v
 	// ------------------------------------------------------------------------------
 	//   				Capture PostgreSQL
 	// ------------------------------------------------------------------------------
-	// No pid relationship, like ping; the postgres: block's presence is the switch.
+	// No pid relationship, like ping; a db: target with engine: postgres is the switch.
 	// Holds its window open for captureDuration, which is why a database-only run takes minutes.
 	var pgCapture chan capture.Result
 	skipPostgres := len(opts) > 0 && opts[0].SkipPostgres
@@ -662,7 +662,7 @@ Ignored errors: %v
 	// ------------------------------------------------------------------------------
 	//   				Capture MySQL
 	// ------------------------------------------------------------------------------
-	// The same switch for a mysql: block; validation refuses a file with both.
+	// The same switch for engine: mysql; a db: block names one engine.
 	var myCapture chan capture.Result
 	skipMySQL := len(opts) > 0 && opts[0].SkipMySQL
 	if my := config.GlobalConfig.MySQL; my.IsConfigured() && !skipMySQL {
@@ -1328,7 +1328,7 @@ const (
 
 // computeSystemTags derives the system-detected runtime/capture-mode tags
 // for meta-info.txt from already-known values. It takes nodejsCaptureMode
-// and the database block's key as plain arguments (rather than reading
+// and the database target's engine as plain arguments (rather than reading
 // config.GlobalConfig directly) so it stays a pure function that's trivial to
 // unit test. databaseTag is "postgres", "mysql" or empty: configuration intent,
 // not a detected runtime.
@@ -1457,7 +1457,7 @@ func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (m
 	timezone, _ := now.Zone()
 	cpuCount := runtime.NumCPU()
 	allTags := mergeTags(tags, computeSystemTags(appRuntime, config.GlobalConfig.NodejsCaptureMode,
-		config.GlobalConfig.DBTargetKey()))
+		config.GlobalConfig.DBEngine()))
 	_, e = fmt.Fprintf(file, metaInfoTemplate, hostname, processId, appName, un, timestamp, timezone, timezoneIANA, cpuCount, jv, ov, allTags)
 	if e != nil {
 		err = fmt.Errorf("write result err: %v, previous err: %v", e, err)

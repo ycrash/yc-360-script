@@ -43,10 +43,10 @@ func (timeoutError) Temporary() bool { return true }
 func TestNetworkFailureNamesAClosedPort(t *testing.T) {
 	address, dialErr := closedPortDialError(t)
 
-	failure, ok := NetworkFailure(fmt.Errorf("failed to connect: %w", dialErr), "postgres", address, 5*time.Second)
+	failure, ok := NetworkFailure(fmt.Errorf("failed to connect: %w", dialErr), "db", address, 5*time.Second)
 	require.True(t, ok, "a refused dial is this platform's refusal: %v", dialErr)
 	assert.Equal(t, "nothing is accepting connections at "+address, failure.Cause)
-	assert.Equal(t, "Check port and host in the postgres: block, and that the database is running", failure.Fix)
+	assert.Equal(t, "Check port and host in the db: block, and that the database is running", failure.Fix)
 }
 
 func TestNetworkFailureTellsTheCausesApart(t *testing.T) {
@@ -65,19 +65,19 @@ func TestNetworkFailureTellsTheCausesApart(t *testing.T) {
 			name:  "a name that does not resolve",
 			err:   fmt.Errorf("hostname resolving error: %w", unresolved),
 			cause: `the host name "db.example" could not be resolved`,
-			fix:   "Check host in the mysql: block",
+			fix:   "Check host in the db: block",
 		},
 		{
 			name:  "the dial's deadline",
 			err:   fmt.Errorf("timeout: %w", context.DeadlineExceeded),
 			cause: "db.example:5433 did not answer within 5s",
-			fix:   "Check host and port in the mysql: block, and that no firewall blocks the connection",
+			fix:   "Check host and port in the db: block, and that no firewall blocks the connection",
 		},
 		{
 			name:  "a network timeout",
 			err:   &net.OpError{Op: "dial", Net: "tcp", Err: timeoutError{}},
 			cause: "db.example:5433 did not answer within 5s",
-			fix:   "Check host and port in the mysql: block, and that no firewall blocks the connection",
+			fix:   "Check host and port in the db: block, and that no firewall blocks the connection",
 		},
 		{
 			name:  "a run stopped while dialling",
@@ -88,19 +88,19 @@ func TestNetworkFailureTellsTheCausesApart(t *testing.T) {
 			name:  "a certificate that failed verification",
 			err:   fmt.Errorf("tls error: %w", unverified),
 			cause: "the server's TLS certificate failed verification",
-			fix:   "Check tls.caFile and tls.serverName in the mysql: block",
+			fix:   "Check tls.caFile and tls.serverName in the db: block",
 		},
 		{
 			name:  "any other network failure",
 			err:   &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network is unreachable")},
 			cause: "db.example:5433 could not be reached",
-			fix:   "Check host and port in the mysql: block",
+			fix:   "Check host and port in the db: block",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			failure, ok := NetworkFailure(tt.err, "mysql", address, 5*time.Second)
+			failure, ok := NetworkFailure(tt.err, "db", address, 5*time.Second)
 			require.True(t, ok)
 			assert.Equal(t, tt.cause, failure.Cause)
 			assert.Equal(t, tt.fix, failure.Fix)
@@ -110,14 +110,14 @@ func TestNetworkFailureTellsTheCausesApart(t *testing.T) {
 
 func TestNetworkFailureLeavesTheRestToTheEngine(t *testing.T) {
 	for _, err := range []error{nil, errors.New("password authentication failed")} {
-		_, ok := NetworkFailure(err, "postgres", "db:5432", 5*time.Second)
+		_, ok := NetworkFailure(err, "db", "db:5432", 5*time.Second)
 		assert.False(t, ok, "%v is the engine's to describe", err)
 	}
 }
 
 func TestCheckSettingsListsTheKeys(t *testing.T) {
-	assert.Equal(t, "Check database in the postgres: block", CheckSettings("postgres", "database"))
-	assert.Equal(t, "Check username and password in the postgres: block",
-		CheckSettings("postgres", "username", "password"))
-	assert.Equal(t, "Check host, port and tls in the mysql: block", CheckSettings("mysql", "host", "port", "tls"))
+	assert.Equal(t, "Check database in the db: block", CheckSettings("db", "database"))
+	assert.Equal(t, "Check username and password in the db: block",
+		CheckSettings("db", "username", "password"))
+	assert.Equal(t, "Check host, port and tls in the db: block", CheckSettings("db", "host", "port", "tls"))
 }

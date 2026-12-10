@@ -10,7 +10,7 @@ import (
 )
 
 // configBlock is the target's block in the -c file.
-const configBlock = "mysql"
+const configBlock = "db"
 
 // accountHost points at the account's host part.
 const accountHost = ", and the account's host part ('user'@'host')"
@@ -28,13 +28,13 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 		return dbcore.ConnectFailure{
 			Cause: "the login needs the server's RSA public key over a plaintext connection, which the agent " +
 				"never requests; a wrong username or password ends here too",
-			Fix: "Set tls: enabled: true in the mysql: block, then check username and password",
+			Fix: "Set tls: enabled: true in the db: block, then check username and password",
 		}
 
 	case errors.Is(err, gomysql.ErrNoTLS):
 		return dbcore.ConnectFailure{
 			Cause: "tls is enabled for this target, but the server does not accept encrypted connections",
-			Fix:   "Enable TLS on the server, or set tls: enabled: false in the mysql: block",
+			Fix:   "Enable TLS on the server, or set tls: enabled: false in the db: block",
 		}
 	}
 
@@ -70,7 +70,7 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 	case errSecureTransport:
 		return dbcore.ConnectFailure{
 			Cause: "the server accepts only encrypted connections (require_secure_transport)",
-			Fix:   "Set tls: enabled: true in the mysql: block",
+			Fix:   "Set tls: enabled: true in the db: block",
 		}
 
 	default:

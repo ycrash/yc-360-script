@@ -2,7 +2,6 @@ package config
 
 import (
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,12 +42,6 @@ type DBTarget struct {
 	// AgentOnDBHost declares this is the database's machine, for when the probe
 	// cannot run (database down). A measurement always wins.
 	AgentOnDBHost bool `yaml:"agentOnDbHost"`
-
-	// shapeErr is why the block was not a list of one target; Validate refuses it.
-	shapeErr string
-
-	// keyErrs are unknown keys; Validate refuses them.
-	keyErrs []error
 }
 
 // TargetTLS is the tls: block.
@@ -130,58 +123,17 @@ func (t *DBTarget) ExplainMode() string {
 	return t.Explain
 }
 
-// decodeTargetList decodes a list of one target into entry. Any other shape, or
-// unknown keys, still decodes, with the reason left for Validate.
-func (t *DBTarget) decodeTargetList(key string, value *yaml.Node, entry any) error {
-	switch value.Kind {
-	case yaml.MappingNode:
-		t.shapeErr = key + ": is a list of targets - write this block as its one entry, " +
-			"starting with - id: <a name for this target>"
-
-		return nil
-
-	case yaml.SequenceNode:
-		switch len(value.Content) {
-		case 0:
-			t.shapeErr = key + ": lists no target - it takes one entry, starting with - id: <a name for this target>"
-
-			return nil
-
-		case 1:
-			t.keyErrs = unknownKeys(key, value.Content[0], reflect.TypeOf(entry).Elem())
-
-			return value.Content[0].Decode(entry)
-		}
-
-		t.shapeErr = fmt.Sprintf("%s: lists %d targets - a run captures one; run the agent once for each",
-			key, len(value.Content))
-
-		return nil
-	}
-
-	return fmt.Errorf("line %d: %s: is a list of targets, not a %s", value.Line, key, value.Tag)
-}
-
-// decodeErr is why the block was not read as written.
-func (t *DBTarget) decodeErr() error {
-	if t.shapeErr != "" {
-		return errors.New(t.shapeErr)
-	}
-
-	return errors.Join(t.keyErrs...)
-}
-
 // unknownKeys refuses keys no field of typ takes, recursing into structs and <<
-// merges. Decoding drops them silently, so a misspelled verifyServerCertificate
+// merges; owner names what takes typ's keys, as in "a postgres target" or "tls:".
+// Decoding drops unknown keys silently, so a misspelled verifyServerCertificate
 // would run unverified.
-func unknownKeys(path string, node *yaml.Node, typ reflect.Type) []error {
+func unknownKeys(path, owner string, node *yaml.Node, typ reflect.Type) []error {
 	node = unaliased(node)
 	if node.Kind != yaml.MappingNode {
 		return nil
 	}
 
 	names, fields := yamlFields(typ)
-	block := path[strings.LastIndex(path, ".")+1:]
 
 	var errs []error
 
@@ -195,7 +147,7 @@ func unknownKeys(path string, node *yaml.Node, typ reflect.Type) []error {
 			}
 
 			for _, m := range merged {
-				errs = append(errs, unknownKeys(path, m, typ)...)
+				errs = append(errs, unknownKeys(path, owner, m, typ)...)
 			}
 
 			continue
@@ -203,14 +155,14 @@ func unknownKeys(path string, node *yaml.Node, typ reflect.Type) []error {
 
 		field, ok := fields[key.Value]
 		if !ok {
-			errs = append(errs, fmt.Errorf("%s.%s (line %d) is not a key %s: takes - its keys are %s",
-				path, key.Value, key.Line, block, strings.Join(names, ", ")))
+			errs = append(errs, fmt.Errorf("%s.%s (line %d) is not a key %s takes - its keys are %s",
+				path, key.Value, key.Line, owner, strings.Join(names, ", ")))
 
 			continue
 		}
 
 		if field.Kind() == reflect.Struct {
-			errs = append(errs, unknownKeys(path+"."+key.Value, value, field)...)
+			errs = append(errs, unknownKeys(path+"."+key.Value, key.Value+":", value, field)...)
 		}
 	}
 
@@ -329,11 +281,10 @@ func (t *DBTarget) isZero() bool {
 		t.TLS == nil
 }
 
-// emptyBlockError is the error for a block naming no target.
+// emptyBlockError is the error for an entry naming no target.
 func emptyBlockError(key string) error {
-	return fmt.Errorf("%s block is present but empty or has no recognised keys "+
-		"(valid keys: id, host, port, database, username, password, tls, captureDuration, "+
-		"frequency, explain, agentOnDbHost)", key)
+	return fmt.Errorf("%s: names no target - its entry takes id, host, port, database, username, "+
+		"password, tls, captureDuration, frequency, explain and agentOnDbHost beside engine", key)
 }
 
 // captureDurationCeiling is the longest window the run's mode allows.
@@ -607,24 +558,41 @@ func newDuration(d time.Duration) *Duration {
 	return &wrapped
 }
 
-// ErrBothDatabaseTargets refuses a file naming two engines: a run takes one target.
-var ErrBothDatabaseTargets = errors.New("postgres: and mysql: are both configured - a run captures " +
-	"one database target; keep one block, and run the agent once for each database")
-
-// DBTargetConfigured reports whether a database block is configured.
-func (o *Options) DBTargetConfigured() bool {
-	return o.Postgres.IsConfigured() || o.MySQL.IsConfigured()
-}
-
-// DBTargetKey is the configured block's key, empty when there is none.
-func (o *Options) DBTargetKey() string {
-	switch {
-	case o.Postgres.IsConfigured():
-		return "postgres"
-
-	case o.MySQL.IsConfigured():
-		return "mysql"
+// mappingEntry is the key and value of name in a mapping, << merges included; nil for a
+// node that is not a mapping or has no such key.
+func mappingEntry(node *yaml.Node, name string) (key, value *yaml.Node) {
+	if node == nil {
+		return nil, nil
 	}
 
-	return ""
+	node = unaliased(node)
+	if node.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+
+	var merged []*yaml.Node
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k, v := node.Content[i], node.Content[i+1]
+
+		switch {
+		case k.Value == "<<" && k.ShortTag() == "!!merge":
+			if list := unaliased(v); list.Kind == yaml.SequenceNode {
+				merged = append(merged, list.Content...)
+			} else {
+				merged = append(merged, v)
+			}
+
+		case k.Value == name:
+			return k, v
+		}
+	}
+
+	for _, m := range merged {
+		if k, v := mappingEntry(m, name); k != nil {
+			return k, v
+		}
+	}
+
+	return nil, nil
 }

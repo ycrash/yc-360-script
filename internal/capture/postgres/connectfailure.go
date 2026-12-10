@@ -11,7 +11,7 @@ import (
 )
 
 // configBlock is the target's block in the -c file.
-const configBlock = "postgres"
+const configBlock = "db"
 
 // Login refusals by SQLSTATE.
 const (
@@ -81,7 +81,7 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 	if err != nil && strings.Contains(err.Error(), tlsRefusedText) {
 		return dbcore.ConnectFailure{
 			Cause: "tls is enabled for this target, but the server does not accept encrypted connections",
-			Fix:   "Enable SSL on the server, or set tls: enabled: false in the postgres: block",
+			Fix:   "Enable SSL on the server, or set tls: enabled: false in the db: block",
 		}
 	}
 

@@ -81,7 +81,7 @@ func (m3 *M3App) RunSingle() error {
 	timestamp := now.Format("2006-01-02T15-04-05")
 
 	// Database monitoring: no application target, so no process found is expected.
-	// Only postgres: is polled; mysql: with -m3 is refused before the loop.
+	// Only engine: postgres is polled; engine: mysql with -m3 is refused before the loop.
 	dbMonitoring := config.GlobalConfig.DBTargetConfigured()
 
 	pids, err := capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)

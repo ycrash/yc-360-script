@@ -151,7 +151,7 @@ func warnMariaDB(m mysql.Metadata) {
 		return
 	}
 
-	logger.Warn().Msgf("The mysql: target is MariaDB %s, which the MySQL capture does not support: "+
+	logger.Warn().Msgf("The db: target is MariaDB %s, which the MySQL capture does not support: "+
 		"my_metadata.txt records the server, and the other my_* files what it refused or lacks.", m.Version)
 }
 

@@ -332,21 +332,6 @@ func configFileWithMode(t *testing.T, mode os.FileMode) string {
 	return path
 }
 
-func TestValidateRefusesTwoDatabaseTargets(t *testing.T) {
-	saved := config.GlobalConfig
-	t.Cleanup(func() { config.GlobalConfig = saved })
-
-	logger.Init("", 0, 0, "info")
-
-	cfg := postgresValidateFixture(&config.Postgres{DBTarget: config.DBTarget{
-		ID: "a", Host: "db", Username: "u", CaptureDuration: twoMinutes(),
-	}})
-	cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{ID: "b", Host: "db", Username: "u", CaptureDuration: twoMinutes()}}
-	config.GlobalConfig = cfg
-
-	assert.ErrorIs(t, validate(), ErrInvalidArgumentCantContinue)
-}
-
 func TestValidateMySQL(t *testing.T) {
 	saved := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = saved })

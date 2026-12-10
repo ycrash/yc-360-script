@@ -42,7 +42,7 @@ func boolPtr(v bool) *bool { return &v }
 
 func TestPostgresIsConfigured(t *testing.T) {
 	var absent *Postgres
-	assert.False(t, absent.IsConfigured(), "a nil pointer means no postgres: block was supplied")
+	assert.False(t, absent.IsConfigured(), "a nil pointer means no db: target was supplied")
 	assert.True(t, (&Postgres{}).IsConfigured(), "an allocated zero block is configured")
 	assert.True(t, validPostgres().IsConfigured())
 }
@@ -72,9 +72,10 @@ func TestPostgresValidateDefaults(t *testing.T) {
 		assert.False(t, *p.TLS.VerifyServerCertificate, "and not verified")
 
 		require.Len(t, warnings, 2)
-		assert.Contains(t, warnings[0], "postgres.database not set")
-		assert.Contains(t, warnings[0], "pg_stat_statements")
-		assert.Contains(t, warnings[1], "postgres.frequency is unset and defaults to 5m0s",
+		assert.Equal(t, `db.database not set - defaulting to "postgres". Table health covers only the connected `+
+			"database, and query statistics require connecting to a database where pg_stat_statements is installed "+
+			"- name the application database to capture both.", warnings[0])
+		assert.Contains(t, warnings[1], "db.frequency is unset and defaults to 5m0s",
 			"the default does not fit a 2m window, and a block that set no frequency is told")
 	})
 
@@ -128,9 +129,8 @@ func TestPostgresValidateNormalization(t *testing.T) {
 }
 
 func TestPostgresValidateEmptyBlock(t *testing.T) {
-	const wantMsg = "postgres block is present but empty or has no recognised keys " +
-		"(valid keys: id, host, port, database, username, password, tls, captureDuration, frequency, " +
-		"explain, agentOnDbHost)"
+	const wantMsg = "db: names no target - its entry takes id, host, port, database, username, " +
+		"password, tls, captureDuration, frequency, explain and agentOnDbHost beside engine"
 
 	t.Run("zero block", func(t *testing.T) {
 		warnings, err := (&Postgres{}).Validate()
@@ -151,7 +151,7 @@ func TestPostgresValidateEmptyBlock(t *testing.T) {
 	t.Run("a single key is not an empty block", func(t *testing.T) {
 		_, err := (&Postgres{DBTarget: DBTarget{Port: 5432}}).Validate()
 		require.Error(t, err)
-		assert.NotContains(t, err.Error(), "empty or has no recognised keys")
+		assert.NotContains(t, err.Error(), "names no target")
 	})
 
 	t.Run("a block whose only key is captureDuration is an empty block", func(t *testing.T) {
@@ -191,27 +191,24 @@ func TestPostgresValidateEmptyBlock(t *testing.T) {
 	})
 }
 
+// postgresEntry is a db: entry with engine: postgres and body's keys; body starts on line 4.
+func postgresEntry(body string) string {
+	var doc strings.Builder
+	doc.WriteString("options:\n  db:\n    - engine: postgres\n")
+	for _, line := range strings.Split(body, "\n") {
+		doc.WriteString("      " + line + "\n")
+	}
+
+	return doc.String()
+}
+
 func decodePostgresBlock(t *testing.T, body string) *Postgres {
 	t.Helper()
 
-	var doc strings.Builder
-	doc.WriteString("postgres:\n")
-	for i, line := range strings.Split(body, "\n") {
-		indent := "    "
-		if i == 0 {
-			indent = "  - "
-		}
+	c := decodeConfig(t, postgresEntry(body))
+	require.NotNil(t, c.Postgres, "the entry itself must decode")
 
-		doc.WriteString(indent + line + "\n")
-	}
-
-	var block struct {
-		Postgres *Postgres `yaml:"postgres"`
-	}
-	require.NoError(t, yaml.Unmarshal([]byte(doc.String()), &block))
-	require.NotNil(t, block.Postgres, "the block itself must decode")
-
-	return block.Postgres
+	return c.Postgres
 }
 
 func TestPostgresValidateCaptureDuration(t *testing.T) {
@@ -227,7 +224,7 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 
 		warnings, err := p.Validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "postgres.captureDuration is required")
+		assert.Contains(t, err.Error(), "db.captureDuration is required")
 		assert.Contains(t, err.Error(), "at most 2h0m0s")
 
 		assert.Empty(t, warnings, "one fault, one message: no bookend warning without a window")
@@ -309,7 +306,7 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 		assert.Equal(t, MaxOnlyCaptureDuration, p.CaptureDuration.Duration())
 
 		require.Len(t, warnings, 1)
-		assert.Equal(t, "postgres.captureDuration 25h0m0s exceeds the 24h0m0s maximum for -onlyCapture - "+
+		assert.Equal(t, "db.captureDuration 25h0m0s exceeds the 24h0m0s maximum for -onlyCapture - "+
 			"capturing for 24h0m0s instead. The window is a load commitment against a shared database.",
 			warnings[0])
 	})
@@ -322,7 +319,7 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 		assert.ErrorContains(t, err, "for example 2m (at most 24h0m0s with -onlyCapture)")
 
 		_, err = withTarget(t, "captureDuration: 0s").ValidateFor(true)
-		assert.ErrorContains(t, err, "postgres.captureDuration is 0s - it must be positive (at most 24h0m0s with -onlyCapture)")
+		assert.ErrorContains(t, err, "db.captureDuration is 0s - it must be positive (at most 24h0m0s with -onlyCapture)")
 	})
 
 	t.Run("non-positive values are rejected", func(t *testing.T) {
@@ -333,7 +330,7 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 
 				_, err := p.Validate()
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "postgres.captureDuration")
+				assert.Contains(t, err.Error(), "db.captureDuration")
 				assert.Contains(t, err.Error(), "must be positive")
 			})
 		}
@@ -345,17 +342,14 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 
 		_, err := p.Validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "postgres.captureDuration is required")
+		assert.Contains(t, err.Error(), "db.captureDuration is required")
 	})
 
 	t.Run("an unparseable value is the decoder's error, naming the line", func(t *testing.T) {
-		var block struct {
-			Postgres *Postgres `yaml:"postgres"`
-		}
-		err := yaml.Unmarshal([]byte("postgres:\n  - captureDuration: 2 minutes\n"), &block)
+		_, err := decodeConfigText(postgresEntry("captureDuration: 2 minutes"))
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid duration format '2 minutes' at line 2",
+		assert.Contains(t, err.Error(), "invalid duration format '2 minutes' at line 4",
 			"the decoder does not name the key, and a file carries several duration keys")
 	})
 }
@@ -382,8 +376,8 @@ func TestPostgresValidateFrequency(t *testing.T) {
 		assert.Equal(t, DefaultPostgresFrequency, p.Frequency.Duration())
 
 		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "postgres.frequency is unset and defaults to 5m0s")
-		assert.Contains(t, warnings[0], "meets or exceeds postgres.captureDuration (2m0s)")
+		assert.Contains(t, warnings[0], "db.frequency is unset and defaults to 5m0s")
+		assert.Contains(t, warnings[0], "meets or exceeds db.captureDuration (2m0s)")
 		assert.Contains(t, warnings[0], "normal-speed and expensive-speed files will produce only "+
 			"the opening and closing samples, no samples in between")
 		assert.Contains(t, warnings[0], "fast-speed files (pg_sessions.txt) are unaffected, sampled every 15s")
@@ -398,7 +392,7 @@ func TestPostgresValidateFrequency(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, warnings, 1)
-		assert.Equal(t, "postgres.frequency (2m0s) meets or exceeds postgres.captureDuration (2m0s) - "+
+		assert.Equal(t, "db.frequency (2m0s) meets or exceeds db.captureDuration (2m0s) - "+
 			"normal-speed and expensive-speed files will produce only the opening and closing samples, "+
 			"no samples in between; fast-speed files (pg_sessions.txt) are unaffected, sampled every 15s.",
 			warnings[0])
@@ -448,7 +442,7 @@ func TestPostgresValidateFrequency(t *testing.T) {
 		assert.Equal(t, MinPostgresFrequency, p.Frequency.Duration())
 
 		require.Len(t, warnings, 1)
-		assert.Equal(t, "postgres.frequency 2s is below the 5s minimum - sampling every 5s instead. "+
+		assert.Equal(t, "db.frequency 2s is below the 5s minimum - sampling every 5s instead. "+
 			"A sample's statements are bounded at 5s, so a faster cadence would let one slow "+
 			"sample outrun the tick behind it.", warnings[0], "naming what was asked for and what was done")
 	})
@@ -497,7 +491,7 @@ func TestPostgresValidateFrequency(t *testing.T) {
 
 				_, err := p.Validate()
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), "postgres.frequency")
+				assert.Contains(t, err.Error(), "db.frequency")
 				assert.Contains(t, err.Error(), "must be positive")
 				assert.Contains(t, err.Error(), "omit the key for the 5m0s default")
 			})
@@ -552,32 +546,32 @@ func TestPostgresValidateRequiredFields(t *testing.T) {
 		{
 			name:  "missing id",
 			block: &Postgres{DBTarget: DBTarget{Host: "db-prod-01.internal", Username: "ycrash_monitor"}},
-			wantMsgs: []string{"postgres.id is required - a name for this target, for example orders-primary; " +
+			wantMsgs: []string{"db.id is required - a name for this target, for example orders-primary; " +
 				"every sample block carries it as target_id"},
-			notMsgs: []string{"postgres.host is required", "postgres.username is required"},
+			notMsgs: []string{"db.host is required", "db.username is required"},
 		},
 		{
 			name:     "missing host",
 			block:    &Postgres{DBTarget: DBTarget{Username: "ycrash_monitor"}},
-			wantMsgs: []string{"postgres.host is required"},
-			notMsgs:  []string{"postgres.username is required"},
+			wantMsgs: []string{"db.host is required"},
+			notMsgs:  []string{"db.username is required"},
 		},
 		{
 			name:     "missing username",
 			block:    &Postgres{DBTarget: DBTarget{Host: "db-prod-01.internal"}},
-			wantMsgs: []string{"postgres.username is required"},
-			notMsgs:  []string{"postgres.host is required"},
+			wantMsgs: []string{"db.username is required"},
+			notMsgs:  []string{"db.host is required"},
 		},
 		{
 			name:     "both missing",
 			block:    &Postgres{DBTarget: DBTarget{Port: 5432}},
-			wantMsgs: []string{"postgres.host is required", "postgres.username is required"},
+			wantMsgs: []string{"db.host is required", "db.username is required"},
 		},
 		{
 			name:     "no cascade from defaulted keys",
 			block:    &Postgres{DBTarget: DBTarget{Host: "db-prod-01.internal"}},
-			wantMsgs: []string{"postgres.username is required"},
-			notMsgs:  []string{"postgres.port", "postgres.tls"},
+			wantMsgs: []string{"db.username is required"},
+			notMsgs:  []string{"db.port", "db.tls"},
 		},
 	}
 
@@ -607,13 +601,13 @@ func TestPostgresTargetIDRule(t *testing.T) {
 	}
 
 	for _, tt := range []struct{ id, want string }{
-		{"orders primary", `postgres.id "orders primary" contains ' ' - an id takes only letters, digits, -, _ and .`},
-		{"orders/eu", `postgres.id "orders/eu" contains '/'`},
-		{"ordérs", `postgres.id "ordérs" contains 'é'`},
-		{"-orders", `postgres.id "-orders" starts with '-' - an id starts with a letter or a digit`},
-		{"_orders", `postgres.id "_orders" starts with '_'`},
-		{".orders", `postgres.id ".orders" starts with '.'`},
-		{strings.Repeat("a", 65), "postgres.id is 65 characters long - at most 64 are allowed"},
+		{"orders primary", `db.id "orders primary" contains ' ' - an id takes only letters, digits, -, _ and .`},
+		{"orders/eu", `db.id "orders/eu" contains '/'`},
+		{"ordérs", `db.id "ordérs" contains 'é'`},
+		{"-orders", `db.id "-orders" starts with '-' - an id starts with a letter or a digit`},
+		{"_orders", `db.id "_orders" starts with '_'`},
+		{".orders", `db.id ".orders" starts with '.'`},
+		{strings.Repeat("a", 65), "db.id is 65 characters long - at most 64 are allowed"},
 	} {
 		t.Run("refuses "+tt.id, func(t *testing.T) {
 			p := validPostgres()
@@ -635,8 +629,8 @@ func TestPostgresValidatePortRange(t *testing.T) {
 		{name: "zero takes the default", port: 0, wantPort: DefaultPostgresPort},
 		{name: "lower bound", port: 1, wantPort: 1},
 		{name: "upper bound", port: 65535, wantPort: 65535},
-		{name: "negative", port: -1, wantPort: -1, wantErr: "postgres.port -1 is out of range (1-65535)"},
-		{name: "above range", port: 70000, wantPort: 70000, wantErr: "postgres.port 70000 is out of range (1-65535)"},
+		{name: "negative", port: -1, wantPort: -1, wantErr: "db.port -1 is out of range (1-65535)"},
+		{name: "above range", port: 70000, wantPort: 70000, wantErr: "db.port 70000 is out of range (1-65535)"},
 	}
 
 	for _, tt := range tests {
@@ -677,7 +671,7 @@ func TestPostgresValidateSSLModeIsRefused(t *testing.T) {
 
 			_, err := p.Validate()
 			require.Error(t, err, "refused, not ignored: a dropped key would turn verify-full into unverified")
-			assert.Contains(t, err.Error(), "postgres.sslmode is no longer accepted - use the tls: block: ")
+			assert.Contains(t, err.Error(), "db.sslmode is no longer accepted - use the tls: block: ")
 			assert.Contains(t, err.Error(), tt.form, "the message gives its tls: form")
 		})
 	}
@@ -697,7 +691,7 @@ func TestPostgresValidateSSLModeIsRefused(t *testing.T) {
 		p.TLS = &PostgresTLS{Enabled: boolPtr(true)}
 
 		_, err := p.Validate()
-		assert.ErrorContains(t, err, "postgres.sslmode is no longer accepted")
+		assert.ErrorContains(t, err, "db.sslmode is no longer accepted")
 	})
 
 	t.Run("a block with only sslmode is refused for it, not reported empty", func(t *testing.T) {
@@ -705,26 +699,35 @@ func TestPostgresValidateSSLModeIsRefused(t *testing.T) {
 
 		_, err := p.Validate()
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "postgres.sslmode is no longer accepted")
-		assert.NotContains(t, err.Error(), "empty or has no recognised keys")
+		assert.Contains(t, err.Error(), "db.sslmode is no longer accepted")
+		assert.NotContains(t, err.Error(), "names no target")
 	})
 
 	t.Run("decoded from a file, it gets its own message, not an unknown key's", func(t *testing.T) {
 		p := decodePostgresBlock(t, "id: a\nhost: db\nusername: u\ncaptureDuration: 2m\nsslmode: require")
 
 		_, err := p.Validate()
-		assert.ErrorContains(t, err, "postgres.sslmode is no longer accepted")
+		assert.ErrorContains(t, err, "db.sslmode is no longer accepted")
 	})
 }
 
 func TestPostgresRefusesAKeyItDoesNotTake(t *testing.T) {
-	p := decodePostgresBlock(t, "id: a\nhost: db\nusername: u\ncaptureDuration: 2m\n"+
-		"tls:\n  enabled: true\n  verifyservercertificate: true")
+	_, err := decodeConfigText(postgresEntry("id: a\nhost: db\nusername: u\ncaptureDuration: 2m\n" +
+		"tls:\n  enabled: true\n  verifyservercertificate: true"))
 
-	_, err := p.Validate()
 	require.Error(t, err, "a dropped verifyServerCertificate: true would run unverified, without a word")
-	assert.ErrorContains(t, err, "postgres.tls.verifyservercertificate (line 8) is not a key tls: takes - "+
+	assert.ErrorContains(t, err, "db.tls.verifyservercertificate (line 10) is not a key tls: takes - "+
 		"its keys are enabled, verifyServerCertificate, caFile, serverName")
+}
+
+func TestPostgresNamesALoneKeyItDoesNotTake(t *testing.T) {
+	_, err := decodeConfigText(postgresEntry("hostname: db-prod-01.internal"))
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "db.hostname (line 4) is not a key a postgres target takes - its keys are "+
+		"engine, id, host, port, database, username, password, tls, captureDuration, frequency, explain, "+
+		"agentOnDbHost, sslmode")
+	assert.NotContains(t, err.Error(), "names no target", "the key is named, not the entry called empty")
 }
 
 func TestPostgresValidateTLS(t *testing.T) {
@@ -788,7 +791,7 @@ func TestPostgresValidateTLS(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "postgres.tls.enabled=false - the connection will not be encrypted")
+		assert.Contains(t, warnings[0], "db.tls.enabled=false - the connection will not be encrypted")
 		assert.False(t, p.TLSEnabled())
 		assert.False(t, *p.TLS.VerifyServerCertificate)
 	})
@@ -799,19 +802,19 @@ func TestPostgresValidateTLS(t *testing.T) {
 	}{
 		"verification over plaintext": {
 			&PostgresTLS{Enabled: boolPtr(false), VerifyServerCertificate: boolPtr(true)},
-			"postgres.tls.verifyServerCertificate is true but tls.enabled is false",
+			"db.tls.verifyServerCertificate is true but tls.enabled is false - a certificate can only be checked over TLS",
 		},
 		"a CA file over plaintext": {
 			&PostgresTLS{Enabled: boolPtr(false), CAFile: "/etc/ycrash/ca.pem"},
-			"postgres.tls.caFile and tls.serverName have no effect when tls.enabled is false",
+			"db.tls.caFile and tls.serverName have no effect when tls.enabled is false",
 		},
 		"a server name over plaintext": {
 			&PostgresTLS{Enabled: boolPtr(false), ServerName: "db-prod-01.internal"},
-			"postgres.tls.caFile and tls.serverName have no effect when tls.enabled is false",
+			"db.tls.caFile and tls.serverName have no effect when tls.enabled is false",
 		},
 		"a CA file that nothing is verified against": {
 			&PostgresTLS{Enabled: boolPtr(true), CAFile: "/etc/ycrash/ca.pem"},
-			"postgres.tls.caFile is set but tls.verifyServerCertificate is not",
+			"db.tls.caFile is set but tls.verifyServerCertificate is not",
 		},
 	} {
 		t.Run(name+" is refused", func(t *testing.T) {
@@ -853,7 +856,7 @@ func TestPostgresReadsTheCAFileAtStartup(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing.pem")
 
 		_, err := verified(missing).Validate()
-		assert.ErrorContains(t, err, "postgres.tls.caFile: open "+missing)
+		assert.ErrorContains(t, err, "db.tls.caFile: open "+missing)
 	})
 
 	t.Run("a file with no certificate is refused", func(t *testing.T) {
@@ -861,7 +864,7 @@ func TestPostgresReadsTheCAFileAtStartup(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte("not a certificate\n"), 0o600))
 
 		_, err := verified(path).Validate()
-		assert.ErrorContains(t, err, "postgres.tls.caFile: "+path+" holds no PEM certificate")
+		assert.ErrorContains(t, err, "db.tls.caFile: "+path+" holds no PEM certificate")
 	})
 }
 
@@ -912,7 +915,7 @@ func TestPostgresValidateExplain(t *testing.T) {
 			_, err := p.Validate()
 			require.Error(t, err, "%q should be rejected", typed)
 			assert.Equal(t,
-				`postgres.explain is "`+typed+`" - it takes "logged" or "all"; `+
+				`db.explain is "`+typed+`" - it takes "logged" or "all"; `+
 					`omit the key to capture no plans`,
 				err.Error())
 		}
@@ -925,7 +928,7 @@ func TestPostgresValidateExplain(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Equal(t,
-			`postgres.explain is "true" - it takes "logged" or "all"; `+
+			`db.explain is "true" - it takes "logged" or "all"; `+
 				`omit the key to capture no plans`,
 			err.Error(),
 			"lowercasing first is what keeps this out of the generic invalid-value path")
@@ -938,7 +941,7 @@ func TestPostgresValidateExplain(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Equal(t,
-			`postgres.explain "estimated" is invalid (valid values: logged, all)`,
+			`db.explain "estimated" is invalid (valid values: logged, all)`,
 			err.Error())
 	})
 
@@ -958,7 +961,7 @@ func TestPostgresValidateExplain(t *testing.T) {
 		warnings, err := p.Validate()
 		require.NoError(t, err)
 		require.Len(t, warnings, 1, "a fully specified block has nothing else to warn about")
-		assert.Contains(t, warnings[0], "postgres.explain=all")
+		assert.Contains(t, warnings[0], "db.explain=all")
 		assert.Contains(t, warnings[0], "submitted back to the database as EXPLAIN")
 		assert.Contains(t, warnings[0], "the plans written to the bundle have their literal values replaced")
 	})
@@ -1033,7 +1036,7 @@ func TestPostgresValidatePasswordExpansion(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Equal(t,
-			"postgres.password references ${PG_YCRASH_PASSWORD}, which is not set in the environment",
+			"db.password references ${PG_YCRASH_PASSWORD}, which is not set in the environment",
 			err.Error())
 
 		assert.Equal(t, "${PG_YCRASH_PASSWORD}", p.Password)
@@ -1048,7 +1051,7 @@ func TestPostgresValidatePasswordExpansion(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Equal(t,
-			"postgres.password references ${PG_YCRASH_PASSWORD}, which is set but empty",
+			"db.password references ${PG_YCRASH_PASSWORD}, which is set but empty",
 			err.Error())
 	})
 
@@ -1061,7 +1064,7 @@ func TestPostgresValidatePasswordExpansion(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Equal(t,
-			"postgres.password references ${PG_TEST_MISSING}, which is not set in the environment",
+			"db.password references ${PG_TEST_MISSING}, which is not set in the environment",
 			err.Error(), "one mistake with one fix should produce one line")
 	})
 
@@ -1146,8 +1149,8 @@ func TestPostgresValidatePasswordExpansion(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "references ${PG_YCRASH_PASSWORD}")
-		assert.Contains(t, err.Error(), "postgres.host is required")
-		assert.Contains(t, err.Error(), "postgres.username is required")
+		assert.Contains(t, err.Error(), "db.host is required")
+		assert.Contains(t, err.Error(), "db.username is required")
 	})
 
 	t.Run("a block whose only key is a broken password is not an empty block", func(t *testing.T) {
@@ -1287,143 +1290,26 @@ func TestPostgresGoString(t *testing.T) {
 	})
 }
 
+// decodeConfigText decodes doc as ParseFlags decodes a -c file, db: block included.
+func decodeConfigText(doc string) (Config, error) {
+	var node yaml.Node
+	if err := yaml.Unmarshal([]byte(doc), &node); err != nil {
+		return Config{}, err
+	}
+
+	var c Config
+	err := decodeConfigFile("db.yaml", &node, &c)
+
+	return c, err
+}
+
 func decodeConfig(t *testing.T, doc string) Config {
 	t.Helper()
-	var c Config
-	require.NoError(t, yaml.Unmarshal([]byte(doc), &c))
+
+	c, err := decodeConfigText(doc)
+	require.NoError(t, err)
+
 	return c
-}
-
-func TestPostgresYAMLShapes(t *testing.T) {
-	tests := []struct {
-		name         string
-		doc          string
-		wantNil      bool
-		wantZero     bool
-		wantShapeErr string
-		wantAssert   func(t *testing.T, p *Postgres)
-		wantDescribe string
-	}{
-		{
-			name:         "key absent",
-			doc:          "version: \"1\"\noptions:\n  k: test-key\n",
-			wantNil:      true,
-			wantDescribe: "no postgres: block at all — the case for every existing customer",
-		},
-		{
-			name:         "bare key with no value",
-			doc:          "version: \"1\"\noptions:\n  postgres:\n",
-			wantNil:      true,
-			wantDescribe: "yaml.v3 short-circuits a null before allocating, so this reads as absent. Accepted residual: detecting it would need a custom unmarshal on Config itself, for a shape nobody writes deliberately",
-		},
-		{
-			name:         "empty list",
-			doc:          "version: \"1\"\noptions:\n  postgres: []\n",
-			wantZero:     true,
-			wantShapeErr: "postgres: lists no target - it takes one entry, starting with - id: <a name for this target>",
-			wantDescribe: "allocated, so it is configured and must fail validation rather than silently skip the capture",
-		},
-		{
-			name:         "one empty entry",
-			doc:          "version: \"1\"\noptions:\n  postgres:\n    - {}\n",
-			wantZero:     true,
-			wantDescribe: "a list of one, so the empty-block error applies",
-		},
-		{
-			name:         "only unrecognised keys",
-			doc:          "version: \"1\"\noptions:\n  postgres:\n    - hostname: db-prod-01.internal\n      sslMode: disable\n",
-			wantZero:     true,
-			wantDescribe: "yaml key matching is case-sensitive and lenient, so `hostname` and `sslMode` are both discarded — this is exactly why the empty-block error lists the valid keys",
-		},
-		{
-			name:     "partial entry",
-			doc:      "version: \"1\"\noptions:\n  postgres:\n    - port: 5432\n",
-			wantZero: false,
-			wantAssert: func(t *testing.T, p *Postgres) {
-				assert.Equal(t, 5432, p.Port)
-				assert.Empty(t, p.Host)
-			},
-			wantDescribe: "one recognised key means the entry decoded; validation reports what is missing",
-		},
-		{
-			name: "full entry",
-			doc: "version: \"1\"\noptions:\n  postgres:\n    - id: orders-primary\n      host: db-prod-01.internal\n" +
-				"      port: 5432\n      database: orders_db\n      username: ycrash_monitor\n" +
-				"      password: ${PG_YCRASH_PASSWORD}\n" +
-				"      tls:\n        enabled: true\n        verifyServerCertificate: true\n" +
-				"        caFile: /etc/ycrash/ca.pem\n        serverName: db-prod-01.internal\n",
-			wantAssert: func(t *testing.T, p *Postgres) {
-				assert.Equal(t, "orders-primary", p.ID)
-				assert.Equal(t, "db-prod-01.internal", p.Host)
-				assert.Equal(t, "${PG_YCRASH_PASSWORD}", p.Password)
-				require.NotNil(t, p.TLS)
-				assert.True(t, *p.TLS.Enabled)
-				assert.True(t, *p.TLS.VerifyServerCertificate)
-				assert.Equal(t, "/etc/ycrash/ca.pem", p.TLS.CAFile)
-				assert.Equal(t, "db-prod-01.internal", p.TLS.ServerName)
-			},
-			wantDescribe: "every recognised key, nested correctly",
-		},
-		{
-			name: "the single-target form",
-			doc: "version: \"1\"\noptions:\n  postgres:\n    host: db-prod-01.internal\n" +
-				"    username: ycrash_monitor\n",
-			wantZero: true,
-			wantShapeErr: "postgres: is a list of targets - write this block as its one entry, " +
-				"starting with - id: <a name for this target>",
-			wantDescribe: "the old shape is configured, refused, and told what to write; nothing in it is read",
-		},
-		{
-			name: "two targets",
-			doc: "version: \"1\"\noptions:\n  postgres:\n    - id: orders-primary\n      host: db-a\n" +
-				"    - id: orders-replica\n      host: db-b\n",
-			wantZero:     true,
-			wantShapeErr: "postgres: lists 2 targets - a run captures one; run the agent once for each",
-			wantDescribe: "one run captures one target",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Log(tt.wantDescribe)
-			p := decodeConfig(t, tt.doc).Postgres
-
-			if tt.wantNil {
-				assert.Nil(t, p)
-				assert.False(t, p.IsConfigured())
-				return
-			}
-
-			require.NotNil(t, p)
-			assert.True(t, p.IsConfigured())
-			assert.Equal(t, tt.wantZero, p.isZero())
-
-			if tt.wantShapeErr != "" {
-				warnings, err := p.Validate()
-				require.EqualError(t, err, tt.wantShapeErr)
-				assert.Empty(t, warnings, "the shape is the one thing wrong until it is fixed")
-			}
-
-			if tt.wantAssert != nil {
-				tt.wantAssert(t, p)
-			}
-		})
-	}
-}
-
-func TestPostgresScalarBlockIsTheDecodersError(t *testing.T) {
-	var c Config
-
-	err := yaml.Unmarshal([]byte("version: \"1\"\noptions:\n  postgres: db-prod-01.internal\n"), &c)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "line 3: postgres: is a list of targets, not a !!str")
-}
-
-func TestPostgresBlockMustBeNestedUnderOptions(t *testing.T) {
-	c := decodeConfig(t, "version: \"1\"\noptions:\n  k: test-key\npostgres:\n  host: db-prod-01.internal\n  username: ycrash_monitor\n")
-
-	assert.Nil(t, c.Postgres, "a top-level postgres: key decodes to nothing")
-	assert.Equal(t, "test-key", c.ApiKey, "...while the correctly nested options still decode")
 }
 
 func TestPostgresFixtureParsesEndToEnd(t *testing.T) {
@@ -1447,13 +1333,15 @@ func TestPostgresFixtureParsesEndToEnd(t *testing.T) {
 	assert.Equal(t, "${PG_YCRASH_PASSWORD}", pg.Password)
 }
 
-func TestPostgresIsNotRegisteredAsAFlag(t *testing.T) {
+func TestDatabaseTargetIsNotRegisteredAsAFlag(t *testing.T) {
 	withCleanGlobalConfig(t)
 
 	flagSet, _ := registerFlags("yc")
 
-	assert.Nil(t, flagSet.Lookup("postgres"),
-		"there must be no -postgres flag: credentials never go on the command line")
+	for _, name := range []string{"db", "postgres", "mysql"} {
+		assert.Nil(t, flagSet.Lookup(name),
+			"there must be no -%s flag: credentials never go on the command line", name)
+	}
 }
 
 func TestPostgresInEffectiveFlags(t *testing.T) {
@@ -1461,7 +1349,7 @@ func TestPostgresInEffectiveFlags(t *testing.T) {
 		withCleanGlobalConfig(t)
 		GlobalConfig.Postgres = nil
 
-		assert.NotContains(t, EffectiveFlags(), "postgres",
+		assert.NotContains(t, EffectiveFlags(), "db:",
 			"runs with no block must be completely unchanged")
 	})
 
@@ -1485,7 +1373,7 @@ func TestPostgresInEffectiveFlags(t *testing.T) {
 
 		flags := EffectiveFlags()
 
-		assert.Contains(t, flags, `postgres: id="orders-primary" host="db-prod-01.internal"`)
+		assert.Contains(t, flags, `db: engine=postgres id="orders-primary" host="db-prod-01.internal"`)
 		assert.Contains(t, flags, "password=<redacted>")
 
 		assert.NotContains(t, flags, "sup3r-s3cr3t")
@@ -1521,6 +1409,6 @@ agentOnDbHost: true`)
 
 		assert.True(t, p.AgentOnDBHost)
 		require.Len(t, warnings, 3, "the database and frequency defaults warn too")
-		assert.Contains(t, strings.Join(warnings, " "), "postgres.agentOnDbHost=true")
+		assert.Contains(t, strings.Join(warnings, " "), "db.agentOnDbHost=true")
 	})
 }

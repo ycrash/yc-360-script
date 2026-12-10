@@ -137,11 +137,6 @@ func validate() error {
 		}
 	}
 
-	if config.GlobalConfig.Postgres.IsConfigured() && config.GlobalConfig.MySQL.IsConfigured() {
-		logger.Error().Msgf("%v", config.ErrBothDatabaseTargets)
-		return ErrInvalidArgumentCantContinue
-	}
-
 	if config.GlobalConfig.DBTargetConfigured() {
 		// Only a database block's config file holds credentials.
 		if err := config.CheckConfigFilePermissions(config.GlobalConfig.ConfigPath); err != nil {
@@ -161,7 +156,7 @@ func validate() error {
 		}
 
 		if err != nil {
-			logger.Error().Msgf("invalid postgres configuration: %v", err)
+			logger.Error().Msgf("invalid db configuration: %v", err)
 			return ErrInvalidArgumentCantContinue
 		}
 	}
@@ -174,7 +169,7 @@ func validate() error {
 		}
 
 		if err != nil {
-			logger.Error().Msgf("invalid mysql configuration: %v", err)
+			logger.Error().Msgf("invalid db configuration: %v", err)
 			return ErrInvalidArgumentCantContinue
 		}
 	}

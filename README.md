@@ -311,16 +311,17 @@ You can run the yc-360 script in an AWS Fargate environment using one of the fol
 <details>
 	<summary><strong>PostgreSQL database</strong></summary></br>
 
-The yc-360 script can also capture a PostgreSQL database: its sessions and locks, health, slow queries and settings, and on the database host its server log and host artifacts. A `postgres:` block in a configuration file of its own makes the run a database capture, with no process ID:
+The yc-360 script can also capture a PostgreSQL database: its sessions and locks, health, slow queries and settings, and on the database host its server log and host artifacts. A `db:` block in a configuration file of its own makes the run a database capture, with no process ID; its `engine:` names the database's kind:
 
 ```yaml
 options:
-  postgres:
+  db:
     - id: orders-primary
+      engine: postgres
       host: db.internal
       database: orders_db
       username: yc_monitor
-      password: ${YC_PG_PASSWORD}
+      password: ${YC_ORDERS_DB_PASSWORD}
       captureDuration: 2m
       frequency: 30s
 ```

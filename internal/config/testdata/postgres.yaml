@@ -2,8 +2,9 @@ version: "1"
 options:
   k: buggycompany@00000000-0000-0000-0000-000000000000
   s: https://ycrash.companyname.com
-  postgres:
+  db:
     - id: orders-primary
+      engine: postgres
       host: db-prod-01.internal
       port: 5432
       database: orders_db

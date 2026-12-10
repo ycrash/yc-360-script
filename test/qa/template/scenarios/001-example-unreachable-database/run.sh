@@ -29,4 +29,4 @@ checks() {
     check_fake_clean
 }
 
-scenario "a postgres: block naming a port nothing listens on"
+scenario "a db: target naming a port nothing listens on"

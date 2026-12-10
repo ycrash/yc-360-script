@@ -15,7 +15,7 @@ import (
 	"yc-agent/internal/logger"
 )
 
-var ErrNothingCanBeDone = errors.New("no capture mode selected: pass -p, -m3 or -port, or configure a postgres: or mysql: block")
+var ErrNothingCanBeDone = errors.New("no capture mode selected: pass -p, -m3 or -port, or configure a db: block")
 var ErrConflictingMode = errors.New("conflicting mode")
 var ErrAppRuntimeMismatch = errors.New("-appRuntime doesn't match the target process")
 
@@ -29,7 +29,7 @@ func Run() error {
 	m3Mode := config.GlobalConfig.M3
 	apiMode := config.GlobalConfig.Port > 0
 
-	// A configured postgres: or mysql: block is itself the target switch.
+	// A configured db: block is itself the target switch.
 	dbTargetMode := config.GlobalConfig.DBTargetConfigured()
 	appTokensMode := len(config.GlobalConfig.ProcessTokens) > 0
 
@@ -37,7 +37,7 @@ func Run() error {
 		return err
 	}
 
-	if err := checkM3DatabaseTarget(m3Mode, config.GlobalConfig.Postgres.IsConfigured(), config.GlobalConfig.MySQL.IsConfigured()); err != nil {
+	if err := checkM3DatabaseTarget(m3Mode, config.GlobalConfig.DBTargetConfigured()); err != nil {
 		return err
 	}
 
@@ -119,7 +119,7 @@ func runAPIMode() {
 
 func runM3Mode() {
 	if config.GlobalConfig.Postgres.IsConfigured() {
-		logger.Log("Running M3 mode: database monitoring (postgres: block, no application target)")
+		logger.Log("Running M3 mode: database monitoring (db: engine postgres, no application target)")
 	} else {
 		logger.Log("Running M3 mode")
 	}
@@ -140,22 +140,17 @@ func runM3Mode() {
 	m3App.RunLoop()
 }
 
-// ErrDatabaseM3 refuses a postgres: or mysql: block under -m3: database monitoring is not supported yet.
-var ErrDatabaseM3 = errors.New("database block with -m3")
+// ErrDatabaseM3 refuses a db: target under -m3: database monitoring is not supported yet.
+var ErrDatabaseM3 = errors.New("db: block with -m3")
 
-// checkM3DatabaseTarget refuses a database block under -m3, saying what runs instead.
-func checkM3DatabaseTarget(m3Mode, postgresConfigured, mysqlConfigured bool) error {
-	if !m3Mode || (!postgresConfigured && !mysqlConfigured) {
+// checkM3DatabaseTarget refuses a db: target under -m3, saying what runs instead.
+func checkM3DatabaseTarget(m3Mode, dbConfigured bool) error {
+	if !m3Mode || !dbConfigured {
 		return nil
 	}
 
-	block := "postgres:"
-	if !postgresConfigured {
-		block = "mysql:"
-	}
-
-	logger.Error().Msgf("A %s block can not run with -m3 - database monitoring is not supported yet. "+
-		"Run without -m3 for a one-shot capture over captureDuration.", block)
+	logger.Error().Msg("A db: block can not run with -m3 - database monitoring is not supported yet. " +
+		"Run without -m3 for a one-shot capture over captureDuration.")
 
 	return ErrDatabaseM3
 }
@@ -169,7 +164,7 @@ func capturesOnDemand(onDemandMode, dbTargetMode, m3Mode bool) bool {
 func checkRunTargets(onDemandMode, m3Mode, apiMode, dbTargetMode, appTokensMode bool) error {
 	// Validation: abort if no mode is specified (M3, OnDemand, API, or a database target).
 	if !onDemandMode && !apiMode && !m3Mode && !dbTargetMode {
-		logger.Error().Msg(config.WithArgumentsHelpHint(`No target given, so there is nothing to capture. Pass -p <pid or process token> for on-demand mode, -m3 for M3 mode, or -port <n> for API mode, or configure a postgres: or mysql: block for a database capture. If you did pass -p, check that every value containing spaces is quoted (for example -a "My App"): yc stops reading options at the second word of an unquoted value, so every option after it is ignored.`))
+		logger.Error().Msg(config.WithArgumentsHelpHint(`No target given, so there is nothing to capture. Pass -p <pid or process token> for on-demand mode, -m3 for M3 mode, or -port <n> for API mode, or configure a db: block for a database capture. If you did pass -p, check that every value containing spaces is quoted (for example -a "My App"): yc stops reading options at the second word of an unquoted value, so every option after it is ignored.`))
 
 		return ErrNothingCanBeDone
 	}
@@ -190,7 +185,7 @@ func checkRunTargets(onDemandMode, m3Mode, apiMode, dbTargetMode, appTokensMode 
 	// Validation: database and app targets are separate runs, refused rather than
 	// picking a winner, which would silently produce an incomplete bundle.
 	if dbTargetMode && (onDemandMode || m3Mode || apiMode) {
-		logger.Error().Msg("A postgres: or mysql: block and an application target can not run together - " +
+		logger.Error().Msg("A db: block and an application target can not run together - " +
 			"the database capture is a separate run. Use a configuration file with no database " +
 			"block for the application capture, or drop -p/-port and processTokens for the " +
 			"database capture.")
@@ -207,8 +202,8 @@ func runOnDemandMode() error {
 	switch {
 	case pidStr == "":
 		// Only reachable for a configured database block.
-		logger.Log("Running database-only capture (no PID; %s: block configured)",
-			config.GlobalConfig.DBTargetKey())
+		logger.Log("Running database-only capture (no PID; db: engine %s)",
+			config.GlobalConfig.DBEngine())
 	case config.GlobalConfig.OnlyCapture:
 		// OnlyCapture mode is technically the same code path as on demand,
 		// but the artifacts aren't uploaded.

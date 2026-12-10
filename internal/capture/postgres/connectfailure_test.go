@@ -82,23 +82,23 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 		{
 			sqlState: "28P01",
 			cause:    `the server rejected the login of user "postg": the username or the password is wrong`,
-			fix:      "Check username and password in the postgres: block",
+			fix:      "Check username and password in the db: block",
 		},
 		{
 			sqlState: "28000",
 			cause: `the server refused user "postg" on database "orders_db": the user does not exist, may not log in, ` +
 				"or pg_hba.conf does not admit it from this machine",
-			fix: "Check username and database in the postgres: block, and the server's pg_hba.conf",
+			fix: "Check username and database in the db: block, and the server's pg_hba.conf",
 		},
 		{
 			sqlState: "3D000",
 			cause:    `database "orders_db" does not exist on the server`,
-			fix:      "Check database in the postgres: block",
+			fix:      "Check database in the db: block",
 		},
 		{
 			sqlState: "42501",
 			cause:    `user "postg" may not connect to database "orders_db" (no CONNECT privilege)`,
-			fix:      "Check database in the postgres: block, or grant the user CONNECT on it",
+			fix:      "Check database in the db: block, or grant the user CONNECT on it",
 		},
 		{
 			sqlState: "57P03",
@@ -129,7 +129,7 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 func TestDescribeConnectFailureNamesAServerThatRefusesTLS(t *testing.T) {
 	cause, fix := describeRealConnect(t, refusingServer(t, ""))
 	assert.Equal(t, "tls is enabled for this target, but the server does not accept encrypted connections", cause)
-	assert.Equal(t, "Enable SSL on the server, or set tls: enabled: false in the postgres: block", fix)
+	assert.Equal(t, "Enable SSL on the server, or set tls: enabled: false in the db: block", fix)
 }
 
 func TestDescribeConnectFailureNamesAClosedPort(t *testing.T) {
@@ -141,7 +141,7 @@ func TestDescribeConnectFailureNamesAClosedPort(t *testing.T) {
 
 	cause, fix := describeRealConnect(t, Target{Host: "127.0.0.1", Port: port, Username: "u", TLS: TLS{Disabled: true}})
 	assert.Equal(t, "nothing is accepting connections at 127.0.0.1:"+strconv.Itoa(port), cause)
-	assert.Equal(t, "Check port and host in the postgres: block, and that the database is running", fix)
+	assert.Equal(t, "Check port and host in the db: block, and that the database is running", fix)
 }
 
 func TestDescribeConnectFailurePrefersTheServersAnswerToARefusedAddress(t *testing.T) {
@@ -157,5 +157,5 @@ func TestDescribeConnectFailurePrefersTheServersAnswerToARefusedAddress(t *testi
 func TestDescribeConnectFailureFallsBackToTheAddress(t *testing.T) {
 	failure := DescribeConnectFailure(errors.New("unexpected EOF"), Target{Host: "db", Port: 8080})
 	assert.Equal(t, "the connection to db:8080 failed", failure.Cause)
-	assert.Equal(t, "Check host, port and tls in the postgres: block", failure.Fix)
+	assert.Equal(t, "Check host, port and tls in the db: block", failure.Fix)
 }
