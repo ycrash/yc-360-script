@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,8 @@ func TestPostgresValidateDefaults(t *testing.T) {
 }
 
 func TestPostgresValidateNormalization(t *testing.T) {
+	caFile := writeTestCA(t, t.TempDir())
+
 	p := &Postgres{
 		DBTarget: DBTarget{
 			ID:              "  orders-primary  ",
@@ -106,7 +109,7 @@ func TestPostgresValidateNormalization(t *testing.T) {
 			CaptureDuration: newDuration(2 * time.Minute),
 			TLS: &PostgresTLS{
 				VerifyServerCertificate: boolPtr(true),
-				CAFile:                  "  /etc/ycrash/ca.pem  ",
+				CAFile:                  "  " + caFile + "  ",
 				ServerName:              "  db-prod-01.internal  ",
 			},
 		},
@@ -119,7 +122,7 @@ func TestPostgresValidateNormalization(t *testing.T) {
 	assert.Equal(t, "db-prod-01.internal", p.Host)
 	assert.Equal(t, "orders_db", p.Database)
 	assert.Equal(t, "ycrash_monitor", p.Username)
-	assert.Equal(t, "/etc/ycrash/ca.pem", p.TLS.CAFile)
+	assert.Equal(t, caFile, p.TLS.CAFile)
 	assert.Equal(t, "db-prod-01.internal", p.TLS.ServerName)
 
 	assert.Equal(t, "  s3cr3t  ", p.Password)
@@ -773,15 +776,17 @@ func TestPostgresValidateTLS(t *testing.T) {
 	})
 
 	t.Run("verified against a CA file, under a name of its own", func(t *testing.T) {
+		caFile := writeTestCA(t, t.TempDir())
+
 		p, warnings, err := validate(t, &PostgresTLS{
 			Enabled: boolPtr(true), VerifyServerCertificate: boolPtr(true),
-			CAFile: "/etc/ycrash/ca.pem", ServerName: "db-prod-01.internal",
+			CAFile: caFile, ServerName: "db-prod-01.internal",
 		})
 		require.NoError(t, err)
 		assert.Empty(t, warnings)
 
 		assert.True(t, p.TLSVerified())
-		assert.Equal(t, "/etc/ycrash/ca.pem", p.TLS.CAFile)
+		assert.Equal(t, caFile, p.TLS.CAFile)
 	})
 
 	t.Run("a server name without verification is only sent, and accepted", func(t *testing.T) {
@@ -825,6 +830,50 @@ func TestPostgresValidateTLS(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+func TestPostgresReadsTheCAFileAtStartup(t *testing.T) {
+	verified := func(caFile string) *Postgres {
+		p := validPostgres()
+		p.TLS = &PostgresTLS{VerifyServerCertificate: boolPtr(true), CAFile: caFile}
+
+		return p
+	}
+
+	t.Run("a relative path is resolved before the capture leaves this directory", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTestCA(t, dir)
+		t.Chdir(dir)
+
+		p := verified("ca.pem")
+
+		_, err := p.Validate()
+		require.NoError(t, err)
+
+		resolved, err := filepath.EvalSymlinks(p.TLS.CAFile)
+		require.NoError(t, err)
+
+		want, err := filepath.EvalSymlinks(filepath.Join(dir, "ca.pem"))
+		require.NoError(t, err)
+
+		assert.True(t, filepath.IsAbs(p.TLS.CAFile))
+		assert.Equal(t, want, resolved)
+	})
+
+	t.Run("a missing file is refused", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.pem")
+
+		_, err := verified(missing).Validate()
+		assert.ErrorContains(t, err, "postgres.tls.caFile: open "+missing)
+	})
+
+	t.Run("a file with no certificate is refused", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "key.pem")
+		require.NoError(t, os.WriteFile(path, []byte("not a certificate\n"), 0o600))
+
+		_, err := verified(path).Validate()
+		assert.ErrorContains(t, err, "postgres.tls.caFile: "+path+" holds no PEM certificate")
+	})
 }
 
 func TestPostgresValidateExplain(t *testing.T) {
