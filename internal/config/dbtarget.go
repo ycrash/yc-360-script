@@ -1,9 +1,11 @@
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -519,10 +521,40 @@ func (t *DBTarget) validateTLS(key string) (warnings []string, errs []error) {
 			"certificate; set verifyServerCertificate: true, or remove caFile", key))
 	}
 
+	// Read now, from the directory the agent started in: the capture connects from its
+	// own directory, and a bad file should fail validation, not the window.
+	if verified && t.TLS.CAFile != "" {
+		caFile, err := checkCAFile(t.TLS.CAFile)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s.tls.caFile: %w", key, err))
+		}
+
+		t.TLS.CAFile = caFile
+	}
+
 	t.TLS.Enabled = &enabled
 	t.TLS.VerifyServerCertificate = &verified
 
 	return warnings, errs
+}
+
+// checkCAFile is path made absolute, after reading it as PEM certificates.
+func checkCAFile(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path, err
+	}
+
+	pem, err := os.ReadFile(abs)
+	if err != nil {
+		return abs, err
+	}
+
+	if !x509.NewCertPool().AppendCertsFromPEM(pem) {
+		return abs, fmt.Errorf("%s holds no PEM certificate", abs)
+	}
+
+	return abs, nil
 }
 
 // agentOnDBHostWarning is said whenever the declaration is made.
