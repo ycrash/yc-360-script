@@ -197,29 +197,56 @@ func TestConfig(t *testing.T) {
 	})
 }
 
-func TestParseFlagsRefusesADatabasesList(t *testing.T) {
+func TestParseFlagsRefusesADatabaseWrittenOutsideOptionsDB(t *testing.T) {
 	tests := []struct {
-		name, doc, want string
+		name, doc, want, write string
 	}{
 		{
-			name: "at the top level",
-			doc:  "version: \"1\"\ndatabases:\n  - engine: postgres\n    host: 127.0.0.1\noptions:\n  m3Frequency: 1m\n",
-			want: ": databases (line 2) is not a key the configuration file takes",
+			name:  "a databases: list at the top level",
+			doc:   "version: \"1\"\ndatabases:\n  - engine: postgres\n    host: 127.0.0.1\noptions:\n  m3Frequency: 1m\n",
+			want:  ": databases (line 2) is not a key the configuration file takes",
+			write: "write the database under options: as db:, a list of one target starting with - id:",
 		},
 		{
-			name: "under options",
-			doc:  "version: \"1\"\noptions:\n  m3Frequency: 1m\n  databases:\n    - engine: postgres\n      host: 127.0.0.1\n",
-			want: "options.databases (line 4) is not a key the configuration file takes",
+			name:  "a databases: list under options",
+			doc:   "version: \"1\"\noptions:\n  m3Frequency: 1m\n  databases:\n    - engine: postgres\n      host: 127.0.0.1\n",
+			want:  "options.databases (line 4) is not a key the configuration file takes",
+			write: "write the database under options: as db:",
 		},
 		{
-			name: "merged into options",
-			doc:  "version: \"1\"\nshared: &shared\n  databases:\n    - engine: postgres\noptions:\n  <<: *shared\n  m3Frequency: 1m\n",
-			want: "options.databases (line 3) is not a key the configuration file takes",
+			name:  "a databases: list merged into options",
+			doc:   "version: \"1\"\nshared: &shared\n  databases:\n    - engine: postgres\noptions:\n  <<: *shared\n  m3Frequency: 1m\n",
+			want:  "options.databases (line 3) is not a key the configuration file takes",
+			write: "write the database under options: as db:",
 		},
 		{
-			name: "merged into the top level",
-			doc:  "version: \"1\"\nshared: &shared\n  databases:\n    - engine: postgres\n<<: *shared\noptions:\n  m3Frequency: 1m\n",
-			want: ": databases (line 3) is not a key the configuration file takes",
+			name:  "a databases: list merged into the top level",
+			doc:   "version: \"1\"\nshared: &shared\n  databases:\n    - engine: postgres\n<<: *shared\noptions:\n  m3Frequency: 1m\n",
+			want:  ": databases (line 3) is not a key the configuration file takes",
+			write: "write the database under options: as db:",
+		},
+		{
+			name:  "a postgres: block under options",
+			doc:   "version: \"1\"\noptions:\n  postgres:\n    - id: orders\n      host: db\n",
+			want:  "options.postgres (line 3) is not a key the configuration file takes",
+			write: "write the target under options: as db:, with engine: postgres beside its other keys",
+		},
+		{
+			name:  "a mysql: block under options",
+			doc:   "version: \"1\"\noptions:\n  mysql:\n    - id: orders\n      host: db\n",
+			want:  "options.mysql (line 3) is not a key the configuration file takes",
+			write: "write the target under options: as db:, with engine: mysql beside its other keys",
+		},
+		{
+			name:  "a postgres: block at the top level",
+			doc:   "version: \"1\"\noptions:\n  k: test-key\npostgres:\n  host: db-prod-01.internal\n",
+			want:  ": postgres (line 4) is not a key the configuration file takes",
+			write: "with engine: postgres",
+		},
+		{
+			name: "a db: block at the top level",
+			doc:  "version: \"1\"\noptions:\n  k: test-key\ndb:\n  - id: orders\n    engine: postgres\n",
+			want: ": db (line 4) is at the top level of the configuration file - move it under options",
 		},
 	}
 
@@ -232,14 +259,15 @@ func TestParseFlagsRefusesADatabasesList(t *testing.T) {
 
 			err := ParseFlags([]string{"yc", "-c", path})
 
-			require.Error(t, err)
+			require.Error(t, err, "the run would otherwise have no database target, without a word")
 			assert.Contains(t, err.Error(), path)
 			assert.Contains(t, err.Error(), tt.want)
-			assert.Contains(t, err.Error(), "write the database as a postgres: or mysql: block under options:")
+			assert.Contains(t, err.Error(), tt.write)
+			assert.False(t, GlobalConfig.DBTargetConfigured())
 		})
 	}
 
-	t.Run("a postgres: block passes", func(t *testing.T) {
+	t.Run("a db: block passes", func(t *testing.T) {
 		withCleanGlobalConfig(t)
 
 		require.NoError(t, ParseFlags([]string{"yc", "-c", "testdata/postgres.yaml"}))

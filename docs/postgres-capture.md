@@ -1,19 +1,21 @@
 # PostgreSQL capture — setup
 
-A `postgres:` block under `options:` in the `-c` YAML file selects a database as
-a capture target. There is no CLI flag: presence of the block is the switch, and
-credentials never go on the command line because `ps -eLf` is captured into the
-same bundle.
+A `db:` block under `options:` in the `-c` YAML file selects a database as a
+capture target, and its `engine:` says which: `postgres` here, `mysql` for the
+MySQL capture (`docs/mysql-capture.md`). There is no CLI flag: presence of the
+block is the switch, and credentials never go on the command line because
+`ps -eLf` is captured into the same bundle.
 
 ```yaml
 options:
-  postgres:
+  db:
     - id: orders-primary
+      engine: postgres
       host: db.internal
       port: 5432
       database: orders_db
       username: yc_monitor
-      password: ${YC_PG_PASSWORD}
+      password: ${YC_ORDERS_DB_PASSWORD}
       tls:
         verifyServerCertificate: true
         caFile: /etc/ycrash/ca.pem
@@ -22,8 +24,13 @@ options:
       explain: logged
 ```
 
-`postgres:` is a list of targets, and it takes exactly one: a run captures one
-database. `id` names that target and is required. It takes ASCII letters,
+`db:` is a list of targets, and it takes exactly one: a run captures one
+database. `engine` is required and has no default: it decides the port, the
+defaults and the keys the entry takes, so a file without it is refused rather
+than read as one engine or the other. It takes `postgres` or `mysql`, the
+`engine=` every file this capture writes names; any other value, such as
+`oracle` or `postgresql`, is refused at startup with the engines this agent
+captures. `id` names that target and is required. It takes ASCII letters,
 digits, `-`, `_` and `.`, starts with a letter or a digit, and is at most 64
 characters long: `orders-primary` and `orders_db.eu-1` pass, while
 `orders primary` and `-orders` are refused with a message that names the
@@ -32,9 +39,13 @@ a capture writes*), and every request the capture sends to the yCrash server
 carries it as `target_id=`, its host files' and its closing call included.
 Monitoring names it on its samples and closing calls, and not on `top` and `df`
 (see *Monitoring a database with `-m3`*). A block written without the leading
-`- `, as the agent took it before, is refused with a message saying what to
-write, and so is an empty list or a list of two; to capture two databases, run
-the agent once for each.
+`- ` is refused with a message saying what to write, and so is an empty list or
+a list of two, which the message names by id and engine; to capture two
+databases, write a configuration file for each and run the agent once for each.
+
+The variable in `password: ${...}` is any environment variable of the agent's;
+`YC_ORDERS_DB_PASSWORD` is only an example. A name for each target keeps two
+installations that share one environment file apart.
 
 `port`, `database` and `tls` may be omitted; they default to `5432`,
 `postgres` and an encrypted connection whose certificate is not checked.
@@ -50,9 +61,10 @@ number of sessions: `pg_sessions.txt` is sampled every `15s` at most and holds
 up to 1,000 sessions and 5,000 locks each time. Each log-tail file still stops
 at 32 MB for the whole window.
 
-A key the block does not take is refused at startup with its line, inside `tls:`
-too, rather than ignored: a misspelled `verifyServerCertificate: true`, dropped,
-would run with the certificate unchecked.
+A key a postgres target does not take is refused at startup with its line,
+inside `tls:` too, rather than ignored: a misspelled
+`verifyServerCertificate: true`, dropped, would run with the certificate
+unchecked.
 
 Ctrl-C or `SIGTERM` ends the window early: each file closes with
 `status=cancelled` (`pg_errors.txt`, which has no header lines, simply ends) and
@@ -73,7 +85,7 @@ ERR  config file db.yaml is open to group or others (mode 0644). It holds the
 
 This holds whatever the password is, a `${VAR}` reference included: the file
 still carries the host, port, user name and TLS file paths. It applies only to a
-file with a `postgres:` block, so an application capture's configuration keeps
+file with a `db:` block, so an application capture's configuration keeps
 whatever mode it has. Windows files have no such mode bits, and there the file is
 not checked. Each account that runs the agent needs a copy of its own.
 
@@ -247,7 +259,7 @@ settings to check, and ends with the driver's own error after `Details:`:
 
 ```
 ERR PostgreSQL connection failed: nothing is accepting connections at localhost:5433.
-    Check port and host in the postgres: block, and that the database is running.
+    Check port and host in the db: block, and that the database is running.
     No database data was captured. Details: failed to connect to `user=yc_monitor
     database=orders`: 127.0.0.1:5433 (localhost): dial error: dial tcp
     127.0.0.1:5433: connect: connection refused
@@ -305,7 +317,7 @@ A configured block makes the run a database capture and nothing else. Passing an
 application target alongside it is refused before anything is captured:
 
 ```
-ERR  A postgres: or mysql: block and an application target can not run together -
+ERR  A db: block and an application target can not run together -
      the database capture is a separate run. Use a configuration file with no
      database block for the application capture, or drop -p/-port and
      processTokens for the database capture.
@@ -318,30 +330,28 @@ with `processTokens` set.
 already uses.** Give the database capture a file of its own:
 
 ```sh
-./yc -c app.yaml -p 4821 -s <server> -k <key>   # application capture, no postgres: block
-./yc -c db.yaml -s <server> -k <key>            # database capture, postgres: block, no PID
+./yc -c app.yaml -p 4821 -s <server> -k <key>   # application capture, no db: block
+./yc -c db.yaml -s <server> -k <key>            # database capture, db: block, no PID
 ./yc -c db.yaml -m3 -s <server> -k <key>        # database monitoring, the same block on a loop
 ```
 
 The third is the one combination with `-m3` that is allowed: the block and **no**
 application target. That is database monitoring, described in the next section.
 
-Two things worth knowing before you plan a rollout:
+**A database written anywhere else is refused.** The file takes a database only
+as a `db:` block under `options:`. A key the file does not take would otherwise
+be dropped without a word, leaving the run with no database, so the agent stops
+at startup with its line and what to write instead:
 
-- **A mis-nested block is silent when an application target is present.** The
-  block belongs under `options:`; at the top level of the file it decodes to
-  nothing. On a database-only run that is loud — the run has no target left and
-  stops with `No target given, so there is nothing to capture`. Alongside `-p`
-  it is not: the run has a target, so it proceeds and simply captures no
-  database. Check the nesting.
-- **A `databases:` list is refused.** The file takes a database only as a
-  `postgres:` or `mysql:` block under `options:`. A `databases:` key, at the top
-  level or under `options:`, would otherwise decode to nothing, so the agent
-  stops with its line and the block to write instead.
+- a `db:` block at the top level of the file, outside `options:`;
+- a `postgres:` or `mysql:` block, at the top level or under `options:`, the
+  form earlier versions read: move its keys under `db:` and add `engine:`;
+- a `databases:` list, at the top level or under `options:`.
 
 ## Monitoring a database with `-m3`
 
-`-m3` with a `postgres:` block and no application target monitors the database:
+`-m3` with a `db:` block whose engine is `postgres`, and no application target,
+monitors the database:
 each M3 cycle takes one small sample of it and sends it to the yCrash server.
 The block is the one a one-shot capture reads, and it is checked the same way,
 `captureDuration` included, so one file serves both:
@@ -349,12 +359,13 @@ The block is the one a one-shot capture reads, and it is checked the same way,
 ```yaml
 options:
   m3Frequency: 1m
-  postgres:
+  db:
     - id: orders-primary
+      engine: postgres
       host: db.internal
       database: orders_db
       username: yc_monitor
-      password: ${YC_PG_PASSWORD}
+      password: ${YC_ORDERS_DB_PASSWORD}
       captureDuration: 120s
 ```
 
@@ -366,14 +377,14 @@ options:
 first cycle starts at the next whole second after the agent starts, and each
 later one a whole number of periods after it, however long the cycle before
 took. The default, `3m`, is the one application monitoring uses, where the agent
-instead waits `m3Frequency` after each cycle ends. With a `postgres:` block the
-value must be at least `40s` and a whole number of seconds; any other is refused
-at startup:
+instead waits `m3Frequency` after each cycle ends. With a `db:` target the value
+must be at least `40s` and a whole number of seconds; any other is refused at
+startup:
 
 ```
-ERR  20s is too short an m3Frequency for database monitoring. With a postgres:
-     block it must be at least 40s, and 1m is recommended: set m3Frequency: 1m in
-     the configuration file.
+ERR  20s is too short an m3Frequency for database monitoring. With a db: target
+     it must be at least 40s, and 1m is recommended: set m3Frequency: 1m in the
+     configuration file.
 ```
 
 **A cycle still running at the next one's time skips it.** A cycle starts only
@@ -1625,7 +1636,7 @@ One database capture per run, and one runner per database. Nothing enforces
 this: N hosts each invoking a capture against the same database give that
 database N concurrent samplers during an incident, which is when it can least
 afford them. Nominate one runner — the database host, or one host that can reach
-it — and keep the `postgres:` block in that host's configuration file and
+it — and keep the `db:` block in that host's configuration file and
 nowhere else.
 
 Sharing one configuration file across N hosts running `-m3` is the way this

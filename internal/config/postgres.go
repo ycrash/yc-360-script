@@ -6,12 +6,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
-// Postgres is a PostgreSQL capture target and the window it is sampled over. In the
-// file, postgres: is a list of targets with one entry.
+// Postgres is a PostgreSQL capture target and the window it is sampled over: a db:
+// entry with engine: postgres.
 type Postgres struct {
 	DBTarget `yaml:",inline"`
 
@@ -19,17 +17,6 @@ type Postgres struct {
 	// unknown key would otherwise be dropped without a word, turning
 	// sslmode: verify-full into an unverified connection.
 	SSLMode string `yaml:"sslmode"`
-}
-
-// postgresKey is the block's key, which starts every message about it.
-const postgresKey = "postgres"
-
-// UnmarshalYAML reads postgres: as a list of targets. Any other shape still decodes,
-// so that Validate can say what to write instead.
-func (p *Postgres) UnmarshalYAML(value *yaml.Node) error {
-	type target Postgres // no methods, so decoding an entry does not come back here
-
-	return p.decodeTargetList(postgresKey, value, (*target)(p))
 }
 
 // PostgresTLS is the tls: block, the same for every engine.
@@ -98,19 +85,15 @@ func (p *Postgres) ValidateFor(onlyCapture bool) (warnings []string, err error) 
 		return nil, nil
 	}
 
-	if err := p.decodeErr(); err != nil {
-		return nil, err
-	}
-
 	p.trim()
 	p.SSLMode = strings.ToLower(strings.TrimSpace(p.SSLMode))
 
 	var errs []error
 
-	errs = append(errs, p.expandPassword(postgresKey)...)
+	errs = append(errs, p.expandPassword(dbKey)...)
 
 	if p.isZero() {
-		return nil, emptyBlockError(postgresKey)
+		return nil, emptyBlockError(dbKey)
 	}
 
 	if p.Port == 0 {
@@ -120,25 +103,25 @@ func (p *Postgres) ValidateFor(onlyCapture bool) (warnings []string, err error) 
 		p.Database = DefaultPostgresDatabase
 
 		warnings = append(warnings, fmt.Sprintf(
-			"postgres.database not set - defaulting to %q. Table health covers only the connected "+
+			"db.database not set - defaulting to %q. Table health covers only the connected "+
 				"database, and query statistics require connecting to a database where "+
 				"pg_stat_statements is installed - name the application database to capture both.",
 			DefaultPostgresDatabase,
 		))
 	}
 
-	windowWarnings, windowErrs := p.validateWindow(postgresKey, "pg_sessions.txt", onlyCapture)
+	windowWarnings, windowErrs := p.validateWindow(dbKey, "pg_sessions.txt", onlyCapture)
 	warnings = append(warnings, windowWarnings...)
 	errs = append(errs, windowErrs...)
 
-	errs = append(errs, p.validateIdentity(postgresKey)...)
+	errs = append(errs, p.validateIdentity(dbKey)...)
 
 	if p.SSLMode != "" {
-		errs = append(errs, fmt.Errorf("postgres.sslmode is no longer accepted - use the tls: block: %s",
+		errs = append(errs, fmt.Errorf("db.sslmode is no longer accepted - use the tls: block: %s",
 			sslModeReplacement(p.SSLMode)))
 	}
 
-	tlsWarnings, tlsErrs := p.validateTLS(postgresKey)
+	tlsWarnings, tlsErrs := p.validateTLS(dbKey)
 	warnings = append(warnings, tlsWarnings...)
 	errs = append(errs, tlsErrs...)
 
@@ -148,21 +131,21 @@ func (p *Postgres) ValidateFor(onlyCapture bool) (warnings []string, err error) 
 
 	case slices.Contains(explainBooleans, p.Explain):
 		errs = append(errs, fmt.Errorf(
-			"postgres.explain is %q - it takes %q or %q; omit the key to capture no plans",
+			"db.explain is %q - it takes %q or %q; omit the key to capture no plans",
 			p.Explain, ExplainLogged, ExplainAll))
 
 	case !slices.Contains(postgresExplainModes, p.Explain):
-		errs = append(errs, fmt.Errorf("postgres.explain %q is invalid (valid values: %s)",
+		errs = append(errs, fmt.Errorf("db.explain %q is invalid (valid values: %s)",
 			p.Explain, strings.Join(postgresExplainModes, ", ")))
 
 	case p.Explain == ExplainAll:
-		warnings = append(warnings, "postgres.explain=all - captured query text, with the "+
+		warnings = append(warnings, "db.explain=all - captured query text, with the "+
 			"parameter values the server logged, will be submitted back to the database as "+
 			"EXPLAIN statements; the plans written to the bundle have their literal values replaced.")
 	}
 
 	if p.AgentOnDBHost {
-		warnings = append(warnings, agentOnDBHostWarning(postgresKey))
+		warnings = append(warnings, agentOnDBHostWarning(dbKey))
 	}
 
 	return warnings, errors.Join(errs...)

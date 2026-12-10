@@ -133,7 +133,7 @@ func TestOnDemandTLSBlockEncryptsAndChecksAsConfigured(t *testing.T) {
 		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
-		assert.Contains(t, res.Console, "postgres.tls.enabled=false - the connection will not be encrypted", "the console")
+		assert.Contains(t, res.Console, "db.tls.enabled=false - the connection will not be encrypted", "the console")
 
 		meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))
 		for _, row := range []string{"target_sslmode,disable\n", "target_tls_enabled,false\n"} {

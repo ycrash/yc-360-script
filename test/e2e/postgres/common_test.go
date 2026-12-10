@@ -242,8 +242,9 @@ func writeConfig(t *testing.T, dir string, c configFile, options ...string) stri
 		b.WriteString("  " + option + "\n")
 	}
 
-	fmt.Fprintf(&b, `  postgres:
+	fmt.Fprintf(&b, `  db:
     - id: %s
+      engine: postgres
       host: %s
       port: %d
       database: %s

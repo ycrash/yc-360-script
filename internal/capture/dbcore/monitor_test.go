@@ -258,12 +258,12 @@ func TestMonitorReportsARefusalOnlyWhenItIsNewOrChanges(t *testing.T) {
 
 func TestConnectReportMessageStartsWithTheFullCapturesSummary(t *testing.T) {
 	report := ConnectReport{
-		ConnectFailure: ConnectFailure{Cause: "nothing is accepting connections at db:5432", Fix: "Check port in the postgres: block"},
+		ConnectFailure: ConnectFailure{Cause: "nothing is accepting connections at db:5432", Fix: "Check port in the db: block"},
 		Detail:         "dial tcp: connection refused",
 	}
 
 	assert.Equal(t, "PostgreSQL connection failed: nothing is accepting connections at db:5432. "+
-		"Check port in the postgres: block. Each cycle tries again; this is shown again only if the error changes. "+
+		"Check port in the db: block. Each cycle tries again; this is shown again only if the error changes. "+
 		"Details: dial tcp: connection refused", report.Message("PostgreSQL"))
 }
 

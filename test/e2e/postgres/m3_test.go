@@ -242,7 +242,7 @@ func TestM3SendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 		}
 	}
 
-	assert.Contains(t, res.Console, "Running M3 mode: database monitoring (postgres: block, no application target)",
+	assert.Contains(t, res.Console, "Running M3 mode: database monitoring (db: engine postgres, no application target)",
 		"the console")
 	assert.Contains(t, res.Console, "pg_m3.txt: target_id="+targetID+" status=complete", "the console")
 	assert.GreaterOrEqual(t, len(harness.RequestsTo(srv, fakeserver.M3Fin)), 2, "requests to /m3-fin")

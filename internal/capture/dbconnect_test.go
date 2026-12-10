@@ -150,7 +150,7 @@ func TestPostgresCaptureRunStatesTheRefusalBeforeTheHostLines(t *testing.T) {
 
 	address := "127.0.0.1:" + strconv.Itoa(target.Port)
 	assert.True(t, strings.HasPrefix(failures[0].Message, "PostgreSQL connection failed: nothing is accepting "+
-		"connections at "+address+". Check port and host in the postgres: block, and that the database is running. "+
+		"connections at "+address+". Check port and host in the db: block, and that the database is running. "+
 		"No database data was captured. Details: failed to connect to `user=ycrash_monitor database=orders_db`"),
 		failures[0].Message)
 	assert.NotContains(t, failures[0].Message, pgTestPassword)
@@ -158,7 +158,7 @@ func TestPostgresCaptureRunStatesTheRefusalBeforeTheHostLines(t *testing.T) {
 	hint := entriesContaining(entries, "Host capture: ")
 	require.Len(t, hint, 1)
 	assert.Equal(t, "Host capture: the agent could not connect to the database to check (see the connection error "+
-		"above); if the database is down and runs on this machine, set agentOnDbHost: true in the postgres: block "+
+		"above); if the database is down and runs on this machine, set agentOnDbHost: true in the db: block "+
 		"to capture host data anyway", hint[0].Message)
 
 	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "Host capture skipped"),
@@ -181,11 +181,11 @@ func TestTheHostHintAfterAPartialConnectDoesNotCallTheDatabaseDown(t *testing.T)
 		hint      string
 	}{
 		{false, "Host capture: the agent could not connect to the database to check (see the connection error " +
-			"above); if the database is down and runs on this machine, set agentOnDbHost: true in the postgres: " +
+			"above); if the database is down and runs on this machine, set agentOnDbHost: true in the db: " +
 			"block to capture host data anyway"},
 		{true, "Host capture: the connection this check runs on failed, though others opened (see the warning " +
 			"above); run the capture again once it can connect, or, if the database runs on this machine, set " +
-			"agentOnDbHost: true in the postgres: block to capture host data anyway"},
+			"agentOnDbHost: true in the db: block to capture host data anyway"},
 	} {
 		logs := captureLogOutput(t)
 
@@ -314,7 +314,7 @@ func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
 	require.Len(t, failures, 1)
 	assert.Equal(t, "error", failures[0].Level)
 	assert.True(t, strings.HasPrefix(failures[0].Message, "MySQL connection failed: nothing is accepting connections at "+
-		"127.0.0.1:"+strconv.Itoa(port)+". Check port and host in the mysql: block, and that the database is running. "+
+		"127.0.0.1:"+strconv.Itoa(port)+". Check port and host in the db: block, and that the database is running. "+
 		"No database data was captured. Details: "), failures[0].Message)
 	assert.NotContains(t, failures[0].Message, "s3cr3t-do-not-log")
 }

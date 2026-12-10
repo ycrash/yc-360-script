@@ -138,11 +138,6 @@ func validate() error {
 		}
 	}
 
-	if config.GlobalConfig.Postgres.IsConfigured() && config.GlobalConfig.MySQL.IsConfigured() {
-		logger.Error().Msgf("%v", config.ErrBothDatabaseTargets)
-		return ErrInvalidArgumentCantContinue
-	}
-
 	if config.GlobalConfig.DBTargetConfigured() {
 		// Only a database block's config file holds credentials.
 		if err := config.CheckConfigFilePermissions(config.GlobalConfig.ConfigPath); err != nil {
@@ -162,7 +157,7 @@ func validate() error {
 		}
 
 		if err != nil {
-			logger.Error().Msgf("invalid postgres configuration: %v", err)
+			logger.Error().Msgf("invalid db configuration: %v", err)
 			return ErrInvalidArgumentCantContinue
 		}
 	}
@@ -175,7 +170,7 @@ func validate() error {
 		}
 
 		if err != nil {
-			logger.Error().Msgf("invalid mysql configuration: %v", err)
+			logger.Error().Msgf("invalid db configuration: %v", err)
 			return ErrInvalidArgumentCantContinue
 		}
 	}
@@ -248,13 +243,13 @@ func validateM3() error {
 	if config.GlobalConfig.M3Frequency.Duration() <= 0 {
 		return invalidArg("%s is not a valid m3Frequency. It must be greater than zero, for example -m3Frequency 3m (the default).", config.GlobalConfig.M3Frequency.Duration())
 	}
-	// agent.Run refuses a mysql: block under -m3, so the minimum is checked for postgres: alone.
+	// agent.Run refuses engine: mysql under -m3, so the minimum is checked for a postgres target alone.
 	if config.GlobalConfig.Postgres.IsConfigured() && config.GlobalConfig.M3Frequency.Duration() < config.MinDatabaseM3Frequency {
-		return invalidArg("%s is too short an m3Frequency for database monitoring. With a postgres: block it must be at least %s, and 1m is recommended: set m3Frequency: 1m in the configuration file.", config.GlobalConfig.M3Frequency.Duration(), config.MinDatabaseM3Frequency)
+		return invalidArg("%s is too short an m3Frequency for database monitoring. With a db: target it must be at least %s, and 1m is recommended: set m3Frequency: 1m in the configuration file.", config.GlobalConfig.M3Frequency.Duration(), config.MinDatabaseM3Frequency)
 	}
 	// Each database cycle's requests carry its start to the second, so every start must fall on one.
 	if config.GlobalConfig.Postgres.IsConfigured() && config.GlobalConfig.M3Frequency.Duration()%time.Second != 0 {
-		return invalidArg("%s is not a whole number of seconds. With a postgres: block each cycle starts on a whole second, so m3Frequency must be whole seconds: set m3Frequency: 1m in the configuration file.", config.GlobalConfig.M3Frequency.Duration())
+		return invalidArg("%s is not a whole number of seconds. With a db: target each cycle starts on a whole second, so m3Frequency must be whole seconds: set m3Frequency: 1m in the configuration file.", config.GlobalConfig.M3Frequency.Duration())
 	}
 	return nil
 }

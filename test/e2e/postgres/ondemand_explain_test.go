@@ -15,7 +15,7 @@ import (
 )
 
 // explainWarning is what the agent says at startup under explain: all.
-const explainWarning = "postgres.explain=all - captured query text, with the parameter values the server logged, " +
+const explainWarning = "db.explain=all - captured query text, with the parameter values the server logged, " +
 	"will be submitted back to the database as EXPLAIN statements"
 
 func TestOnDemandPlansAUserAsksForArriveWithTheirValuesReplaced(t *testing.T) {

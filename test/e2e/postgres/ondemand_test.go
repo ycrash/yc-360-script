@@ -33,7 +33,7 @@ func TestOnDemandFromAnotherMachineUploadsEveryFile(t *testing.T) {
 	res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console, "Running database-only capture (no PID; postgres: block configured)", "the console")
+	assert.Contains(t, res.Console, "Running database-only capture (no PID; db: engine postgres)", "the console")
 	assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 	requireSummaries(t, res.Console)
 	// In a container of its own the agent cannot see the database's processes, and says it cannot tell.

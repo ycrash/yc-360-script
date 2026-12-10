@@ -35,7 +35,7 @@ func TestOnDemandPortNothingListensOnIsExplainedAndTheCaptureStillSent(t *testin
 	// where no echo reply comes back, as on GitHub's runners, ping waits 10s after its sixth.
 	assert.Less(t, time.Since(started), 30*time.Second, "the run's time, against the 30s window")
 	requireConnectionError(t, res.Console, fmt.Sprintf("nothing is accepting connections at 127.0.0.1:%d. "+
-		"Check port and host in the postgres: block, and that the database is running.", port))
+		"Check port and host in the db: block, and that the database is running.", port))
 
 	// Every file is still sent, and says why it holds no reading. ping.out checks the
 	// internet, not the database, and is sent only where a ping gets a reply.
@@ -105,7 +105,7 @@ func TestOnDemandConnectionMistakesAreExplained(t *testing.T) {
 		{
 			name:   "a host name that does not resolve",
 			config: configFile{host: "no-such-host.invalid", port: 5432},
-			want:   `the host name "no-such-host.invalid" could not be resolved. Check host in the postgres: block.`,
+			want:   `the host name "no-such-host.invalid" could not be resolved. Check host in the db: block.`,
 		},
 		{
 			name:   "a server that never answers",

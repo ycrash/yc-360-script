@@ -1,18 +1,19 @@
 # MySQL capture — setup
 
-A `mysql:` block under `options:` in the `-c` YAML file selects a MySQL server as
-a capture target. It works as the `postgres:` block does (see
-`postgres-capture.md`): there is no CLI flag, presence of the block is the
-switch, and credentials never go on the command line.
+A `db:` block under `options:` in the `-c` YAML file with `engine: mysql`
+selects a MySQL server as a capture target. It works as it does with
+`engine: postgres` (see `postgres-capture.md`): there is no CLI flag, presence
+of the block is the switch, and credentials never go on the command line.
 
 ```yaml
 options:
-  mysql:
+  db:
     - id: orders-primary
+      engine: mysql
       host: db.internal
       port: 3306
       username: yc_monitor
-      password: ${YC_MYSQL_PASSWORD}
+      password: ${YC_ORDERS_DB_PASSWORD}
       tls:
         verifyServerCertificate: true
         caFile: /etc/ycrash/ca.pem
@@ -27,10 +28,10 @@ connects, with MariaDB's names for the same session bounds, and writes
 server refused or lacks. Read nothing else in such a bundle as a MySQL
 server's: version checks take MariaDB's numbers for MySQL's.
 
-`mysql:` is a list of targets and takes exactly one, with a required `id` under
-the same rule, as `postgres:` does, and every request the capture sends to the
-yCrash server carries it as `target_id=`. A file may hold a `postgres:` block or
-a `mysql:` block, never both: a run captures one database.
+`db:` is a list of targets and takes exactly one, with a required `engine` and
+a required `id` under the same rules as for PostgreSQL, and every request the
+capture sends to the yCrash server carries the `id` as `target_id=`. A run
+captures one database.
 
 `port` defaults to `3306` and `tls` to an encrypted connection whose
 certificate is not checked. `captureDuration` is required and capped at `2h`,
@@ -38,8 +39,8 @@ or at `24h` with `-onlyCapture`; `frequency` defaults to `5m`, is floored at
 `5s`, and gives the three speeds the same way (fast at most 15s, expensive at
 least 5m).
 
-A key the block does not take is refused at startup with its line, inside `tls:`
-too, as for `postgres:`. Ctrl-C or `SIGTERM` ends the window early as it does
+A key a mysql target does not take is refused at startup with its line, inside
+`tls:` too, as for PostgreSQL; `sslmode` is one. Ctrl-C or `SIGTERM` ends the window early as it does
 there: each file closes with `status=cancelled` and is uploaded, and a second
 signal exits at once.
 
@@ -50,16 +51,16 @@ default schema, and the role must be allowed to use it: a name it may not use
 refuses the connection (`Error 1044`), and every file records
 `connect_failed`.
 
-`password` takes `${NAME}` references, as for `postgres:`: each is replaced
+`password` takes `${NAME}` references, as for PostgreSQL: each is replaced
 at startup with that environment variable's value, and one that is unset or
 empty is refused. Only the braced form is read: `$NAME` is sent as written, as
 part of the password.
 
-The `-c` file must be readable by its owner alone, as for `postgres:`.
+The `-c` file must be readable by its owner alone, as for PostgreSQL.
 
 ### `tls`
 
-The same block as `postgres:`, mapped to the MySQL driver:
+The same block as for PostgreSQL, mapped to the MySQL driver:
 
 | `tls:` | Connection |
 |---|---|
@@ -131,7 +132,7 @@ they are filed under it, the connection's default.
 
 ### `agentOnDbHost`
 
-As for `postgres:`. The measurement it stands in for: a `mysqld` or `mariadbd`
+As for PostgreSQL. The measurement it stands in for: a `mysqld` or `mariadbd`
 process on this machine that started when the connected server says it did
 (`now - Uptime`, within 2s; `agent_on_db_host_by=process_start_time`). Or one
 that is older than the server while its threads are not
@@ -144,7 +145,7 @@ server container's process table (`--pid=container:<name>`) can say yes.
 
 ## When the agent cannot connect
 
-As for `postgres:`: one console line per refusal, naming the likely cause and
+As for PostgreSQL: one console line per refusal, naming the likely cause and
 the settings to check, ending with the driver's error after `Details:`. It is an
 error when no connection opened and a warning when only some did. The
 network causes (a closed port, a name that does not resolve, no answer within
@@ -174,15 +175,11 @@ server's answer.
 
 ## A database capture is its own run
 
-As for `postgres:`, except for `-m3`: database monitoring covers PostgreSQL only
-for now, so the agent refuses a `mysql:` block under `-m3` at startup.
+As for PostgreSQL, except for `-m3`: database monitoring covers PostgreSQL only
+for now, so the agent refuses `engine: mysql` under `-m3` at startup.
 
-**A mis-nested block is silent when an application target is present.** The
-block belongs under `options:`; at the top level of the file it decodes to
-nothing. On a database-only run that is loud - the run has no target left and
-stops with `No target given, so there is nothing to capture`. Alongside `-p` it
-is not: the run has a target, so it proceeds and captures no database. Check
-the nesting.
+A `db:` block outside `options:`, or a `mysql:` block, the form earlier versions
+read, is refused at startup with its line and what to write instead.
 
 ## Which role to use
 
@@ -311,7 +308,7 @@ At the expensive speed:
   ask for fresh ones, which would open every table.
 
 Every sample block of a periodic file carries the same two header lines as the
-`postgres:` files (`capture_id`, `target_id`, `engine=mysql`, `engine_version`,
+PostgreSQL files (`capture_id`, `target_id`, `engine=mysql`, `engine_version`,
 then the sample line), with `db=` the connection's default schema.
 The three top-100 reads - `my_slow_queries.txt`, `my_table_stats.txt` and
 `my_storage.txt` - also say how many rows there were before the 100, as
@@ -445,7 +442,7 @@ data dictionary six times as error 3554 - `my_metadata.txt` at the start and
 
 ## A connection lost mid-capture
 
-As for `postgres:`, each connection is held for the whole window and never
+As for PostgreSQL, each connection is held for the whole window and never
 reconnected: a new one would restart every delta baseline under the same
 artifact. When the driver closes one, that connection's timeline stops at the
 sample that found out, and every file sampled on it closes with

@@ -12,7 +12,7 @@ import (
 )
 
 // declarationWarning starts the warning the agent prints whenever agentOnDbHost is set.
-const declarationWarning = "postgres.agentOnDbHost=true - this machine's process list, connection table, " +
+const declarationWarning = "db.agentOnDbHost=true - this machine's process list, connection table, " +
 	"kernel messages and kernel settings will be captured and filed under the database"
 
 func TestOnDemandDeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *testing.T) {

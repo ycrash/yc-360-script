@@ -192,7 +192,7 @@ func TestMySQLDoesNotRunUnderM3(t *testing.T) {
 	logger.Init("", 0, 0, "info")
 
 	assert.ErrorIs(t, checkM3DatabaseTarget(true, true), ErrMySQLM3,
-		"M3 monitors PostgreSQL only, so -m3 refuses a mysql: block")
+		"M3 monitors PostgreSQL only, so -m3 refuses engine: mysql")
 	assert.NoError(t, checkM3DatabaseTarget(false, true), "a one-shot MySQL capture")
-	assert.NoError(t, checkM3DatabaseTarget(true, false), "application M3, or a postgres: block under -m3")
+	assert.NoError(t, checkM3DatabaseTarget(true, false), "application M3, or engine: postgres under -m3")
 }

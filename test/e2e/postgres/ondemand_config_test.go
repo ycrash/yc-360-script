@@ -37,8 +37,9 @@ func TestOnDemandConfigOthersCanReadIsRefused(t *testing.T) {
 // goodConfig is a database config the agent accepts; each mistake changes one thing in it.
 const goodConfig = `version: "1"
 options:
-  postgres:
+  db:
     - id: e2e-db
+      engine: postgres
       host: 127.0.0.1
       port: 5432
       username: yc_monitor
@@ -67,90 +68,103 @@ func TestOnDemandConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 		{
 			name: "sslmode",
 			old:  "      tls:\n        enabled: false\n", new: "      sslmode: disable\n",
-			want: []string{"postgres.sslmode is no longer accepted - use the tls: block: sslmode: disable is tls: {enabled: false}"},
+			want: []string{"db.sslmode is no longer accepted - use the tls: block: sslmode: disable is tls: {enabled: false}"},
 		},
 		{
 			name: "a misspelled key",
 			old:  "captureDuration:", new: "captureDuraton:",
 			want: []string{
-				"postgres.captureDuraton (line ",
-				") is not a key postgres: takes - its keys are id, host, port, database, username, password, tls, captureDuration,",
+				"db.captureDuraton (line 12) is not a key a postgres target takes - its keys are " +
+					"engine, id, host, port, database, username, password, tls, captureDuration,",
 			},
 		},
 		{
 			name: "one target written without the list",
-			old:  "    - id: e2e-db\n      host: 127.0.0.1\n      port: 5432\n      username: yc_monitor\n      password: ${YC_PG_PASSWORD}\n      tls:\n        enabled: false\n      captureDuration: 30s\n",
-			new:  "    id: e2e-db\n    host: 127.0.0.1\n    port: 5432\n    username: yc_monitor\n    password: ${YC_PG_PASSWORD}\n    tls:\n      enabled: false\n    captureDuration: 30s\n",
-			want: []string{"postgres: is a list of targets - write this block as its one entry, starting with - id: <a name for this target>"},
+			old:  "    - id: e2e-db\n      engine: postgres\n      host: 127.0.0.1\n      port: 5432\n      username: yc_monitor\n      password: ${YC_PG_PASSWORD}\n      tls:\n        enabled: false\n      captureDuration: 30s\n",
+			new:  "    id: e2e-db\n    engine: postgres\n    host: 127.0.0.1\n    port: 5432\n    username: yc_monitor\n    password: ${YC_PG_PASSWORD}\n    tls:\n      enabled: false\n    captureDuration: 30s\n",
+			want: []string{"db: (line 4) is a list of targets - write the target as its one entry, starting with - id: <a name for this target>"},
 		},
 		{
 			name: "two targets",
-			old:  "  postgres:\n", new: "  postgres:\n    - id: e2e-db-replica\n      host: 127.0.0.2\n      username: yc_monitor\n      captureDuration: 30s\n",
-			want: []string{"postgres: lists 2 targets - a run captures one; run the agent once for each"},
+			old:  "  db:\n", new: "  db:\n    - id: e2e-db-replica\n      engine: mysql\n      host: 127.0.0.2\n      username: yc_monitor\n      captureDuration: 30s\n",
+			want: []string{"db: lists 2 targets (e2e-db-replica: mysql, e2e-db: postgres) - a run captures one; " +
+				"write a configuration file for each database and run the agent once for each"},
+		},
+		{
+			name: "no engine",
+			old:  "      engine: postgres\n", new: "",
+			want: []string{"db.engine is required - the database this target runs: postgres or mysql"},
+		},
+		{
+			name: "an engine this agent does not capture",
+			old:  "      engine: postgres\n", new: "      engine: oracle\n",
+			want: []string{`db.engine "oracle" (line 5) is not an engine this agent captures - it captures postgres and mysql`},
+		},
+		{
+			name: "a postgres: block, which db: replaced",
+			old:  "  db:\n    - id: e2e-db\n      engine: postgres\n", new: "  postgres:\n    - id: e2e-db\n",
+			want: []string{"options.postgres (line 3) is not a key the configuration file takes - " +
+				"write the target under options: as db:, with engine: postgres beside its other keys"},
 		},
 		{
 			name: "no id",
-			old:  "    - id: e2e-db\n      host:", new: "    - host:",
-			want: []string{"postgres.id is required - a name for this target, for example orders-primary"},
+			old:  "    - id: e2e-db\n      engine: postgres\n", new: "    - engine: postgres\n",
+			want: []string{"db.id is required - a name for this target, for example orders-primary"},
 		},
 		{
 			name: "no captureDuration",
 			old:  "      captureDuration: 30s\n", new: "",
-			want: []string{"postgres.captureDuration is required - how long to capture, for example 2m"},
+			want: []string{"db.captureDuration is required - how long to capture, for example 2m"},
 		},
 		{
 			name: "caFile without TLS",
 			old:  "        enabled: false\n", new: "        enabled: false\n        caFile: ca.crt\n",
-			want: []string{"postgres.tls.caFile and tls.serverName have no effect when tls.enabled is false - remove them, or enable TLS"},
+			want: []string{"db.tls.caFile and tls.serverName have no effect when tls.enabled is false - remove them, or enable TLS"},
 		},
 		{
 			name: "a databases list",
 			old:  "options:\n", new: "options:\n  databases: []\n",
-			want: []string{"options.databases (line 3) is not a key the configuration file takes - write the database as a postgres: or mysql: block under options:"},
+			want: []string{"options.databases (line 3) is not a key the configuration file takes - write the database under options: as db:"},
 		},
 		{
 			name: "a password variable that is not set",
 			old:  "password: ${YC_PG_PASSWORD}", new: "password: ${YC_PG_PASSWORD_NOT_SET}",
-			want: []string{"postgres.password references ${YC_PG_PASSWORD_NOT_SET}, which is not set in the environment"},
+			want: []string{"db.password references ${YC_PG_PASSWORD_NOT_SET}, which is not set in the environment"},
 		},
 		{
 			name: "explain: true",
 			old:  "      captureDuration: 30s\n", new: "      captureDuration: 30s\n      explain: true\n",
-			want: []string{`postgres.explain is "true" - it takes "logged" or "all"; omit the key to capture no plans`},
+			want: []string{`db.explain is "true" - it takes "logged" or "all"; omit the key to capture no plans`},
 		},
 		{
 			name: "the block at the top level, not under options:",
-			old:  "options:\n  postgres:\n", new: "postgres:\n",
-			want: []string{
-				"No target given, so there is nothing to capture.",
-				"configure a postgres: or mysql: block for a database capture",
-			},
-			afterStartup: true,
+			old:  "options:\n  db:\n", new: "db:\n",
+			want: []string{"db (line 2) is at the top level of the configuration file - move it under options"},
 		},
 		{
 			name:         "-p",
 			args:         []string{"-p", "1"},
-			want:         []string{"A postgres: or mysql: block and an application target can not run together - the database capture is a separate run."},
+			want:         []string{"A db: block and an application target can not run together - the database capture is a separate run."},
 			afterStartup: true,
 		},
 		{
 			name:         "-port",
 			args:         []string{"-port", apiPort},
-			want:         []string{"A postgres: or mysql: block and an application target can not run together - the database capture is a separate run."},
+			want:         []string{"A db: block and an application target can not run together - the database capture is a separate run."},
 			afterStartup: true,
 		},
 		{
 			name: "processTokens under -m3",
 			old:  "options:\n", new: "options:\n  processTokens: [java]\n",
 			args:         []string{"-m3"},
-			want:         []string{"A postgres: or mysql: block and an application target can not run together - the database capture is a separate run."},
+			want:         []string{"A db: block and an application target can not run together - the database capture is a separate run."},
 			afterStartup: true,
 		},
 		{
-			name: "a mysql block under -m3",
-			old:  "  postgres:\n", new: "  mysql:\n",
+			name: "engine: mysql under -m3",
+			old:  "      engine: postgres\n", new: "      engine: mysql\n",
 			args:         []string{"-m3"},
-			want:         []string{"A mysql: block can not run with -m3 - database monitoring covers PostgreSQL only for now."},
+			want:         []string{"A db: target with engine: mysql can not run with -m3 - database monitoring covers PostgreSQL only for now."},
 			afterStartup: true,
 		},
 	}

@@ -134,10 +134,10 @@ type Options struct {
 	NodejsDiagnosticWindow   Duration `yaml:"nodejsDiagnosticWindow" usage:"Node.js hook-mode Diagnostic Report capture window (1s-300s, default 30s)."`
 	NodejsMemoryProfile      bool     `yaml:"nodejsMemoryProfile" usage:"Enable the Node.js Memory Profile (dt=nodehp): which functions allocated the memory that is still alive, sampled over -nodejsDiagnosticWindow, without a heap dump. Default false — off in all modes including M3 incident FullCapture. When the window ends V8 runs one full garbage collection on the application's main thread; the pause grows with the live heap (about 0.1s at 80MB, about 1s at 1GB, occasionally several seconds)."`
 
-	Postgres *Postgres `yaml:"postgres"`
-
-	// MySQL is the mysql: block. A file may hold it or postgres:, never both.
-	MySQL *MySQL `yaml:"mysql"`
+	// Postgres and MySQL are the db: block's one target, whichever its engine: names;
+	// decodeDB fills them, so they are no keys of their own.
+	Postgres *Postgres `yaml:"-"`
+	MySQL    *MySQL    `yaml:"-"`
 }
 
 const (
@@ -400,12 +400,8 @@ func ParseFlags(args []string) error {
 		return wrapConfigDecodeError(GlobalConfig.ConfigPath, err)
 	}
 
-	if err = doc.Decode(&GlobalConfig); err != nil {
-		return wrapConfigDecodeError(GlobalConfig.ConfigPath, err)
-	}
-
-	if err = checkDatabasesList(&doc); err != nil {
-		return fmt.Errorf("invalid configuration file %s: %w", GlobalConfig.ConfigPath, err)
+	if err = decodeConfigFile(GlobalConfig.ConfigPath, &doc, &GlobalConfig); err != nil {
+		return err
 	}
 
 	return copyFlagsValue(&GlobalConfig.Options, result)
@@ -520,12 +516,6 @@ func registerFlags(flagSetName string) (*flag.FlagSet, map[int]interface{}) {
 		case HealthChecks:
 			// Ignore this due to nested structure, we don't support this via CLI for now.
 			continue
-		case *Postgres:
-			// Ignore this due to nested structure, we don't support this via CLI for now.
-			continue
-		case *MySQL:
-			// Nested, like postgres:.
-			continue
 		}
 		switch fieldType.Type.Kind() {
 		case reflect.Uint:
@@ -606,17 +596,9 @@ func EffectiveFlags() string {
 		}
 
 		// Skip nested structures not expressible as a single flag value.
-		switch v := curElem.Field(i).Interface().(type) {
+		switch curElem.Field(i).Interface().(type) {
 		case HealthChecks, []Command:
 			continue
-		case *Postgres:
-			if v == nil {
-				continue
-			}
-		case *MySQL:
-			if v == nil {
-				continue
-			}
 		}
 
 		origin := "set"
@@ -625,6 +607,11 @@ func EffectiveFlags() string {
 		}
 		entries = append(entries, fmt.Sprintf("%s: %s (%s)", name, formatFlagValue(name, curElem.Field(i)), origin))
 	}
+
+	if target := GlobalConfig.dbTargetString(); target != "" {
+		entries = append(entries, fmt.Sprintf("%s: %s (set)", dbKey, target))
+	}
+
 	return strings.Join(entries, ", ")
 }
 

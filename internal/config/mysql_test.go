@@ -15,7 +15,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 )
 
 func validMySQL() *MySQL {
@@ -49,7 +48,7 @@ func TestMySQLWindowCeilingFollowsOnlyCapture(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, MaxCaptureDuration, m.CaptureDuration.Duration(), "an uploading run keeps the shorter ceiling")
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "mysql.captureDuration 16h0m0s exceeds the 2h0m0s maximum")
+	assert.Contains(t, warnings[0], "db.captureDuration 16h0m0s exceeds the 2h0m0s maximum")
 
 	m = validMySQL()
 	m.CaptureDuration = newDuration(16 * time.Hour)
@@ -65,13 +64,13 @@ func TestMySQLExplainTakesOnlyAll(t *testing.T) {
 	m.Explain = "logged"
 
 	_, err := m.Validate()
-	assert.ErrorContains(t, err, `mysql.explain is "logged" - MySQL has no auto_explain`)
+	assert.ErrorContains(t, err, `db.explain is "logged" - MySQL has no auto_explain`)
 
 	m = validMySQL()
 	m.Explain = "true"
 
 	_, err = m.Validate()
-	assert.ErrorContains(t, err, `mysql.explain is "true" - it takes "all"`)
+	assert.ErrorContains(t, err, `db.explain is "true" - it takes "all"`)
 
 	m = validMySQL()
 	m.Explain = " ALL "
@@ -79,7 +78,7 @@ func TestMySQLExplainTakesOnlyAll(t *testing.T) {
 	warnings, err := m.Validate()
 	require.NoError(t, err)
 	assert.Equal(t, ExplainAll, m.ExplainMode())
-	assert.Contains(t, warnings[0], "mysql.explain=all - each statement's query_sample_text")
+	assert.Contains(t, warnings[0], "db.explain=all - each statement's query_sample_text")
 }
 
 func TestMySQLTargetIDRule(t *testing.T) {
@@ -87,7 +86,7 @@ func TestMySQLTargetIDRule(t *testing.T) {
 	m.ID = "orders primary"
 
 	_, err := m.Validate()
-	assert.ErrorContains(t, err, `mysql.id "orders primary" contains ' '`, "both engines share the id rule")
+	assert.ErrorContains(t, err, `db.id "orders primary" contains ' '`, "both engines share the id rule")
 }
 
 func TestMySQLMessagesNameTheirOwnBlock(t *testing.T) {
@@ -96,12 +95,12 @@ func TestMySQLMessagesNameTheirOwnBlock(t *testing.T) {
 	_, err := m.Validate()
 
 	for _, want := range []string{
-		"mysql.captureDuration is required",
-		"mysql.id is required",
-		"mysql.host is required",
-		"mysql.username is required",
-		"mysql.port 70000 is out of range",
-		"mysql.tls.caFile and tls.serverName have no effect",
+		"db.captureDuration is required",
+		"db.id is required",
+		"db.host is required",
+		"db.username is required",
+		"db.port 70000 is out of range",
+		"db.tls.caFile and tls.serverName have no effect",
 	} {
 		assert.ErrorContains(t, err, want)
 	}
@@ -118,92 +117,18 @@ func TestMySQLBookendWarningNamesItsFastFiles(t *testing.T) {
 	assert.Contains(t, warnings[0], "fast-speed files (my_sessions.txt, my_lock_waits.txt) are unaffected")
 }
 
-func TestMySQLIsAListOfOneTarget(t *testing.T) {
-	var options Options
-
-	require.NoError(t, yaml.Unmarshal([]byte("mysql:\n  - id: a\n    host: db\n    database: orders\n"), &options))
-	require.NotNil(t, options.MySQL)
-	assert.Equal(t, "db", options.MySQL.Host)
-	assert.Equal(t, "orders", options.MySQL.Database, "the embedded base decodes inline")
-
-	options = Options{}
-	require.NoError(t, yaml.Unmarshal([]byte("mysql:\n  host: db\n"), &options))
-
-	_, err := options.MySQL.Validate()
-	assert.ErrorContains(t, err, "mysql: is a list of targets")
-}
-
-func TestMySQLRefusesAKeyItDoesNotTake(t *testing.T) {
-	var options Options
-
-	require.NoError(t, yaml.Unmarshal([]byte(`mysql:
-  - id: a
-    host: db
-    username: u
-    captureDuraton: 2m
-    tls:
-      verifyServerCertifcate: true
-`), &options))
-
-	_, err := options.MySQL.Validate()
-	require.Error(t, err, "a dropped verifyServerCertificate: true would run unverified, without a word")
-	assert.ErrorContains(t, err, "mysql.captureDuraton (line 5) is not a key mysql: takes - its keys are "+
-		"id, host, port, database, username, password, tls, captureDuration, frequency, explain, agentOnDbHost")
-	assert.ErrorContains(t, err, "mysql.tls.verifyServerCertifcate (line 7) is not a key tls: takes - its keys are "+
-		"enabled, verifyServerCertificate, caFile, serverName")
-}
-
-func TestMySQLKeysMergedFromAnAnchorAreCheckedToo(t *testing.T) {
-	var doc struct {
-		Defaults map[string]any `yaml:"defaults"`
-		Options  Options        `yaml:"options"`
-	}
-
-	require.NoError(t, yaml.Unmarshal([]byte(`defaults:
-  tls: &tls
-    verifyServerCertificate: true
-  target: &target
-    username: u
-    captureDuration: 2m
-options:
-  mysql:
-    - <<: *target
-      id: a
-      host: db
-      tls: *tls
-`), &doc))
-
-	_, err := doc.Options.MySQL.Validate()
-	require.NoError(t, err, "a merge key and an alias are YAML, not keys of the block")
-	assert.True(t, doc.Options.MySQL.TLSVerified())
-
-	doc.Options = Options{}
-	require.NoError(t, yaml.Unmarshal([]byte(`defaults:
-  target: &target
-    username: u
-    captureDuration: 2m
-    tls: {verifyServerCertifcate: true}
-options:
-  mysql:
-    - <<: *target
-      id: a
-      host: db
-`), &doc))
-
-	_, err = doc.Options.MySQL.Validate()
-	assert.ErrorContains(t, err, "mysql.tls.verifyServerCertifcate (line 5) is not a key tls: takes")
-}
-
-func TestOneDatabaseTargetPerRun(t *testing.T) {
-	options := Options{Postgres: &Postgres{}, MySQL: &MySQL{}}
+func TestDBEngineIsTheConfiguredTargets(t *testing.T) {
+	options := Options{Postgres: &Postgres{}}
 
 	assert.True(t, options.DBTargetConfigured())
-	assert.Equal(t, "postgres", options.DBTargetKey())
+	assert.Equal(t, EnginePostgres, options.DBEngine())
 
 	options = Options{MySQL: &MySQL{}}
-	assert.Equal(t, "mysql", options.DBTargetKey())
+	assert.True(t, options.DBTargetConfigured())
+	assert.Equal(t, EngineMySQL, options.DBEngine())
 
 	assert.False(t, (&Options{}).DBTargetConfigured())
+	assert.Empty(t, (&Options{}).DBEngine())
 }
 
 func TestDBTargetIDIsTheConfiguredBlocksID(t *testing.T) {
@@ -220,14 +145,6 @@ func TestMySQLNeverPrintsItsPassword(t *testing.T) {
 		assert.NotContains(t, rendered, "s3cret")
 		assert.Contains(t, rendered, "password=<redacted>")
 	}
-}
-
-func TestMySQLBlockMustBeNestedUnderOptions(t *testing.T) {
-	c := decodeConfig(t, "version: \"1\"\noptions:\n  k: test-key\nmysql:\n  - id: orders\n    host: db-prod-02.internal\n")
-
-	assert.Nil(t, c.MySQL, "a top-level mysql: key decodes to nothing")
-	assert.False(t, c.DBTargetConfigured(), "so the run has no database target")
-	assert.Equal(t, "test-key", c.ApiKey)
 }
 
 func writeTestCA(t *testing.T, dir string) string {
@@ -287,7 +204,7 @@ func TestMySQLReadsTheCAFileAtStartup(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing.pem")
 
 		_, err := verified(missing).Validate()
-		assert.ErrorContains(t, err, "mysql.tls.caFile: open "+missing)
+		assert.ErrorContains(t, err, "db.tls.caFile: open "+missing)
 	})
 
 	t.Run("a file with no certificate is refused", func(t *testing.T) {
@@ -295,6 +212,6 @@ func TestMySQLReadsTheCAFileAtStartup(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte("not a certificate\n"), 0o600))
 
 		_, err := verified(path).Validate()
-		assert.ErrorContains(t, err, "mysql.tls.caFile: "+path+" holds no PEM certificate")
+		assert.ErrorContains(t, err, "db.tls.caFile: "+path+" holds no PEM certificate")
 	})
 }

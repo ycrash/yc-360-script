@@ -1,7 +1,8 @@
 version: "1"
 options:
-  postgres:
+  db:
     - id: qa-example-db
+      engine: postgres
       host: 127.0.0.1
       port: 15499
       database: postgres

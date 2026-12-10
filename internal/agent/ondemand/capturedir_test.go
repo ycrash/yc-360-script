@@ -136,7 +136,7 @@ func TestFullCaptureUnderM3RemovesOnlyADirectoryItCreated(t *testing.T) {
 	}
 }
 
-// captureUnreachableDatabase configures a one-second capture of a postgres: block whose
+// captureUnreachableDatabase configures a one-second capture of a postgres target whose
 // port nothing listens on, uploading to the fake server it returns.
 func captureUnreachableDatabase(t *testing.T, password string) *fakeserver.Server {
 	t.Helper()
