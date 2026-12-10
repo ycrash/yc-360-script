@@ -157,13 +157,13 @@ func TestProcessByTokenAlsoMatchesTheShellThatStartedTheAgent(t *testing.T) {
 		}
 	})
 
-	// jattach sends the shell SIGQUIT, which ends dash and bash but not busybox's sh, so
-	// the shell's end says nothing about the run: the test waits for the second
-	// capture's last upload, then for the shell.
+	// jattach sends the shell SIGQUIT, which ends dash and macOS's sh but not Linux's bash
+	// or busybox's sh, so the shell's end says nothing about the run: the test waits for
+	// the second capture's last upload, then for the shell.
 	harness.WaitUntil(t, harness.RunTimeout, "two captures, each to its agentlog", func() bool {
 		return harness.Uploads(srv, fakeserver.Receiver)["agentlog"] >= 2
 	})
-	shell.Wait(t, time.Minute)
+	shellEnd := shell.Wait(t, time.Minute)
 
 	got := captures(srv)
 	require.Len(t, got, 2, "captures, by ts")
@@ -183,7 +183,10 @@ func TestProcessByTokenAlsoMatchesTheShellThatStartedTheAgent(t *testing.T) {
 	for pid, c := range byPid {
 		assert.Equal(t, strconv.Itoa(readPid(filepath.Join(dir, "shell.pid"))), pid, "the other capture's processId, the shell's")
 		// The shell's open files are found as its application logs: yc's console among them.
-		assert.Positive(t, c.uploads()["applog"], "applog uploads of the shell's capture")
+		// A shell the SIGQUIT ended can be gone before its capture looks for them.
+		if shellEnd.ExitCode != -1 {
+			assert.Positive(t, c.uploads()["applog"], "applog uploads of the shell's capture")
+		}
 	}
 
 	harness.RequireNoViolations(t, srv)

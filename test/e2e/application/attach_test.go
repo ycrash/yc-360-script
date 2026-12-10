@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -38,7 +39,12 @@ func TestAttachDisabledJVMWarnsAndSendsWhatItCan(t *testing.T) {
 
 	td := string(harness.Body(t, srv, fakeserver.Receiver, "td"))
 	assert.NotRegexp(t, `Full thread dump \S`, td, "a thread dump in the td upload")
-	assert.Contains(t, td, "\ntop - ", "top -H in the td upload")
+	// macOS's top has no per-thread view: the agent sends top -l 1 -pid instead of top -H.
+	if runtime.GOOS == "darwin" {
+		assert.Contains(t, td, "\nProcesses: ", "top -pid in the td upload")
+	} else {
+		assert.Contains(t, td, "\ntop - ", "top -H in the td upload")
+	}
 
 	hdsub := string(harness.Body(t, srv, fakeserver.Receiver, "hdsub"))
 	assert.Contains(t, hdsub, "AttachNotSupportedException", "the hdsub upload")

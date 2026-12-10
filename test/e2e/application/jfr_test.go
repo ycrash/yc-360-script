@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -83,9 +84,13 @@ func TestJFRExcludeSensitiveDataCoversOnlyTheEnvironment(t *testing.T) {
 		jfr := requireJFR(t, srv, res.Console)
 		assert.Contains(t, string(jfr), inEnv, "the jfr upload")
 		assert.Contains(t, string(jfr), inProperty, "the jfr upload")
-		// jdk.SystemProcess records every command line on the machine, the agent's own key
-		// included.
-		assert.Contains(t, string(jfr), srv.APIKey(), "the jfr upload")
+		// jdk.SystemProcess records every process on the machine: on Linux by its command
+		// line, the agent's own key included, and on macOS by its program's path alone.
+		if runtime.GOOS == "darwin" {
+			assert.NotContains(t, string(jfr), srv.APIKey(), "the jfr upload")
+		} else {
+			assert.Contains(t, string(jfr), srv.APIKey(), "the jfr upload")
+		}
 		harness.RequireNoViolations(t, srv)
 	})
 
@@ -98,8 +103,8 @@ func TestJFRExcludeSensitiveDataCoversOnlyTheEnvironment(t *testing.T) {
 
 		jfr := requireJFR(t, srv, res.Console)
 		assert.Empty(t, uploadsHolding(t, srv, inEnv), "uploads holding the environment's value")
-		// A system property is not left out: the JVM's arguments and the command lines in
-		// the recording hold it, as do the system properties and ps.
+		// A system property is not left out: the JVM's arguments in the recording hold it,
+		// as do its command lines on Linux, the system properties and ps.
 		assert.Contains(t, string(jfr), inProperty, "the jfr upload")
 		assert.ElementsMatch(t, []string{"jfr", "hdsub", "ps"}, uploadsHolding(t, srv, inProperty), "uploads holding the property's value")
 		harness.RequireNoViolations(t, srv)

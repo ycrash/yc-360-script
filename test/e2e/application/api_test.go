@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -389,6 +390,12 @@ func TestAPIThatCannotListenKeepsRunning(t *testing.T) {
 
 	_, busyPort, _ := net.SplitHostPort(busy.Addr().String())
 
+	// The system's own words for EADDRNOTAVAIL.
+	notOnThisMachine := "bind: cannot assign requested address"
+	if runtime.GOOS == "darwin" {
+		notOnThisMachine = "bind: can't assign requested address"
+	}
+
 	cases := []struct {
 		name string
 		args []string
@@ -397,7 +404,7 @@ func TestAPIThatCannotListenKeepsRunning(t *testing.T) {
 		{"a port in use", []string{"-port", busyPort}, "bind: address already in use"},
 		// 192.0.2.1 is reserved for documentation, so it is on no machine.
 		{"an address not on this machine", []string{"-port", strconv.Itoa(harness.FreePort(t)), "-address", "192.0.2.1"},
-			"bind: cannot assign requested address"},
+			notOnThisMachine},
 	}
 
 	for _, tc := range cases {
