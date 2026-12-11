@@ -472,6 +472,26 @@ capture: every file as all three roles, and the staged cases. What differs from
   file's `up` and `down` saw the other's containers as orphans.
   `compose.mysql.yaml` now names its project `yc-mysql-matrix`.
 
+## Measured logs (`logshapes/`)
+
+Error logs as a server wrote them, read by the log tail's tests byte for byte
+(`.gitattributes` keeps their line endings). Every value in them was invented
+for the run that made them.
+
+- `8.0.27-deadlock-then-crash.log` - what a throwaway `mysql:8.0.27` at the
+  default verbosity, with `innodb_print_all_deadlocks=ON`, appended to its log
+  for a deadlock and then a crash during a query (`SIGSEGV` to the query's
+  thread), up to the restarted server's first lines. Measured on 2026-12-11.
+  Up to 8.0.30 the crash report opens with a time and no date
+  (`12:53:47 UTC - mysqld got signal 11 ;`), and none of its lines has the
+  error log's time form, so a deadlock report still open took the whole crash
+  report, its `Query (` line and the statement's values included.
+  `TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt` reads it in one
+  read. From 8.0.31 the first line has a date
+  (`2026-12-11T12:35:02Z UTC - mysqld got signal 11 ;`, measured on 8.0.46,
+  8.4.13 and 9.7.4); MySQL's source writes `exception 0x<code>` for the signal
+  on Windows.
+
 ## Goldens
 
 The byte-for-byte contract for every file the package writes, as a real server

@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,27 @@ UPDATE yc_app.orders SET status='a' WHERE id=2
 `
 
 const unrelatedEntry = "2026-10-27T13:30:00.000000Z 12 [Warning] [MY-013360] [Server] Plugin sha256_password reported: deprecated\n"
+
+// The report mysqld writes when it crashes, after its first line. The statement's
+// second line starts like a deadlock report at log_error_verbosity=2.
+const crashReportBody = `Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware.
+Thread pointer: 0x7fff7400bd90
+/usr/sbin/mysqld(handle_fatal_signal+0x32b) [0x5555566e469b]
+
+Trying to get some variables.
+Some pointers may be invalid and cause the dump to abort.
+Query (7fff74038c48): UPDATE yc_app.notes SET body = 'crash-planted-one
+TRANSACTION 9, ACTIVE crash-planted-two' WHERE id = 4532015112830366
+Connection ID (thread ID): 15
+Status: NOT_KILLED
+
+The manual page at http://dev.mysql.com/doc/mysql/en/crashing.html contains
+information that should help you find out what is causing the crash.
+`
+
+const restartEntry = "2026-12-11T12:53:56.187828Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.0.27) starting as process 1\n"
+
+var crashReportValues = []string{"crash-planted", "4532015112830366", "mysqld got", "Query (", "handle_fatal_signal", "TRANSACTION 9"}
 
 func deadlockLog(t *testing.T) (string, *fakeQuerier) {
 	t.Helper()
@@ -113,6 +135,119 @@ func TestDeadlocksFollowsARotatedLog(t *testing.T) {
 	assert.Contains(t, out.String(), "matched=2")
 	assert.Contains(t, out.String(), "TRANSACTION 2575")
 	assert.Contains(t, out.String(), "TRANSACTION 2582")
+}
+
+func TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt(t *testing.T) {
+	measured, err := os.ReadFile("testdata/logshapes/8.0.27-deadlock-then-crash.log")
+	require.NoError(t, err)
+
+	path, q := deadlockLog(t)
+	d := &Deadlocks{Interval: time.Minute}
+
+	var out bytes.Buffer
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
+
+	appendLog(t, path, string(measured))
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
+	assert.Contains(t, out.String(), "matched=1 redacted=24 ")
+	assert.Contains(t, out.String(), "UPDATE rev.acct SET v = <redacted> WHERE id = <redacted>\n")
+	assert.Contains(t, out.String(), " 4: len 8; hex <redacted>; asc <redacted>;;\n\nTRANSACTION 1818, ACTIVE 4 sec")
+	assert.True(t, strings.HasSuffix(out.String(), " 4: len 8; hex <redacted>; asc <redacted>;;\n"),
+		"the report ends at its last record field, before the crash report")
+
+	for _, text := range []string{"mysqld got signal", "Query (", "handle_fatal_signal", "rev-crash-quoted", "4532015112830366", "778899"} {
+		assert.NotContains(t, out.String(), text)
+	}
+}
+
+func TestDeadlocksEndAReportAtACrashReport(t *testing.T) {
+	for _, tt := range []struct {
+		name, report, firstLine, kept string
+	}{
+		{"an undated first line at verbosity 2", verbosity2Report, "12:53:47 UTC - mysqld got signal 11 ;", "TRANSACTION 2576, ACTIVE 2 sec"},
+		{"an undated first line at verbosity 3", verbosity3Report, "12:53:47 UTC - mysqld got signal 11 ;", "WE ROLL BACK TRANSACTION (1)"},
+		{"a dated first line", verbosity2Report, "2026-12-11T12:53:47Z UTC - mysqld got signal 11 ;", "TRANSACTION 2576, ACTIVE 2 sec"},
+		{"a Windows exception", verbosity2Report, "12:53:47 UTC - mysqld got exception 0xc0000005 ;", "TRANSACTION 2576, ACTIVE 2 sec"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path, q := deadlockLog(t)
+			d := &Deadlocks{Interval: time.Minute}
+
+			var out bytes.Buffer
+
+			require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
+
+			appendLog(t, path, tt.report+tt.firstLine+"\n"+crashReportBody+restartEntry)
+			out.Reset()
+
+			require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
+			assert.Contains(t, out.String(), "matched=1 ")
+			assert.Contains(t, out.String(), tt.kept)
+
+			for _, text := range crashReportValues {
+				assert.NotContains(t, out.String(), text)
+			}
+		})
+	}
+}
+
+func TestDeadlocksSkipACrashReportUntilTheServerLogsAgain(t *testing.T) {
+	path, q := deadlockLog(t)
+	d := &Deadlocks{Interval: time.Minute}
+
+	var out bytes.Buffer
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 4)))
+
+	appendLog(t, path, verbosity2Report)
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 4)))
+	assert.Contains(t, out.String(), "matched=1 ", "a read that ends at a line's end ends the report")
+
+	appendLog(t, path, "12:53:47 UTC - mysqld got signal 11 ;\n"+crashReportBody)
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(3, 4)))
+	assert.Contains(t, out.String(), "matched=0 ")
+
+	for _, text := range crashReportValues {
+		assert.NotContains(t, out.String(), text)
+	}
+
+	appendLog(t, path, restartEntry+verbosity2Report)
+	out.Reset()
+
+	require.NoError(t, d.WriteClosing(&out, testSample(4, 4)))
+	assert.Contains(t, out.String(), "matched=1 ", "the server logged again, so a report after it is read")
+	assert.Contains(t, out.String(), "TRANSACTION 2575, ACTIVE 3 sec")
+}
+
+func TestDeadlocksReadANewFilesReportAfterACrashReportInTheOldOne(t *testing.T) {
+	path, q := deadlockLog(t)
+	d := &Deadlocks{Interval: time.Minute}
+
+	var out bytes.Buffer
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 3)))
+
+	appendLog(t, path, "12:53:47 UTC - mysqld got signal 11 ;\n"+crashReportBody)
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 3)))
+	assert.Contains(t, out.String(), "matched=0 ")
+
+	require.NoError(t, os.Rename(path, path+".1"))
+	require.NoError(t, os.WriteFile(path, []byte(verbosity2Report), 0o600))
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(3, 3)))
+	assert.Contains(t, out.String(), "rotated=true")
+	assert.Contains(t, out.String(), "matched=1 ", "the old file's crash report ends with it")
+	assert.Contains(t, out.String(), "TRANSACTION 2575, ACTIVE 3 sec")
 }
 
 func TestDeadlocksNamesTheFallbackWhereTheLogCannotBeRead(t *testing.T) {

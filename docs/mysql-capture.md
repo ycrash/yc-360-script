@@ -347,6 +347,11 @@ say so (`fallback=`), whichever of the two is missing. With the setting off and 
 log readable, the log is still read, in case the setting is turned on during
 the window. On Amazon RDS and Aurora the log is not a file the agent can read.
 
+A crash report is never copied. When `mysqld` crashes it writes a report that
+opens with `UTC - mysqld got signal` and can quote the statement that crashed,
+values included. That line ends any deadlock report still being read, and the
+crash report's lines are skipped up to the next entry the server logs.
+
 ## What leaves the database
 
 Statement text keeps its statement and loses its values, in every file that

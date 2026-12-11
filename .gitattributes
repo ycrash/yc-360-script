@@ -7,3 +7,4 @@ internal/capture/testdata/wmic/** -text
 internal/capture/postgres/testdata/*.txt -text
 # Measured server logs, read as the server wrote them.
 internal/capture/postgres/testdata/logshapes/** -text
+internal/capture/mysql/testdata/logshapes/** -text
