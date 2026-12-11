@@ -82,7 +82,8 @@ type sameHostRow struct {
 	reads dbcore.Span
 }
 
-// readSameHostRow runs the same-host statement for the server's variant.
+// readSameHostRow runs the same-host statement for the server's variant. The row's
+// reads span is set whether or not the statement fails.
 func readSameHostRow(ctx context.Context, q Querier, s SampleContext, variant string) (sameHostRow, error) {
 	query := sameHostFactsSQL
 	if variant == VariantMariaDB {

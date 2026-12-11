@@ -30,7 +30,7 @@ func metadataServer(version string, logError string) *fakeQuerier {
 				{"performance_schema", "ON"},
 			},
 		}).
-		on("performance_schema.global_status", sameHostStatement(logError)).
+		on("performance_schema.global_status", sameHostResult(logError)).
 		on("performance_schema.setup_consumers", fakeResult{
 			columns: []string{"cpu", "global", "thread", "digest", "timed", "mem_on", "mem_all"},
 			rows:    [][]any{{"YES", "YES", "YES", "YES", 12, 0, 420}},
@@ -44,9 +44,9 @@ func metadataServer(version string, logError string) *fakeQuerier {
 		})
 }
 
-// sameHostStatement answers the same-host statement: the server's clock at testAt and
+// sameHostResult is the same-host statement's result: the server's clock at testAt and
 // an hour of Uptime, so the server started at testAt less an hour.
-func sameHostStatement(logError string) fakeResult {
+func sameHostResult(logError string) fakeResult {
 	return fakeResult{
 		columns: []string{"UNIX_TIMESTAMP()", "uptime", "@@datadir", "@@pid_file", "@@socket", "@@log_error"},
 		rows: [][]any{{
@@ -323,15 +323,15 @@ func TestSameHostEvidenceIsWhatThisMachineShows(t *testing.T) {
 	assert.Empty(t, sameHostEvidence(sameHostFacts{}, 2817), "the server named no file")
 }
 
-// hangingProcesses' process read waits until its context ends, then reports the
+// blockingProcesses' process read waits until its context ends, then reports the
 // table, and sends the deadline it was given to deadlines unless that is nil.
-type hangingProcesses struct {
+type blockingProcesses struct {
 	fakeProcesses
 
 	deadlines chan time.Time
 }
 
-func (h hangingProcesses) serverProcesses(ctx context.Context) ([]serverProcess, bool, bool) {
+func (h blockingProcesses) serverProcesses(ctx context.Context) ([]serverProcess, bool, bool) {
 	if h.deadlines != nil {
 		deadline, _ := ctx.Deadline()
 		h.deadlines <- deadline
@@ -342,14 +342,14 @@ func (h hangingProcesses) serverProcesses(ctx context.Context) ([]serverProcess,
 	return h.processes, h.foreignVisible, true
 }
 
-// unstoppableProcesses' process read ignores its context, as a read of /proc can.
-type unstoppableProcesses struct {
+// contextIgnoringProcesses' process read ignores its context, as a read of /proc can.
+type contextIgnoringProcesses struct {
 	fakeProcesses
 
 	release chan struct{}
 }
 
-func (u unstoppableProcesses) serverProcesses(context.Context) ([]serverProcess, bool, bool) {
+func (u contextIgnoringProcesses) serverProcesses(context.Context) ([]serverProcess, bool, bool) {
 	<-u.release
 
 	return nil, false, false
@@ -366,7 +366,7 @@ func shortContext(t *testing.T) context.Context {
 
 func TestSameHostCheckRunsOutOfTimeAsUnknown(t *testing.T) {
 	started := testAt.Add(-time.Hour)
-	inspect := hangingProcesses{fakeProcesses: fakeProcesses{
+	inspect := blockingProcesses{fakeProcesses: fakeProcesses{
 		processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true,
 	}}
 
@@ -381,7 +381,7 @@ func TestSameHostCheckRunsOutOfTimeAsUnknown(t *testing.T) {
 
 func TestSameHostDecisionTakesNoTableReadAfterItsContextEnded(t *testing.T) {
 	started := testAt.Add(-time.Hour)
-	inspect := hangingProcesses{fakeProcesses: fakeProcesses{
+	inspect := blockingProcesses{fakeProcesses: fakeProcesses{
 		processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true,
 	}}
 
@@ -392,7 +392,7 @@ func TestSameHostDecisionTakesNoTableReadAfterItsContextEnded(t *testing.T) {
 }
 
 func TestSameHostCheckReturnsAtItsLimitThoughAReadCannotStop(t *testing.T) {
-	inspect := unstoppableProcesses{release: make(chan struct{})}
+	inspect := contextIgnoringProcesses{release: make(chan struct{})}
 	t.Cleanup(func() { close(inspect.release) })
 
 	begun := time.Now()
@@ -403,7 +403,7 @@ func TestSameHostCheckReturnsAtItsLimitThoughAReadCannotStop(t *testing.T) {
 }
 
 func TestSameHostCheckHasALimitOfItsOwn(t *testing.T) {
-	inspect := hangingProcesses{deadlines: make(chan time.Time, 1)}
+	inspect := blockingProcesses{deadlines: make(chan time.Time, 1)}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
@@ -422,15 +422,15 @@ func TestSameHostCheckHasALimitOfItsOwn(t *testing.T) {
 	assert.Equal(t, hostReasonProbeTimeout, answer.Reason, "a check stopped by its caller has no answer either")
 }
 
-// countedProcesses' process read counts its calls and waits for release.
-type countedProcesses struct {
+// countingProcesses' process read counts its calls and waits for release.
+type countingProcesses struct {
 	fakeProcesses
 
 	release chan struct{}
 	calls   atomic.Int32
 }
 
-func (c *countedProcesses) serverProcesses(context.Context) ([]serverProcess, bool, bool) {
+func (c *countingProcesses) serverProcesses(context.Context) ([]serverProcess, bool, bool) {
 	c.calls.Add(1)
 	<-c.release
 
@@ -438,7 +438,7 @@ func (c *countedProcesses) serverProcesses(context.Context) ([]serverProcess, bo
 }
 
 func TestSameHostCheckerStartsNoSecondCheckWhileOneRuns(t *testing.T) {
-	inspect := &countedProcesses{release: make(chan struct{})}
+	inspect := &countingProcesses{release: make(chan struct{})}
 	checker := &sameHostChecker{inspect: inspect}
 	facts := sameHostFacts{serverStart: testAt}
 
@@ -464,7 +464,7 @@ var startedAtTheFakeServersStart = fakeProcesses{
 func TestCollectTakesTheServersStartFromItsOwnClock(t *testing.T) {
 	now := testAt
 	delay := 2500 * time.Millisecond
-	q := clockedQuerier{Querier: metadataServer("8.4.3", "stderr"), slow: "setup_consumers", delay: &delay, clock: &now}
+	q := slowQuerier{Querier: metadataServer("8.4.3", "stderr"), slow: "setup_consumers", delay: &delay, clock: &now}
 
 	m := collect(context.Background(), q, Target{}, testAt, startedAtTheFakeServersStart, func() time.Time { return now })
 
@@ -475,7 +475,7 @@ func TestCollectTakesTheServersStartFromItsOwnClock(t *testing.T) {
 func TestCollectAnswersAfterASlowSameHostStatement(t *testing.T) {
 	now := testAt
 	delay := 2500 * time.Millisecond
-	q := clockedQuerier{
+	q := slowQuerier{
 		Querier: metadataServer("8.4.3", "stderr"), slow: "performance_schema.global_status", delay: &delay, clock: &now,
 	}
 
@@ -489,7 +489,7 @@ func TestCollectAnswersAfterASlowSameHostStatement(t *testing.T) {
 func TestASlowSameHostStatementStillContradictsADeclaration(t *testing.T) {
 	now := testAt
 	delay := 2500 * time.Millisecond
-	q := clockedQuerier{
+	q := slowQuerier{
 		Querier: metadataServer("8.4.3", "stderr"), slow: "performance_schema.global_status", delay: &delay, clock: &now,
 	}
 
@@ -509,7 +509,7 @@ func TestASlowSameHostStatementStillContradictsADeclaration(t *testing.T) {
 
 func TestCollectReadsUptimeFromInformationSchemaOnMariaDB(t *testing.T) {
 	q := metadataServer("10.11.6-MariaDB-1:10.11.6+maria~ubu2204", "stderr")
-	q.results = append([]fakeMatch{{"information_schema.GLOBAL_STATUS", sameHostStatement("stderr")}}, q.results...)
+	q.results = append([]fakeMatch{{"information_schema.GLOBAL_STATUS", sameHostResult("stderr")}}, q.results...)
 
 	m := Collect(context.Background(), q, Target{}, testAt, startedAtTheFakeServersStart)
 

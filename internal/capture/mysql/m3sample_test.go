@@ -40,14 +40,14 @@ var onTheDatabasesHost = fakeProcesses{
 	foreignVisible: true,
 }
 
-// elsewhere is a process table with no database server in it.
-var elsewhere = fakeProcesses{foreignVisible: true}
+// onAnotherMachine is a process table with no database server in it.
+var onAnotherMachine = fakeProcesses{foreignVisible: true}
 
 // newM3HeldConn answers the sample's statements for a server started at
 // testServerStart, whose monitoring user has two sessions under a limit of six.
 func newM3HeldConn() *fakeHeldConn {
 	conn := newFakeHeldConn()
-	conn.on("performance_schema.global_status", m3SameHostStatement())
+	conn.on("performance_schema.global_status", m3SameHostResult())
 	conn.on("monitoring_user_sessions", fakeResult{
 		columns: []string{"monitoring_user_sessions", "monitoring_user_limit"}, rows: [][]any{{2, 6}},
 	})
@@ -55,9 +55,9 @@ func newM3HeldConn() *fakeHeldConn {
 	return conn
 }
 
-// m3SameHostStatement answers the same-host statement at testCycleStart, for a server
+// m3SameHostResult is the same-host statement's result at testCycleStart, for a server
 // that started at testServerStart.
-func m3SameHostStatement() fakeResult {
+func m3SameHostResult() fakeResult {
 	return fakeResult{
 		columns: []string{"UNIX_TIMESTAMP()", "uptime", "@@datadir", "@@pid_file", "@@socket", "@@log_error"},
 		rows: [][]any{{
@@ -92,9 +92,9 @@ func testSamplerWith(dial dialFunc, inspect processLister) *Sampler {
 	return sampler
 }
 
-// nameVolumes sets the directories sampler's host_volumes block measures, as the
-// server's facts name them: a data directory and binary logs beside it.
-func nameVolumes(sampler *Sampler) {
+// setVolumeDirectories gives sampler's host_volumes block a data directory and a binary
+// log directory to measure, as the server's facts name them.
+func setVolumeDirectories(sampler *Sampler) {
 	for _, block := range sampler.Blocks {
 		if volumes, ok := block.(*dbcore.HostVolumesBlock[Querier, Facts]); ok {
 			volumes.Directories.Set([]dbcore.VolumeDirectory{
@@ -239,7 +239,7 @@ func TestSamplerWritesAConnectedCycleBetweenItsOpeningAndClosingLines(t *testing
 	conn := newFakeHeldConn()
 	conn.on("SELECT 1 AS one", fakeResult{columns: []string{"one"}, rows: [][]any{{1}}})
 
-	sampler := testSamplerWith(dialTo(conn), elsewhere)
+	sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
 	sampler.Blocks = []dbcore.SampleBlock[Querier, Facts]{oneRowBlock{}}
 
 	var file bytes.Buffer
@@ -264,7 +264,7 @@ func TestSamplerWritesAConnectedCycleBetweenItsOpeningAndClosingLines(t *testing
 }
 
 func TestSamplerWithNoReadClosesPartial(t *testing.T) {
-	sampler := testSamplerWith(dialTo(newM3HeldConn()), elsewhere)
+	sampler := testSamplerWith(dialTo(newM3HeldConn()), onAnotherMachine)
 
 	result, _ := sampleOnce(t, sampler, testCycleStart)
 
@@ -274,7 +274,7 @@ func TestSamplerWithNoReadClosesPartial(t *testing.T) {
 
 func TestSamplerOnTheDatabasesHost(t *testing.T) {
 	sampler := testSamplerWith(dialTo(newM3HeldConn()), onTheDatabasesHost)
-	nameVolumes(sampler)
+	setVolumeDirectories(sampler)
 
 	var answers []dbcore.SameHostAnswer
 
@@ -291,8 +291,8 @@ func TestSamplerOnTheDatabasesHost(t *testing.T) {
 }
 
 func TestSamplerOnAnotherMachine(t *testing.T) {
-	sampler := testSamplerWith(dialTo(newM3HeldConn()), elsewhere)
-	nameVolumes(sampler)
+	sampler := testSamplerWith(dialTo(newM3HeldConn()), onAnotherMachine)
+	setVolumeDirectories(sampler)
 
 	_, file := sampleOnce(t, sampler, testCycleStart)
 
@@ -309,7 +309,7 @@ func TestSamplerCarriesTheAnswerThroughAnOutage(t *testing.T) {
 
 		return dial(ctx)
 	}, onTheDatabasesHost)
-	nameVolumes(sampler)
+	setVolumeDirectories(sampler)
 
 	_, measured := sampleOnce(t, sampler, testCycleStart)
 	require.Contains(t, measured, "agent_on_db_host_by,process_start_time\n")
@@ -325,7 +325,7 @@ func TestSamplerCarriesTheAnswerThroughAnOutage(t *testing.T) {
 func TestSamplerReadsTheServersStartFromInformationSchemaOnMariaDB(t *testing.T) {
 	conn := newM3HeldConn()
 	conn.version = "10.11.6-MariaDB-1:10.11.6+maria~ubu2204"
-	conn.results = append([]fakeMatch{{"information_schema.GLOBAL_STATUS", m3SameHostStatement()}}, conn.results...)
+	conn.results = append([]fakeMatch{{"information_schema.GLOBAL_STATUS", m3SameHostResult()}}, conn.results...)
 
 	_, file := sampleOnce(t, testSamplerWith(dialTo(conn), onTheDatabasesHost), testCycleStart)
 
@@ -334,9 +334,9 @@ func TestSamplerReadsTheServersStartFromInformationSchemaOnMariaDB(t *testing.T)
 	assert.Contains(t, file, "agent_on_db_host,yes\n")
 }
 
-// clockedQuerier moves clock on by delay while it answers a statement containing slow,
+// slowQuerier moves clock on by delay while it answers a statement containing slow,
 // as a server that stalls inside that statement does.
-type clockedQuerier struct {
+type slowQuerier struct {
 	Querier
 
 	slow  string
@@ -344,7 +344,7 @@ type clockedQuerier struct {
 	clock *time.Time
 }
 
-func (q clockedQuerier) Query(ctx context.Context, query string) (Rows, error) {
+func (q slowQuerier) Query(ctx context.Context, query string) (Rows, error) {
 	if strings.Contains(query, q.slow) {
 		*q.clock = q.clock.Add(*q.delay)
 	}
@@ -358,7 +358,7 @@ func slowSameHostSampler(conn *fakeHeldConn, delay time.Duration) *Sampler {
 	var now time.Time
 
 	sampler := testSamplerWith(func(context.Context) (Querier, dbcore.Closer, error) {
-		return clockedQuerier{Querier: conn, slow: "performance_schema.global_status", delay: &delay, clock: &now}, conn, nil
+		return slowQuerier{Querier: conn, slow: "performance_schema.global_status", delay: &delay, clock: &now}, conn, nil
 	}, onTheDatabasesHost)
 	sampler.Monitor.StatementClock = func(at time.Time) func() time.Time {
 		now = at
@@ -388,21 +388,23 @@ func TestSamplerCarriesTheAnswerThroughAFailedSameHostStatement(t *testing.T) {
 		{mysqlError(errQueryTimeout, "HY000", "Query execution was interrupted, maximum statement execution time exceeded"), "TIMEOUT"},
 		{mysqlError(1105, "HY000", "Unknown error"), "ERROR"},
 	} {
-		conn := newM3HeldConn()
-		sampler := testSamplerWith(dialTo(conn), onTheDatabasesHost)
-		nameVolumes(sampler)
+		t.Run(tt.status, func(t *testing.T) {
+			conn := newM3HeldConn()
+			sampler := testSamplerWith(dialTo(conn), onTheDatabasesHost)
+			setVolumeDirectories(sampler)
 
-		_, measured := sampleOnce(t, sampler, testCycleStart)
-		require.Contains(t, measured, "agent_on_db_host_by,process_start_time\n")
+			_, measured := sampleOnce(t, sampler, testCycleStart)
+			require.Contains(t, measured, "agent_on_db_host_by,process_start_time\n")
 
-		conn.results = append([]fakeMatch{{"performance_schema.global_status", fakeResult{err: tt.err}}}, conn.results...)
+			conn.results = append([]fakeMatch{{"performance_schema.global_status", fakeResult{err: tt.err}}}, conn.results...)
 
-		_, failed := sampleOnce(t, sampler, testCycleStart.Add(time.Minute))
+			_, failed := sampleOnce(t, sampler, testCycleStart.Add(time.Minute))
 
-		assert.Regexp(t, `source=agent start_ts=\S+ end_ts=\S+ duration_ms=\d+ status=`+tt.status+` `, failed)
-		assert.Contains(t, failed, `error="`+tt.err.Error()+`"`)
-		assert.Contains(t, failed, "agent_on_db_host,yes\nagent_on_db_host_by,carried\n", tt.status)
-		assert.Contains(t, failed, "source=host_volumes", "%s: the carried yes still measures the volumes", tt.status)
+			assert.Regexp(t, `source=agent start_ts=\S+ end_ts=\S+ duration_ms=\d+ status=`+tt.status+` `, failed)
+			assert.Contains(t, failed, `error="`+tt.err.Error()+`"`)
+			assert.Contains(t, failed, "agent_on_db_host,yes\nagent_on_db_host_by,carried\n")
+			assert.Contains(t, failed, "source=host_volumes", "the carried yes still measures the volumes")
+		})
 	}
 }
 
@@ -411,7 +413,7 @@ func TestSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T) {
 
 	first, second := newFakeHeldConn(), newFakeHeldConn()
 	for _, conn := range []*fakeHeldConn{first, second} {
-		conn.on("performance_schema.global_status", m3SameHostStatement())
+		conn.on("performance_schema.global_status", m3SameHostResult())
 		conn.on("monitoring_user_sessions", fakeResult{err: refused})
 	}
 
@@ -421,7 +423,7 @@ func TestSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T) {
 		conns = conns[1:]
 
 		return conn, conn, nil
-	}, elsewhere)
+	}, onAnotherMachine)
 
 	_, refusedCycle := sampleOnce(t, sampler, testCycleStart)
 
@@ -450,7 +452,7 @@ func TestSamplerSendsAMonitoringUserStatementThatTimedOutAgainNextCycle(t *testi
 
 	conn := newM3HeldConn()
 	conn.results = append([]fakeMatch{{"monitoring_user_sessions", fakeResult{err: timedOut}}}, conn.results...)
-	sampler := testSamplerWith(dialTo(conn), elsewhere)
+	sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
 
 	_, first := sampleOnce(t, sampler, testCycleStart)
 
@@ -472,7 +474,7 @@ func TestSamplerLeavesTheMonitoringUserCountEmptyWithPerformanceSchemaOff(t *tes
 		columns: []string{"monitoring_user_sessions", "monitoring_user_limit"}, rows: [][]any{{0, 6}},
 	}}}, conn.results...)
 
-	_, file := sampleOnce(t, testSamplerWith(dialTo(conn), elsewhere), testCycleStart)
+	_, file := sampleOnce(t, testSamplerWith(dialTo(conn), onAnotherMachine), testCycleStart)
 
 	assert.Contains(t, file, "monitoring_user_sessions= monitoring_user_limit=6 ts=",
 		"an empty threads table counts nothing, so its 0 is not written")
@@ -482,7 +484,7 @@ func TestSamplerHealthCheckRunsItsStatementOnConnectionsOfItsOwn(t *testing.T) {
 	conn := newM3HeldConn()
 	attempts := &testAttempts{}
 
-	sampler := testSamplerWith(dialTo(conn), elsewhere)
+	sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
 	attemptTo(sampler, attempts)
 
 	_, file := sampleOnce(t, sampler, testCycleStart)
