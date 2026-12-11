@@ -124,8 +124,11 @@ func TestValidatePostgres(t *testing.T) {
 				Password:        "${PG_YCRASH_PASSWORD}",
 			},
 		})
+		invalidArgReason = ""
 
 		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+		assert.Contains(t, invalidArgReason, "invalid db configuration: db.password references ${PG_YCRASH_PASSWORD}",
+			"kept to be repeated after the usage text")
 	})
 
 	t.Run("a config file open to group or others stops the run", func(t *testing.T) {
@@ -143,9 +146,11 @@ func TestValidatePostgres(t *testing.T) {
 			},
 		})
 		config.GlobalConfig.ConfigPath = configFileWithMode(t, 0o644)
+		invalidArgReason = ""
 
 		assert.Equal(t, ErrInvalidArgumentCantContinue, validate(),
 			"whatever the password holds: the file carries the host, port and user name")
+		assert.Contains(t, invalidArgReason, "is open to group or others", "kept to be repeated after the usage text")
 	})
 
 	t.Run("an owner-only config file passes", func(t *testing.T) {
@@ -352,6 +357,9 @@ func TestValidateMySQL(t *testing.T) {
 	cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{ID: "x", Host: "db", Username: "u",
 		CaptureDuration: twoMinutes(), Explain: "logged"}}
 	config.GlobalConfig = cfg
+	invalidArgReason = ""
 
 	assert.ErrorIs(t, validate(), ErrInvalidArgumentCantContinue)
+	assert.Contains(t, invalidArgReason, "invalid db configuration: db.explain is \"logged\"",
+		"kept to be repeated after the usage text")
 }
