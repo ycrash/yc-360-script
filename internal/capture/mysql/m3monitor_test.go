@@ -158,21 +158,31 @@ func TestMonitorNamesTheTargetAndTheConnectionsFactsEveryCycle(t *testing.T) {
 	assert.Equal(t, Version{8, 4, 13}, first.Sample.Engine.Version)
 
 	conn.version = "8.4.14"
+	conn.database = "orders_archive"
 
 	second := monitor.Begin(context.Background(), testCycleStart.Add(time.Minute), 0, nil)
 
 	assert.Equal(t, 1, dials, "the connection is held")
 	assert.Equal(t, 2, second.Sample.Index)
 	assert.Equal(t, "8.4.14", second.Sample.EngineVersion, "read again, not remembered")
+	assert.Equal(t, "orders_archive", second.Sample.Database, "read again, not remembered")
 	assert.Same(t, conn, second.Querier)
 }
 
-func TestMonitorNamesTheConfiguredDatabaseInACycleWithoutAConnection(t *testing.T) {
-	cycle := testMonitorWith(testMonitorTarget(), refuseWith(tooManyConnections())).
-		Begin(context.Background(), testCycleStart, 0, nil)
+func TestMonitorNamesTheConnectionsSchemaOrElseTheConfiguredOne(t *testing.T) {
+	target := testMonitorTarget()
+	target.Database = "Orders_DB"
 
-	assert.Equal(t, "orders_db", cycle.Sample.Database, "the schema a connected cycle would have reached")
-	assert.Empty(t, cycle.Sample.EngineVersion)
+	conn := newFakeHeldConn()
+	conn.database = "orders_db"
+
+	connected := testMonitorWith(target, dialTo(conn)).Begin(context.Background(), testCycleStart, 0, nil)
+	assert.Equal(t, "orders_db", connected.Sample.Database,
+		"DATABASE(), which a server with lower_case_table_names=1 lowercases")
+
+	refused := testMonitorWith(target, refuseWith(tooManyConnections())).Begin(context.Background(), testCycleStart, 0, nil)
+	assert.Equal(t, "Orders_DB", refused.Sample.Database, "as configured, where no connection says which schema it reached")
+	assert.Empty(t, refused.Sample.EngineVersion)
 }
 
 func TestMonitorWritesNoDatabaseWhereTheTargetNamesNone(t *testing.T) {

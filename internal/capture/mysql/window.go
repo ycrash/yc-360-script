@@ -48,7 +48,8 @@ const (
 	VariantMariaDB = "mariadb"
 )
 
-// Facts is what identify reads once per connection; every version gate uses it.
+// Facts is what identify reads, once per window connection and once per M3 cycle.
+// Every version gate uses it.
 type Facts struct {
 	Version Version
 	Variant string

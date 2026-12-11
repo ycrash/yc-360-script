@@ -465,6 +465,13 @@ capture: every file as all three roles, and the staged cases. What differs from
   (`TestMatrixMonitorHoldsOneConnectionForARun`), and the cycle closed
   `connection_lost` with that as `connection_error=`. PostgreSQL sends its
   reason (SQLSTATE 57P01); MySQL closes the socket.
+- **`DATABASE()` can differ from the configured name in case.** On a throwaway
+  8.4.13 started with `lower_case_table_names=1` (the Windows default; macOS's
+  is 2), a connection opened with `Orders` or `ORDERS` read `DATABASE()` as
+  `orders`. M3 writes `DATABASE()` as `db=` in a connected cycle and the
+  configured name in a cycle without a connection, so on such a server `db=`
+  changes case between the two. With the Linux default, 0, a name in another
+  case is a different schema, and the two never differ.
 - **A window function is counted before the `LIMIT`.** `COUNT(*) OVER ()` on
   `my_storage.txt`'s statement with `LIMIT 2` returned 124, every table, on
   8.0.46 and 8.4.13, and the same held for the digests and the index-usage

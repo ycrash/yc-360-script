@@ -4,7 +4,6 @@ package mysql
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -26,13 +25,8 @@ func heldConnectionID(t *testing.T, cycle MonitorCycle) int64 {
 
 	require.True(t, rows.Next())
 
-	var id sql.NullString
-	require.NoError(t, rows.Scan(&id))
-
 	var connectionID int64
-
-	_, err = fmt.Sscan(id.String, &connectionID)
-	require.NoError(t, err)
+	require.NoError(t, rows.Scan(&connectionID))
 
 	return connectionID
 }
