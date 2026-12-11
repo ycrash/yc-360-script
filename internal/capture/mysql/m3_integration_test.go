@@ -3,8 +3,11 @@
 package mysql
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +122,109 @@ func TestMatrixMonitorRefusedAtTheAccountsLimit(t *testing.T) {
 			again := monitor.Begin(context.Background(), time.Now(), 0, nil)
 			assert.Nil(t, again.Report, "the console says it once")
 			assert.NotEqual(t, cycle.Sample.CaptureID, again.Sample.CaptureID, "each refused cycle is a run of its own")
+		})
+	}
+}
+
+func TestMatrixServersStartFromItsOwnClockMatchesTheAgentsAfterAFastRead(t *testing.T) {
+	restricted := matrixRoles[2]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			conn, err := Connect(context.Background(), matrixTarget(server, restricted))
+			require.NoError(t, err)
+			t.Cleanup(func() { conn.Close(context.Background()) })
+
+			row, err := readSameHostRow(context.Background(), conn, SampleContext{Clock: time.Now}, VariantMySQL)
+			require.NoError(t, err, "a user with no grants reads the statement")
+
+			uptime, err := strconv.ParseInt(row.uptime, 10, 64)
+			require.NoError(t, err, "Uptime=%q", row.uptime)
+
+			facts := row.facts()
+			byTheAgentsClock := row.reads.End.Add(-time.Duration(uptime) * time.Second)
+
+			require.Less(t, facts.statement, startTolerance)
+			assert.WithinDuration(t, byTheAgentsClock, facts.serverStart, time.Second+facts.statement,
+				"the server's clock less Uptime, against the agent's clock less Uptime")
+			assert.Equal(t, "/var/lib/mysql/", row.datadir)
+			assert.NotEmpty(t, row.pidFile)
+			assert.NotEmpty(t, row.socket)
+			assert.NotEmpty(t, row.logError)
+
+			t.Logf("%s: server start %s, by the agent's clock %s, statement %s", server.service,
+				facts.serverStart.UTC().Format(time.RFC3339), byTheAgentsClock.UTC().Format(time.RFC3339Nano), facts.statement)
+		})
+	}
+}
+
+func sampleMatrix(t *testing.T, sampler *Sampler) string {
+	t.Helper()
+
+	var file bytes.Buffer
+
+	_, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
+	require.NoError(t, err)
+
+	return file.String()
+}
+
+func healthCheckLine(t *testing.T, file string) string {
+	t.Helper()
+
+	for _, line := range strings.Split(file, "\n") {
+		if strings.Contains(line, " source=health_check ") {
+			return line
+		}
+	}
+
+	t.Fatalf("no health_check block in:\n%s", file)
+
+	return ""
+}
+
+func TestMatrixSamplerWritesTheBlocksThatAreNotReads(t *testing.T) {
+	monitor := matrixRoles[1]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, monitor), SamplerOptions{
+				Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner",
+			})
+			t.Cleanup(sampler.Monitor.Close)
+
+			file := sampleMatrix(t, sampler)
+
+			assert.Contains(t, file, " source=my_metadata_target ")
+			assert.Contains(t, file, "target_username,yc_monitor\n")
+			assert.Contains(t, file, " source=agent ")
+			assert.Regexp(t, `agent_on_db_host,(yes|no)\n`, file, "the check reached an answer")
+
+			line := healthCheckLine(t, file)
+			assert.Contains(t, line, "status=OK")
+			assert.Contains(t, line, "attempts_made=1 attempts_not_made=0")
+			assert.Regexp(t, `monitoring_user_sessions=[1-9]\d* monitoring_user_limit=0 `, line,
+				"the held connection is one of the user's sessions, and no limit is set")
+			assert.Regexp(t, `\n1,\S+,[0-9.]+,[0-9.]+,,,\n`, file, "the attempt connected and answered")
+		})
+	}
+}
+
+func TestMatrixSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T) {
+	restricted := matrixRoles[2]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, restricted), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			first := healthCheckLine(t, sampleMatrix(t, sampler))
+			assert.Contains(t, first, "status=ERROR")
+			assert.Contains(t, first, `error="Error 1142 (42000): SELECT command denied to user 'yc_restricted'@`)
+
+			second := healthCheckLine(t, sampleMatrix(t, sampler))
+			assert.Contains(t, second, "status=OK")
+			assert.Contains(t, second, "monitoring_user_sessions= monitoring_user_limit= ts=", "remembered, not sent again")
 		})
 	}
 }

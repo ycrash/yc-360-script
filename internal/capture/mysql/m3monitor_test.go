@@ -32,14 +32,15 @@ func testMonitorTarget() Target {
 	}
 }
 
-// fakeHeldConn is M3's held connection: it answers identify with database and version,
-// and other statements as its fakeQuerier does, and the test can mark it lost, as the
-// driver does when it closes one.
+// fakeHeldConn is M3's held connection: it answers identify with database, version and
+// performanceSchema, and other statements as its fakeQuerier does, and the test can
+// mark it lost, as the driver does when it closes one.
 type fakeHeldConn struct {
 	*fakeQuerier
 
-	database any
-	version  string
+	database          any
+	version           string
+	performanceSchema string
 
 	closed  bool
 	lost    bool
@@ -47,7 +48,7 @@ type fakeHeldConn struct {
 }
 
 func newFakeHeldConn() *fakeHeldConn {
-	return &fakeHeldConn{fakeQuerier: &fakeQuerier{}, database: "orders_db", version: "8.4.13"}
+	return &fakeHeldConn{fakeQuerier: &fakeQuerier{}, database: "orders_db", version: "8.4.13", performanceSchema: "1"}
 }
 
 func (c *fakeHeldConn) Query(ctx context.Context, query string) (Rows, error) {
@@ -59,7 +60,7 @@ func (c *fakeHeldConn) Query(ctx context.Context, query string) (Rows, error) {
 
 	return &fakeRows{
 		columns: []string{"DATABASE()", "VERSION()", "@@version_comment", "@@performance_schema"},
-		rows:    [][]any{{c.database, c.version, "MySQL Community Server - GPL", "1"}},
+		rows:    [][]any{{c.database, c.version, "MySQL Community Server - GPL", c.performanceSchema}},
 	}, nil
 }
 

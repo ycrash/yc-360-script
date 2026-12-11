@@ -275,6 +275,14 @@ and caught up.
   (`agent_on_db_host_by=thread_start_time`), read from `/proc/<pid>/task`.
   After a restart the entrypoint is quick (0.5s), and the process start alone
   answers. Without the shared process table: `unknown`, `reason=container`.
+- **The server's start is the server's own.** The test once took the agent's
+  clock after the uptime read and three more reads, less `Uptime`, so a slow
+  read moved the start it compared. Both the full capture and M3's cycle now
+  read the server's clock (`UNIX_TIMESTAMP()`) and `Uptime` in one statement,
+  and a statement longer than the test's 2s tolerance gives no answer
+  (`probe_timeout`). Beside the server, `TestPermsBesideTheServer` also runs
+  one M3 cycle: `yes` sharing the process table, `unknown` with `container`
+  without it, as the full capture says.
 
 ## Galera (`galera` and `pxc` profiles)
 
@@ -472,6 +480,20 @@ capture: every file as all three roles, and the staged cases. What differs from
   configured name in a cycle without a connection, so on such a server `db=`
   changes case between the two. With the Linux default, 0, a name in another
   case is a different schema, and the two never differ.
+- **A user with no grants reads `Uptime` from
+  `performance_schema.global_status`.** As `yc_restricted` (`USAGE` only), the
+  same-host statement returned the server's clock, `Uptime` and the four paths
+  on all six servers. The monitoring user's statement, which counts the user's
+  sessions in `performance_schema.threads`, was refused with error 1142 on
+  8.0.46, 8.0.27, 8.4.13 and 26.10.0, and answered `yc_monitor`'s with one
+  session and a limit of 0, none set. M3 sends it once a run where it is
+  refused (`TestMatrixSamplerSendsARefusedMonitoringUserStatementOnceARun`).
+- **The server's clock less `Uptime` against the agent's.** After a read of
+  under a millisecond, the agent's clock less `Uptime` was 0.87s to 0.89s later
+  than the server's clock less `Uptime` on all six servers
+  (`TestMatrixServersStartFromItsOwnClockMatchesTheAgentsAfterAFastRead`): the
+  server's clock is read in whole seconds, and the difference is the fraction
+  it drops.
 - **A window function is counted before the `LIMIT`.** `COUNT(*) OVER ()` on
   `my_storage.txt`'s statement with `LIMIT 2` returned 124, every table, on
   8.0.46 and 8.4.13, and the same held for the digests and the index-usage
@@ -535,10 +557,27 @@ order - and compares each file with its golden. No server is needed.
   succeeded, and `cycles_skipped=` is always written, `0` included. Beside
   `connect_error=too_many_connections`, `connect_message=` carries the server's
   error with its number, which tells the server's limit (1040) from the
-  account's (1203, 1226). A refused cycle leaves its reads of the database out.
-  Not replayed from a recording: `m3sample_test.go` writes it from a refused
-  dial, and the matrix's `TestMatrixMonitorRefusedAtTheAccountsLimit` measured
+  account's (1203, 1226). A refused cycle leaves its reads of the database out
+  and still writes the blocks that need no connection: the target as
+  configured (`my_metadata_target`, twelve rows, without the full capture's
+  `explain_mode` and `explain_literals`), the `agent` block, here `unknown`
+  with `no_connection`, and the health check's three refused attempts. Not
+  replayed from a recording: `m3sample_test.go` writes it from a refused dial,
+  and the matrix's `TestMatrixMonitorRefusedAtTheAccountsLimit` measured
   1226's message on all six servers.
+- `my_m3_on_host.txt` - a connected cycle on the database's host: `agent` says
+  `yes` by `process_start_time`, nine rows, the health check's one attempt
+  connected and answered, with the monitoring user's sessions and limit on its
+  sample line, and `host_volumes` has the data directory and the binary log's
+  directory. Until the server block reads them, the test names those
+  directories itself. The cycle closes `partial`: none of its blocks is a read
+  of the database yet.
+- `my_m3_off_host.txt` - the same cycle on another machine: `no`,
+  `no_server_process`, the runner's `runner_load1` and `agent_cpu_pct` in place
+  of host data, eleven rows, and no `host_volumes`.
+- `my_m3_outage_on_host.txt` - the cycle after `my_m3_on_host.txt`'s, refused
+  a connection: `agent` carries the last answer (`agent_on_db_host_by=carried`)
+  and `host_volumes` measures the directories last named.
 
 Both recordings were re-made on 2026-10-31, when the digest read gained spec
 5.28's four columns (`quantile_95`, `quantile_99`, `max_timer_wait`,
@@ -546,6 +585,15 @@ Both recordings were re-made on 2026-10-31, when the digest read gained spec
 in-place edits are therefore gone, every statement now as the run sent it. A statement whose text changes
 later may be edited in place again, so a golden's diff is the change alone;
 list each such edit here.
+
+- 2026-12-12: the uptime read became the same-host statement
+  (`samehost.go`'s `sameHostFactsSQL`), which also reads the server's clock and
+  the paths that support a yes. In both recordings its answer replaces `SHOW
+  GLOBAL STATUS WHERE Variable_name = 'Uptime'`'s, built from the recording's
+  own values: the recorded `Uptime` (14, 28), the server's clock from the same
+  run's `server_utc` to the second, and the recorded `datadir`, `pid_file`,
+  `socket` and `log_error`. The column names are the ones 8.4.13 returned for
+  the statement. No golden changed.
 
 Two values in a recording are replaced as it is written, so a replay reads the
 same on every machine: the client address the server saw (`192.0.2.10`, a

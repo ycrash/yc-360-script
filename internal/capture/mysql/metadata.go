@@ -115,6 +115,9 @@ type Metadata struct {
 	// settingsRead: an empty value is the server's, not a failed read.
 	settingsRead bool
 
+	// sameHostFacts is what the uptime read gave the same-host test.
+	sameHostFacts sameHostFacts
+
 	// The error log: the resolved path, and whether it opened.
 	LogErrorResolved string
 	LogAccess        string
@@ -165,8 +168,19 @@ type Metadata struct {
 	ConnectMS string
 }
 
-// targetFields is what was configured; deliberately no password row.
+// targetFields is what was configured, with the run's capture policy; deliberately no
+// password row.
 func targetFields(m Metadata) []dbcore.Field {
+	return append(configuredTargetFields(m),
+		// Policy, so a refused connection still records intent.
+		dbcore.Field{Key: "explain_mode", Value: m.ExplainMode},
+		dbcore.Field{Key: "explain_literals", Value: m.ExplainLiterals},
+	)
+}
+
+// configuredTargetFields is the target as configured, with the agent's clock and
+// version: no password row, and none of a run's capture policy.
+func configuredTargetFields(m Metadata) []dbcore.Field {
 	return []dbcore.Field{
 		{Key: "agent_ts", Value: dbcore.Timestamp(m.AgentTS)},
 		{Key: "yc360_version", Value: m.YC360Version},
@@ -180,10 +194,6 @@ func targetFields(m Metadata) []dbcore.Field {
 		{Key: "target_tls_verify", Value: m.TargetTLSVerify},
 		{Key: "target_tls_ca_file", Value: m.TargetTLSCAFile},
 		{Key: "target_tls_server_name", Value: m.TargetTLSServerName},
-
-		// Policy, so a refused connection still records intent.
-		{Key: "explain_mode", Value: m.ExplainMode},
-		{Key: "explain_literals", Value: m.ExplainLiterals},
 	}
 }
 
@@ -363,7 +373,7 @@ func (m *MetadataCollector) WriteOpening(w io.Writer, s SampleContext) error {
 
 // Sample writes the server block; only the write can fail.
 func (m *MetadataCollector) Sample(ctx context.Context, q Querier, w io.Writer, s SampleContext) error {
-	collected := Collect(ctx, q, m.target, m.agentNow, m.inspect)
+	collected := collect(ctx, q, m.target, m.agentNow, m.inspect, s.Now)
 
 	collected.YC360Version = m.yc360Version
 	collected.ExplainMode = m.collected.ExplainMode
@@ -432,11 +442,18 @@ func writeMetadataBlock(w io.Writer, source string, header []dbcore.HeaderField,
 // Collect runs the probes, each recording its own failure, split by privilege so
 // one missing grant costs one section.
 func Collect(ctx context.Context, q Querier, t Target, agentNow time.Time, inspect processLister) Metadata {
+	return collect(ctx, q, t, agentNow, inspect, time.Now)
+}
+
+// collect is Collect with the clock that times its statements.
+func collect(ctx context.Context, q Querier, t Target, agentNow time.Time, inspect processLister,
+	clock func() time.Time,
+) Metadata {
 	m := targetMetadata(t, agentNow)
 	m.LogAccess = LogAccessUnknown
 	m.LogAccessReason = logReasonSettingsUnread
 
-	s := SampleContext{Redact: func(err error) string { return errorText(err, t.Password) }}
+	s := SampleContext{Clock: clock, Redact: func(err error) string { return errorText(err, t.Password) }}
 
 	collectServerFacts(ctx, q, s, &m)
 	collectSettings(ctx, q, s, &m)
@@ -445,9 +462,8 @@ func Collect(ctx context.Context, q Querier, t Target, agentNow time.Time, inspe
 	collectPrivileges(ctx, q, s, &m)
 	collectTableEngines(ctx, q, s, &m)
 
-	// Both need the settings.
 	collectLogAccess(&m)
-	collectSameHost(&m, inspect, time.Now())
+	collectSameHost(ctx, &m, inspect)
 
 	return m
 }
@@ -550,17 +566,29 @@ func collectSettings(ctx context.Context, q Querier, s SampleContext, m *Metadat
 	m.settingsRead = true
 }
 
+// collectUptime reads Uptime in the same-host test's statement, which M3's cycles
+// run too, so that the test takes the server's start from the server's own clock.
+// It needs the variant collectServerFacts read.
 func collectUptime(ctx context.Context, q Querier, s SampleContext, m *Metadata) {
-	res, err := read(ctx, q, s, block{query: "SHOW GLOBAL STATUS WHERE Variable_name = 'Uptime'"})
+	row, err := readSameHostRow(ctx, q, s, m.MySQLVariant)
 	if err != nil {
 		m.UptimeError = s.ErrorText(err)
 
 		return
 	}
 
-	if len(res.rows) == 1 && len(res.rows[0]) >= 2 {
-		m.UptimeSeconds = res.rows[0][1]
-	}
+	m.UptimeSeconds = row.uptime
+	m.sameHostFacts = row.facts()
+}
+
+// collectSameHost decides agent_on_db_host from what collectUptime read.
+func collectSameHost(ctx context.Context, m *Metadata, inspect processLister) {
+	answer := checkSameHost(ctx, m.sameHostFacts, inspect)
+
+	m.AgentOnDBHost = answer.OnDBHost
+	m.AgentOnDBHostBy = answer.By
+	m.AgentOnDBHostEvidence = answer.Evidence
+	m.AgentOnDBHostReason = answer.Reason
 }
 
 // memoryInstrumentsSQL counts memory/% instruments, less the always-on

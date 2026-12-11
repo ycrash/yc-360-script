@@ -21,20 +21,49 @@ type Sampler = dbcore.Sampler[Querier, Facts]
 type SamplerOptions struct {
 	// Interval is the cycles' period.
 	Interval time.Duration
+
+	// YC360Version is the agent's version, written in the target block.
+	YC360Version string
+
+	// Runner names the machine the agent runs on.
+	Runner string
+
+	// DeclaredOnDBHost is the target's agentOnDbHost.
+	DeclaredOnDBHost bool
+
+	// FullCaptureStarted returns when the full capture running concurrently with the
+	// cycles started, zero while none runs; nil where none can run.
+	FullCaptureStarted func() time.Time
 }
 
 // NewSampler returns the sampler for t. Its monitor holds the connection from one
 // cycle to the next.
 func NewSampler(t Target, opts SamplerOptions) *Sampler {
-	return newSampler(t, opts, nil)
+	return newSampler(t, opts, nil, nil)
 }
 
-// newSampler is NewSampler with dial in place of Connect, for tests.
-func newSampler(t Target, opts SamplerOptions, dial dialFunc) *Sampler {
+// newSampler is NewSampler with dial in place of Connect and inspect in place of this
+// machine's process table, for tests. A cycle also runs sameHostFactsSQL and
+// monitoringUserSQL on the held connection, and the health check runs healthCheckSQL
+// on connections of its own.
+func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLister) *Sampler {
+	sameHost := &dbcore.SameHostBlock[Querier, Facts]{
+		Runner:             opts.Runner,
+		DeclaredOnDBHost:   opts.DeclaredOnDBHost,
+		CheckSameHost:      m3SameHost{inspect: inspect}.check,
+		FullCaptureStarted: opts.FullCaptureStarted,
+	}
+
 	return &Sampler{
 		Monitor:  newMonitor(t, dial),
 		Source:   m3Source,
 		Version:  m3Version,
 		Interval: opts.Interval,
+		Blocks: []dbcore.SampleBlock[Querier, Facts]{
+			m3TargetBlock{target: t, yc360Version: opts.YC360Version},
+			sameHost,
+			m3HealthCheckBlock(),
+			&dbcore.HostVolumesBlock[Querier, Facts]{SameHost: sameHost, Directories: &dbcore.VolumeDirectories{}},
+		},
 	}
 }

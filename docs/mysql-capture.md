@@ -134,7 +134,8 @@ they are filed under it, the connection's default.
 
 As for PostgreSQL. The measurement it stands in for: a `mysqld` or `mariadbd`
 process on this machine that started when the connected server says it did
-(`now - Uptime`, within 2s; `agent_on_db_host_by=process_start_time`). Or one
+(the server's own clock less its `Uptime`, both read in one statement, within
+2s; `agent_on_db_host_by=process_start_time`). Or one
 that is older than the server while its threads are not
 (`thread_start_time`): the official Docker image's entrypoint initialises the
 data directory and then execs `mysqld`, which keeps the entrypoint's start, so
@@ -142,6 +143,12 @@ after a first boot the process is older than the server by the init's length
 for the container's whole life. An agent in a container of its own sees no
 process beside it and says `unknown`, `reason=container`; one that shares the
 server container's process table (`--pid=container:<name>`) can say yes.
+
+The check gives no answer, `unknown` with `reason=probe_timeout`, where that
+statement took longer than 2s, since a server that stalled inside it may have
+read `Uptime` late, or where reading this machine's process table took longer
+than 10s. Where host data is not captured, the console says why and, where a
+change would allow it, which.
 
 ## When the agent cannot connect
 

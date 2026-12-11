@@ -115,7 +115,7 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 		warnMariaDB(m)
 
 		hostStarted = true
-		hostCollectors = c.startHostCapture(ctx, cctx, m, duration)
+		hostCollectors = c.startHostCapture(ctx, cctx, m, duration, true)
 	})
 
 	window := mysql.NewWindow(target, duration,
@@ -132,7 +132,7 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	// Never reached the server: only the operator's declaration allows host capture.
 	if !hostStarted {
-		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration)
+		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
 	}
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
@@ -191,8 +191,12 @@ func (c *MySQLCapture) frequency() time.Duration {
 	return c.Target.Frequency.Duration()
 }
 
-// startHostCapture runs host collectors on the database's machine, else records the skip.
-func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m mysql.Metadata, window time.Duration) []hostCollector {
+// startHostCapture runs host collectors on the database's machine, else records the
+// skip and the change that would allow it. connected says whether any connection
+// opened.
+func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m mysql.Metadata, window time.Duration,
+	connected bool,
+) []hostCollector {
 	if m.DeclarationContradicted {
 		logger.Warn().Msgf("mysql agentOnDbHost is set, but this run measured that the database "+
 			"is on another machine (%s); host capture stays off - the measurement wins.",
@@ -202,6 +206,15 @@ func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext
 	if m.HostArtifacts != dbcore.HostArtifactsCaptured {
 		logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
 			"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
+
+		hint := mysql.HostCaptureHint(m.AgentOnDBHostReason)
+		if connected {
+			hint = mysql.HostCaptureHintSomeConnected(m.AgentOnDBHostReason)
+		}
+
+		if hint != "" {
+			logger.Log("Host capture: %s", hint)
+		}
 
 		return nil
 	}

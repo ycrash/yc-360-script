@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 func metadataServer(version string, logError string) *fakeQuerier {
@@ -29,9 +31,7 @@ func metadataServer(version string, logError string) *fakeQuerier {
 				{"performance_schema", "ON"},
 			},
 		}).
-		on("SHOW GLOBAL STATUS WHERE Variable_name = 'Uptime'", fakeResult{
-			columns: []string{"Variable_name", "Value"}, rows: [][]any{{"Uptime", "3600"}},
-		}).
+		on("performance_schema.global_status", sameHostStatement(logError)).
 		on("performance_schema.setup_consumers", fakeResult{
 			columns: []string{"cpu", "global", "thread", "digest", "timed", "mem_on", "mem_all"},
 			rows:    [][]any{{"YES", "YES", "YES", "YES", 12, 0, 420}},
@@ -45,6 +45,17 @@ func metadataServer(version string, logError string) *fakeQuerier {
 		})
 }
 
+// sameHostStatement answers the same-host statement: the server's clock at testAt and
+// an hour of Uptime, so the server started at testAt less an hour.
+func sameHostStatement(logError string) fakeResult {
+	return fakeResult{
+		columns: []string{"UNIX_TIMESTAMP()", "uptime", "@@datadir", "@@pid_file", "@@socket", "@@log_error"},
+		rows: [][]any{{
+			testAt.Unix(), "3600", "/var/lib/mysql/", "/var/run/mysqld/mysqld.pid", "/var/run/mysqld/mysqld.sock", logError,
+		}},
+	}
+}
+
 type fakeProcesses struct {
 	processes      []serverProcess
 	foreignVisible bool
@@ -52,7 +63,7 @@ type fakeProcesses struct {
 	unreadable     bool
 }
 
-func (f fakeProcesses) serverProcesses() ([]serverProcess, bool, bool) {
+func (f fakeProcesses) serverProcesses(context.Context) ([]serverProcess, bool, bool) {
 	return f.processes, f.foreignVisible, !f.unreadable
 }
 
@@ -173,8 +184,7 @@ func TestErrorLogResolvesAsTheServerWould(t *testing.T) {
 }
 
 func TestSameHostIsTheServersOwnStart(t *testing.T) {
-	now := testAt
-	started := now.Add(-3600 * time.Second)
+	started := testAt.Add(-time.Hour)
 
 	tests := []struct {
 		name    string
@@ -209,11 +219,10 @@ func TestSameHostIsTheServersOwnStart(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := Metadata{UptimeSeconds: "3600"}
-			collectSameHost(&m, tt.procs, now)
+			answer := decideSameHost(context.Background(), sameHostFacts{serverStart: started}, tt.procs)
 
-			assert.Equal(t, tt.verdict, m.AgentOnDBHost)
-			assert.Equal(t, tt.reason, m.AgentOnDBHostReason)
+			assert.Equal(t, tt.verdict, answer.OnDBHost)
+			assert.Equal(t, tt.reason, answer.Reason)
 		})
 	}
 }
@@ -246,14 +255,13 @@ func TestTheFirstThreadsStartIsReadFromProc(t *testing.T) {
 	write(filepath.Join(proc, "3", "task", "3", "stat"), statLine(3, "mysqld", 50))
 	assert.True(t, firstThreadStart(proc, 3, started).IsZero(), "no thread but the first")
 
-	m := Metadata{UptimeSeconds: "3600"}
-	collectSameHost(&m, fakeProcesses{
+	answer := decideSameHost(context.Background(), sameHostFacts{serverStart: testAt.Add(-time.Hour)}, fakeProcesses{
 		processes:      []serverProcess{{pid: 1, started: testAt.Add(-3607 * time.Second), threadsStarted: testAt.Add(-3600 * time.Second)}},
 		foreignVisible: true,
-	}, testAt)
+	})
 
-	assert.Equal(t, "yes", m.AgentOnDBHost)
-	assert.Equal(t, hostConfirmedByThreadStart, m.AgentOnDBHostBy)
+	assert.Equal(t, "yes", answer.OnDBHost)
+	assert.Equal(t, hostConfirmedByThreadStart, answer.By)
 }
 
 func TestADeclarationRaisesOnlyAnUnknown(t *testing.T) {
@@ -283,4 +291,245 @@ func TestTheTargetBlockSurvivesARefusedConnection(t *testing.T) {
 	assert.Contains(t, out.String(), "target_tls_ca_file,/etc/ca.pem\n")
 	assert.Contains(t, out.String(), "explain_mode,all\n")
 	assert.NotContains(t, out.String(), "s3cret")
+}
+
+func TestSameHostTakesTheServersStartFromItsOwnClock(t *testing.T) {
+	row := sameHostRow{
+		serverClock: "1793441395",
+		uptime:      "14",
+		datadir:     "/var/lib/mysql/",
+		logError:    "./db1.err",
+		reads:       dbcore.Span{Start: testAt, End: testAt.Add(3 * time.Millisecond)},
+	}
+
+	facts := row.facts()
+
+	assert.Equal(t, time.Unix(1793441381, 0), facts.serverStart)
+	assert.Equal(t, 3*time.Millisecond, facts.statement)
+	assert.Equal(t, "/var/lib/mysql/db1.err", facts.logPath)
+	assert.True(t, sameHostRow{serverClock: "1793441395"}.facts().serverStart.IsZero(), "Uptime not read")
+	assert.True(t, sameHostRow{uptime: "14"}.facts().serverStart.IsZero(), "the server's clock not read")
+}
+
+func TestSameHostGivesNoAnswerAfterAStatementSlowerThanItsTolerance(t *testing.T) {
+	started := testAt.Add(-time.Hour)
+
+	for name, procs := range map[string]fakeProcesses{
+		"a server that started then": {processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true},
+		"another server":             {processes: []serverProcess{{pid: 7, started: started.Add(-time.Hour)}}, foreignVisible: true},
+		"no server":                  {foreignVisible: true},
+	} {
+		slow := decideSameHost(context.Background(),
+			sameHostFacts{serverStart: started, statement: startTolerance + time.Millisecond}, procs)
+
+		assert.Equal(t, "unknown", slow.OnDBHost, "%s: never a no after a slow statement", name)
+		assert.Equal(t, hostReasonProbeTimeout, slow.Reason, name)
+	}
+
+	answered := decideSameHost(context.Background(), sameHostFacts{serverStart: started, statement: startTolerance},
+		fakeProcesses{processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true})
+	assert.Equal(t, "yes", answered.OnDBHost, "a statement as long as the tolerance still answers")
+}
+
+func TestSameHostEvidenceIsWhatThisMachineShows(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "mysqld.pid")
+	log := filepath.Join(dir, "error.log")
+
+	require.NoError(t, os.WriteFile(pidFile, []byte("2817\n"), 0o600))
+	require.NoError(t, os.WriteFile(log, nil, 0o600))
+
+	facts := sameHostFacts{pidFile: pidFile, socket: filepath.Join(dir, "mysqld.sock"), logPath: log}
+
+	assert.Equal(t, []string{evidencePidFile, evidenceLogFile}, sameHostEvidence(facts, 2817))
+	assert.Equal(t, []string{evidenceLogFile}, sameHostEvidence(facts, 1), "the pid file names another process")
+	assert.Empty(t, sameHostEvidence(sameHostFacts{}, 2817), "the server named no file")
+}
+
+// hangingProcesses' process read waits until its context ends, then reports the
+// table, and sends the deadline it was given to deadlines unless that is nil.
+type hangingProcesses struct {
+	fakeProcesses
+
+	deadlines chan time.Time
+}
+
+func (h hangingProcesses) serverProcesses(ctx context.Context) ([]serverProcess, bool, bool) {
+	if h.deadlines != nil {
+		deadline, _ := ctx.Deadline()
+		h.deadlines <- deadline
+	}
+
+	<-ctx.Done()
+
+	return h.processes, h.foreignVisible, true
+}
+
+// unstoppableProcesses' process read ignores its context, as a read of /proc can.
+type unstoppableProcesses struct {
+	fakeProcesses
+
+	release chan struct{}
+}
+
+func (u unstoppableProcesses) serverProcesses(context.Context) ([]serverProcess, bool, bool) {
+	<-u.release
+
+	return nil, false, false
+}
+
+func shortContext(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	t.Cleanup(cancel)
+
+	return ctx
+}
+
+func TestSameHostCheckRunsOutOfTimeAsUnknown(t *testing.T) {
+	started := testAt.Add(-time.Hour)
+	inspect := hangingProcesses{fakeProcesses: fakeProcesses{
+		processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true,
+	}}
+
+	begun := time.Now()
+	answer := checkSameHost(shortContext(t), sameHostFacts{serverStart: started}, inspect)
+
+	assert.Less(t, time.Since(begun), 5*time.Second, "the check returns when its time is up")
+	assert.Equal(t, "unknown", answer.OnDBHost, "the table was read after the time ran out, so its match is not taken")
+	assert.Equal(t, hostReasonProbeTimeout, answer.Reason)
+	assert.Empty(t, answer.By)
+}
+
+func TestSameHostCheckReturnsAtItsLimitThoughAReadCannotStop(t *testing.T) {
+	inspect := unstoppableProcesses{release: make(chan struct{})}
+	t.Cleanup(func() { close(inspect.release) })
+
+	begun := time.Now()
+	answer := checkSameHost(shortContext(t), sameHostFacts{serverStart: testAt}, inspect)
+
+	assert.Less(t, time.Since(begun), 5*time.Second, "the caller is not kept waiting on the read")
+	assert.Equal(t, hostReasonProbeTimeout, answer.Reason)
+}
+
+func TestSameHostCheckHasALimitOfItsOwn(t *testing.T) {
+	inspect := hangingProcesses{deadlines: make(chan time.Time, 1)}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+
+	begun := time.Now()
+	answer := checkSameHost(ctx, sameHostFacts{serverStart: testAt}, inspect)
+
+	select {
+	case deadline := <-inspect.deadlines:
+		assert.WithinDuration(t, begun.Add(sameHostTimeout), deadline, time.Second,
+			"the process read is bounded though the caller set no deadline")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the process read never ran")
+	}
+
+	assert.Equal(t, hostReasonProbeTimeout, answer.Reason, "a check stopped by its caller has no answer either")
+}
+
+// startedAtTheFakeServersStart is a process table whose mysqld started 0.3s after the
+// server metadataServer answers for.
+var startedAtTheFakeServersStart = fakeProcesses{
+	processes:      []serverProcess{{pid: 7, started: testAt.Add(-time.Hour).Add(300 * time.Millisecond)}},
+	foreignVisible: true,
+}
+
+func TestCollectTakesTheServersStartFromItsOwnClock(t *testing.T) {
+	now := testAt
+	delay := 2500 * time.Millisecond
+	q := clockedQuerier{Querier: metadataServer("8.4.3", "stderr"), slow: "setup_consumers", delay: &delay, clock: &now}
+
+	m := collect(context.Background(), q, Target{}, testAt, startedAtTheFakeServersStart, func() time.Time { return now })
+
+	assert.Equal(t, "yes", m.AgentOnDBHost, "a slow read after the uptime read does not move the server's start")
+	assert.Equal(t, hostConfirmedByStartTime, m.AgentOnDBHostBy)
+}
+
+func TestCollectGivesNoAnswerAfterASlowUptimeRead(t *testing.T) {
+	now := testAt
+	delay := 2500 * time.Millisecond
+	q := clockedQuerier{
+		Querier: metadataServer("8.4.3", "stderr"), slow: "performance_schema.global_status", delay: &delay, clock: &now,
+	}
+
+	m := collect(context.Background(), q, Target{}, testAt, startedAtTheFakeServersStart, func() time.Time { return now })
+
+	assert.Equal(t, "3600", m.UptimeSeconds, "uptime_seconds is written as read")
+	assert.Equal(t, "unknown", m.AgentOnDBHost)
+	assert.Equal(t, hostReasonProbeTimeout, m.AgentOnDBHostReason)
+}
+
+func TestCollectReadsUptimeFromInformationSchemaOnMariaDB(t *testing.T) {
+	q := metadataServer("10.11.6-MariaDB-1:10.11.6+maria~ubu2204", "stderr")
+	q.results = append([]fakeMatch{{"information_schema.GLOBAL_STATUS", sameHostStatement("stderr")}}, q.results...)
+
+	m := Collect(context.Background(), q, Target{}, testAt, startedAtTheFakeServersStart)
+
+	assert.Equal(t, "3600", m.UptimeSeconds)
+	assert.Equal(t, 1, q.count("information_schema.GLOBAL_STATUS"))
+	assert.Zero(t, q.count("performance_schema.global_status"), "MariaDB has no Uptime row there")
+}
+
+func TestCollectStopsTheSameHostCheckWhenItsContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	m := Collect(ctx, metadataServer("8.4.3", "stderr"), Target{}, testAt, startedAtTheFakeServersStart)
+
+	assert.Equal(t, "3600", m.UptimeSeconds, "the statement was read, so only the check was cut short")
+	assert.Equal(t, "unknown", m.AgentOnDBHost)
+	assert.Equal(t, hostReasonProbeTimeout, m.AgentOnDBHostReason)
+}
+
+func TestHostCaptureHintCoversEveryReason(t *testing.T) {
+	for _, reason := range []string{
+		hostReasonNoConnection,
+		hostReasonUptimeUnread,
+		hostReasonProcessesUnread,
+		hostReasonContainer,
+		hostReasonNoServerProcess,
+		hostReasonStartMismatch,
+		hostReasonForeignProcesses,
+		hostReasonProbeTimeout,
+	} {
+		assert.NotEmpty(t, HostCaptureHint(reason), "reason %q has no line for the agent log", reason)
+	}
+
+	assert.Empty(t, HostCaptureHint(""), "a yes carries no reason and needs no hint")
+}
+
+func TestHostCaptureHintSomeConnectedChangesOnlyNoConnection(t *testing.T) {
+	for _, reason := range []string{
+		hostReasonUptimeUnread,
+		hostReasonProcessesUnread,
+		hostReasonContainer,
+		hostReasonNoServerProcess,
+		hostReasonStartMismatch,
+		hostReasonForeignProcesses,
+		hostReasonProbeTimeout,
+		"",
+	} {
+		assert.Equal(t, HostCaptureHint(reason), HostCaptureHintSomeConnected(reason), "reason %q", reason)
+	}
+
+	hint := HostCaptureHintSomeConnected(hostReasonNoConnection)
+	assert.Contains(t, hint, "though others opened")
+	assert.NotContains(t, hint, "is down", "the database answered on the other connections")
+}
+
+func TestVolumeDirectoriesAreTheDataDirectoryAndTheBinaryLogs(t *testing.T) {
+	assert.Equal(t, []dbcore.VolumeDirectory{
+		{Name: "datadir", Path: "/var/lib/mysql/"},
+		{Name: "binary_log", Path: "/var/lib/mysql"},
+	}, volumeDirectories("/var/lib/mysql/", "/var/lib/mysql/binlog"))
+
+	assert.Equal(t, []dbcore.VolumeDirectory{{Name: "datadir", Path: "/var/lib/mysql/"}},
+		volumeDirectories("/var/lib/mysql/", ""), "binary logging off names no binary log")
+	assert.Empty(t, volumeDirectories("", ""))
 }
