@@ -1,4 +1,4 @@
-# MySQL 8.0, 8.4 and 9.7, and Percona Server, for the capture matrix.
+# MySQL 8.0, 8.4, 9.7 and 26.x, and Percona Server, for the capture matrix.
 #
 #   scripts/mysql-matrix-setup.sh
 #   docker compose -f compose.mysql.yaml up -d --wait
@@ -6,7 +6,7 @@
 #   docker compose -f compose.mysql.yaml down -v
 #
 # Opt-in rather than part of `go test ./...`, as compose.pg.yaml is: it needs
-# Docker and five servers. A separate file from compose.pg.yaml, so starting one
+# Docker and six servers. A separate file from compose.pg.yaml, so starting one
 # engine's matrix does not start the other's.
 #
 # The setup script is a prerequisite, not a convenience. @@log_error is a path
@@ -34,6 +34,9 @@
 #              signed by the test CA; GTID on, as the replica profile's source.
 #   my9        9.7, the last 9.x line; CPU consumer on; log_error_verbosity=3, which
 #              writes "Aborted connection" notes.
+#   my26       26.x, the releases numbered by year and month that follow 9.7;
+#              the server's defaults but for innodb_print_all_deadlocks, so
+#              the CPU consumer is off.
 #   percona84  Percona Server 8.4: variant detection from version_comment.
 #
 # Every server gets the same init script. Because YAML merge keys REPLACE a
@@ -118,6 +121,17 @@ services:
     volumes:
       - ./internal/capture/mysql/testdata/my_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro
       - /tmp/yc-mylogs/my9:/tmp/yc-mylogs/my9
+
+  my26:
+    <<: *my-common
+    image: mysql:26
+    ports: ["13326:3306"]
+    command:
+      - --innodb-print-all-deadlocks=ON
+      - --log-error=/tmp/yc-mylogs/my26/error.log
+    volumes:
+      - ./internal/capture/mysql/testdata/my_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro
+      - /tmp/yc-mylogs/my26:/tmp/yc-mylogs/my26
 
   percona84:
     <<: *my-common

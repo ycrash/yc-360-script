@@ -10,7 +10,7 @@ the end.
 This file is step 1 of `mysql-capture-plan.md`'s order of work: what the spec's
 queries do on real servers, recorded so the code that depends on them does not
 rest on belief. Measured 2026-10-27 on the two 8.0 servers, and 2026-10-30 on
-all five.
+all five of that time. `my26` joined on 2026-12-11; see *MySQL 26.10*.
 
 ## What was run
 
@@ -20,9 +20,10 @@ all five.
 | `my80old` | `mysql:8.0.27` (amd64, emulated on Apple Silicon) | 8.0.27 |
 | `my84` | `mysql:8.4` | 8.4.13 |
 | `my9` | `mysql:9.7` | 9.7.4 |
+| `my26` | `mysql:26` | 26.10.0 |
 | `percona84` | `percona/percona-server:8.4` | 8.4.11-11 |
 
-`go test -tags mysqlintegration` passes on all five, every role:
+`go test -tags mysqlintegration` passes on all six, every role:
 `TestMatrixWindow` (every file, all three roles), `TestMatrixScenarios` (the
 staged cases below), `TestMatrixPlaintextLoginNeverRequestsTheServersKey`, and
 `TestMatrixVerifiedTLS` on `my84`. A finding marked *8.0 only* was probed by
@@ -113,11 +114,11 @@ sections below.
 Asserted by `TestMatrixWindow` for the two roles that may read
 `performance_schema`.
 
-| Flag | `my80` | `my80old` | `my84` | `my9` | `percona84` |
-|---|---|---|---|---|---|
-| `has_cpu_time_instrument_enabled` | false, `consumers_off` | false, `version_before_8.0.28` | true | true | false, `consumers_off` |
-| `has_statement_memory_tracking` | true | false | true | true | true |
-| `has_memory_instruments_enabled` | false (`memory/%=OFF`) | true | true | true | true |
+| Flag | `my80` | `my80old` | `my84` | `my9` | `my26` | `percona84` |
+|---|---|---|---|---|---|---|
+| `has_cpu_time_instrument_enabled` | false, `consumers_off` | false, `version_before_8.0.28` | true | true | false, `consumers_off` | false, `consumers_off` |
+| `has_statement_memory_tracking` | true | false | true | true | true | true |
+| `has_memory_instruments_enabled` | false (`memory/%=OFF`) | true | true | true | true | true |
 
 - `--performance-schema-instrument=memory/%=OFF` leaves the 76
   `memory/performance_schema/%` instruments on: they cannot be switched off.
@@ -183,7 +184,7 @@ Asserted by `TestMatrixWindow` for the two roles that may read
    verdict is `no reason=no_server_process`, which is right. The yes path is
    unit-tested only.
 
-## Staged cases (`TestMatrixScenarios`, all five)
+## Staged cases (`TestMatrixScenarios`, all six)
 
 Before the window, the scenario truncates the digest and index-usage summaries
 (test setup only: the agent never writes to the server) and runs a slow
@@ -372,6 +373,43 @@ root, and removed.
   says `cpu_time_reason,performance_schema_off`. All sixteen files were
   `status=complete`. `replication_group_members` is one of them, so a server
   that is no replica reads `mechanism=unknown`.
+
+## MySQL 26.10 (`my26`)
+
+`mysql:26` is 26.10.0, of the releases numbered by year and month that follow
+9.7. `my26` runs it with the server's defaults but for
+`innodb_print_all_deadlocks`. The matrix passes on it with no change to the
+capture: every file as all three roles, and the staged cases. What differs from
+9.7.4, measured on 2026-12-11 by comparing `my26`'s catalogs with `my9`'s:
+
+- `VERSION()` is `26.10.0`. `parseVersion` reads major 26, so every version
+  check answers as on 9.7.
+- `performance_schema`, `information_schema` and `sys` differ in six columns,
+  and the capture reads none of them: `replication_applier_configuration`
+  gained `APPLIER_VERSION`, `APPLIER_WORKER_COUNT` and
+  `APPLIER_EVENT_MEMORY_LIMIT`, the two `JSON_DUALITY_VIEW_*` tables gained
+  `ALLOW_CHECK`, and `sys.version`'s `mysql_version` is `varchar(7)` for
+  `varchar(5)`.
+- Fourteen global variables are new and none is gone: `tls_kex`, `force_pqc`
+  and `use_pqc_sign`, each also under an `admin_`, `mysqlx_` and `replication_`
+  prefix, `innodb_autoinc_preallocate` and `rpl_dump_thread_account_affinity`.
+  `global_status` gained `Mysqlx_tls_kex`, `Mysqlx_force_pqc` and
+  `Mysqlx_use_pqc_sign`, and lost nothing.
+- `INNODB_METRICS` lost `undo_truncate_start_logging_count` and
+  `undo_truncate_done_logging_count`, which the capture does not read.
+- `setup_instruments` has 1,220 names for 1,277. 120 `memory/innodb/%` names
+  are gone and 13 are new, so `my_memory.txt`'s `innodb_memory` block has
+  fewer rows; `memory/innodb/buf_buf_pool` and the two
+  `memory/sql/Prepared_statement::%` names the capture reads by name are there.
+  The rest: one `wait/io` name gone, and 5 `memory/csa`, 30 `stage/csa` and 16
+  `wait/synch` names new. No instrument both servers have changed its default.
+- `setup_consumers` has the same rows. `events_statements_cpu`, which `my9`
+  turns on, is off by default, so `has_cpu_time_instrument_enabled` is false
+  with `consumers_off`.
+- The error log's lines have the same form, and `my_deadlocks.txt` reads the
+  forced deadlock's report as on 9.7.4.
+- `EXPLAIN`'s default format is `TREE` and `explain_json_format_version` is 2,
+  on both.
 
 ## Other findings
 

@@ -48,6 +48,7 @@ var matrixServers = []matrixServer{
 	{service: "my80old", port: 13370, cpuReason: cpuReasonVersion, memoryInstrument: true, variant: VariantMySQL},
 	{service: "my84", port: 13384, cpuTime: true, memoryTracking: true, memoryInstrument: true, printAll: true, variant: VariantMySQL},
 	{service: "my9", port: 13390, cpuTime: true, memoryTracking: true, memoryInstrument: true, printAll: true, variant: VariantMySQL},
+	{service: "my26", port: 13326, cpuReason: cpuReasonConsumers, memoryTracking: true, memoryInstrument: true, printAll: true, variant: VariantMySQL},
 	{service: "percona84", port: 13394, cpuReason: cpuReasonConsumers, memoryTracking: true, memoryInstrument: true, printAll: true, variant: VariantPercona},
 }
 

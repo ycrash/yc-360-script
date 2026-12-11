@@ -1,7 +1,7 @@
 name: Database matrix
 
 # The PostgreSQL and MySQL capture suites behind the pgintegration and
-# mysqlintegration build tags. Each needs Docker and five database servers, so
+# mysqlintegration build tags. Each needs Docker and six database servers, so
 # neither is part of `go test ./...`, and each runs as its own job on a plain
 # runner: a job that runs inside a container has no Docker socket. A suite
 # takes about a quarter of an hour, so they run only when the database code or
@@ -108,7 +108,7 @@ jobs:
         run: docker compose -f compose.pg.yaml --profile replica down -v
 
   mysql:
-    name: MySQL 8.0-9 and Percona 8.4
+    name: MySQL 8.0-26 and Percona 8.4
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
