@@ -7,13 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"yc-agent/internal/capture/dbcore"
 )
 
 func metadataServer(version string, logError string) *fakeQuerier {
@@ -299,36 +298,14 @@ func TestSameHostTakesTheServersStartFromItsOwnClock(t *testing.T) {
 		uptime:      "14",
 		datadir:     "/var/lib/mysql/",
 		logError:    "./db1.err",
-		reads:       dbcore.Span{Start: testAt, End: testAt.Add(3 * time.Millisecond)},
 	}
 
 	facts := row.facts()
 
 	assert.Equal(t, time.Unix(1793441381, 0), facts.serverStart)
-	assert.Equal(t, 3*time.Millisecond, facts.statement)
 	assert.Equal(t, "/var/lib/mysql/db1.err", facts.logPath)
 	assert.True(t, sameHostRow{serverClock: "1793441395"}.facts().serverStart.IsZero(), "Uptime not read")
 	assert.True(t, sameHostRow{uptime: "14"}.facts().serverStart.IsZero(), "the server's clock not read")
-}
-
-func TestSameHostGivesNoAnswerAfterAStatementSlowerThanItsTolerance(t *testing.T) {
-	started := testAt.Add(-time.Hour)
-
-	for name, procs := range map[string]fakeProcesses{
-		"a server that started then": {processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true},
-		"another server":             {processes: []serverProcess{{pid: 7, started: started.Add(-time.Hour)}}, foreignVisible: true},
-		"no server":                  {foreignVisible: true},
-	} {
-		slow := decideSameHost(context.Background(),
-			sameHostFacts{serverStart: started, statement: startTolerance + time.Millisecond}, procs)
-
-		assert.Equal(t, "unknown", slow.OnDBHost, "%s: never a no after a slow statement", name)
-		assert.Equal(t, hostReasonProbeTimeout, slow.Reason, name)
-	}
-
-	answered := decideSameHost(context.Background(), sameHostFacts{serverStart: started, statement: startTolerance},
-		fakeProcesses{processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true})
-	assert.Equal(t, "yes", answered.OnDBHost, "a statement as long as the tolerance still answers")
 }
 
 func TestSameHostEvidenceIsWhatThisMachineShows(t *testing.T) {
@@ -397,9 +374,21 @@ func TestSameHostCheckRunsOutOfTimeAsUnknown(t *testing.T) {
 	answer := checkSameHost(shortContext(t), sameHostFacts{serverStart: started}, inspect)
 
 	assert.Less(t, time.Since(begun), 5*time.Second, "the check returns when its time is up")
-	assert.Equal(t, "unknown", answer.OnDBHost, "the table was read after the time ran out, so its match is not taken")
+	assert.Equal(t, "unknown", answer.OnDBHost)
 	assert.Equal(t, hostReasonProbeTimeout, answer.Reason)
 	assert.Empty(t, answer.By)
+}
+
+func TestSameHostDecisionTakesNoTableReadAfterItsContextEnded(t *testing.T) {
+	started := testAt.Add(-time.Hour)
+	inspect := hangingProcesses{fakeProcesses: fakeProcesses{
+		processes: []serverProcess{{pid: 7, started: started}}, foreignVisible: true,
+	}}
+
+	answer := decideSameHost(shortContext(t), sameHostFacts{serverStart: started}, inspect)
+
+	assert.Equal(t, "unknown", answer.OnDBHost, "the table was read after the time ran out, so its match is not taken")
+	assert.Equal(t, hostReasonProbeTimeout, answer.Reason)
 }
 
 func TestSameHostCheckReturnsAtItsLimitThoughAReadCannotStop(t *testing.T) {
@@ -433,6 +422,38 @@ func TestSameHostCheckHasALimitOfItsOwn(t *testing.T) {
 	assert.Equal(t, hostReasonProbeTimeout, answer.Reason, "a check stopped by its caller has no answer either")
 }
 
+// countedProcesses' process read counts its calls and waits for release.
+type countedProcesses struct {
+	fakeProcesses
+
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (c *countedProcesses) serverProcesses(context.Context) ([]serverProcess, bool, bool) {
+	c.calls.Add(1)
+	<-c.release
+
+	return nil, false, false
+}
+
+func TestSameHostCheckerStartsNoSecondCheckWhileOneRuns(t *testing.T) {
+	inspect := &countedProcesses{release: make(chan struct{})}
+	checker := &sameHostChecker{inspect: inspect}
+	facts := sameHostFacts{serverStart: testAt}
+
+	assert.Equal(t, hostReasonProbeTimeout, checker.check(shortContext(t), facts).Reason)
+	assert.Equal(t, hostReasonProbeTimeout, checker.check(context.Background(), facts).Reason,
+		"the check before still waits on its read")
+	assert.EqualValues(t, 1, inspect.calls.Load(), "no second read while the first has not returned")
+
+	close(inspect.release)
+	require.Eventually(t, func() bool { return !checker.running.Load() }, 5*time.Second, time.Millisecond)
+
+	assert.Equal(t, hostReasonProcessesUnread, checker.check(context.Background(), facts).Reason)
+	assert.EqualValues(t, 2, inspect.calls.Load(), "once the read returned, the next check reads again")
+}
+
 // startedAtTheFakeServersStart is a process table whose mysqld started 0.3s after the
 // server metadataServer answers for.
 var startedAtTheFakeServersStart = fakeProcesses{
@@ -451,7 +472,7 @@ func TestCollectTakesTheServersStartFromItsOwnClock(t *testing.T) {
 	assert.Equal(t, hostConfirmedByStartTime, m.AgentOnDBHostBy)
 }
 
-func TestCollectGivesNoAnswerAfterASlowUptimeRead(t *testing.T) {
+func TestCollectAnswersAfterASlowSameHostStatement(t *testing.T) {
 	now := testAt
 	delay := 2500 * time.Millisecond
 	q := clockedQuerier{
@@ -460,9 +481,30 @@ func TestCollectGivesNoAnswerAfterASlowUptimeRead(t *testing.T) {
 
 	m := collect(context.Background(), q, Target{}, testAt, startedAtTheFakeServersStart, func() time.Time { return now })
 
-	assert.Equal(t, "3600", m.UptimeSeconds, "uptime_seconds is written as read")
-	assert.Equal(t, "unknown", m.AgentOnDBHost)
-	assert.Equal(t, hostReasonProbeTimeout, m.AgentOnDBHostReason)
+	assert.Equal(t, "3600", m.UptimeSeconds)
+	assert.Equal(t, "yes", m.AgentOnDBHost, "the server took its clock and Uptime when it began the statement")
+	assert.Equal(t, hostConfirmedByStartTime, m.AgentOnDBHostBy)
+}
+
+func TestASlowSameHostStatementStillContradictsADeclaration(t *testing.T) {
+	now := testAt
+	delay := 2500 * time.Millisecond
+	q := clockedQuerier{
+		Querier: metadataServer("8.4.3", "stderr"), slow: "performance_schema.global_status", delay: &delay, clock: &now,
+	}
+
+	collector := NewMetadata(Target{}, "test", testAt, "")
+	collector.inspect = fakeProcesses{foreignVisible: true}
+	collector.DeclareOnDBHost(true)
+
+	var out bytes.Buffer
+	require.NoError(t, collector.Sample(context.Background(), q, &out, SampleContext{Clock: func() time.Time { return now }}))
+
+	m := collector.Collected()
+	assert.Equal(t, "no", m.AgentOnDBHost, "no mysqld runs on this machine")
+	assert.Equal(t, hostReasonNoServerProcess, m.AgentOnDBHostReason)
+	assert.True(t, m.DeclarationContradicted)
+	assert.Equal(t, "skipped", m.HostArtifacts, "host data stays off")
 }
 
 func TestCollectReadsUptimeFromInformationSchemaOnMariaDB(t *testing.T) {
@@ -521,15 +563,4 @@ func TestHostCaptureHintSomeConnectedChangesOnlyNoConnection(t *testing.T) {
 	hint := HostCaptureHintSomeConnected(hostReasonNoConnection)
 	assert.Contains(t, hint, "though others opened")
 	assert.NotContains(t, hint, "is down", "the database answered on the other connections")
-}
-
-func TestVolumeDirectoriesAreTheDataDirectoryAndTheBinaryLogs(t *testing.T) {
-	assert.Equal(t, []dbcore.VolumeDirectory{
-		{Name: "datadir", Path: "/var/lib/mysql/"},
-		{Name: "binary_log", Path: "/var/lib/mysql"},
-	}, volumeDirectories("/var/lib/mysql/", "/var/lib/mysql/binlog"))
-
-	assert.Equal(t, []dbcore.VolumeDirectory{{Name: "datadir", Path: "/var/lib/mysql/"}},
-		volumeDirectories("/var/lib/mysql/", ""), "binary logging off names no binary log")
-	assert.Empty(t, volumeDirectories("", ""))
 }

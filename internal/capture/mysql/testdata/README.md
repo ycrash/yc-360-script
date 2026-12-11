@@ -278,11 +278,15 @@ and caught up.
 - **The server's start is the server's own.** The test once took the agent's
   clock after the uptime read and three more reads, less `Uptime`, so a slow
   read moved the start it compared. Both the full capture and M3's cycle now
-  read the server's clock (`UNIX_TIMESTAMP()`) and `Uptime` in one statement,
-  and a statement longer than the test's 2s tolerance gives no answer
-  (`probe_timeout`). Beside the server, `TestPermsBesideTheServer` also runs
-  one M3 cycle: `yes` sharing the process table, `unknown` with `container`
-  without it, as the full capture says.
+  read the server's clock (`UNIX_TIMESTAMP()`) and `Uptime` in one statement.
+  Both are taken when the server begins the statement: on all six servers and
+  on MariaDB 10.11.6 (`information_schema.GLOBAL_STATUS`), a `SLEEP(2.5)`
+  before the `Uptime` subquery left the start where a fast statement put it,
+  and two `Uptime` subqueries on either side of it read the same value. A slow
+  statement does not move the start.
+  Beside the server, `TestPermsBesideTheServer` also runs one M3 cycle: `yes`
+  sharing the process table, `unknown` with `container` without it, as the
+  full capture says.
 
 ## Galera (`galera` and `pxc` profiles)
 
@@ -485,15 +489,18 @@ capture: every file as all three roles, and the staged cases. What differs from
   same-host statement returned the server's clock, `Uptime` and the four paths
   on all six servers. The monitoring user's statement, which counts the user's
   sessions in `performance_schema.threads`, was refused with error 1142 on
-  8.0.46, 8.0.27, 8.4.13 and 26.10.0, and answered `yc_monitor`'s with one
+  all six servers and on MariaDB 10.11.6, and answered `yc_monitor`'s with one
   session and a limit of 0, none set. M3 sends it once a run where it is
-  refused (`TestMatrixSamplerSendsARefusedMonitoringUserStatementOnceARun`).
-- **The server's clock less `Uptime` against the agent's.** After a read of
-  under a millisecond, the agent's clock less `Uptime` was 0.87s to 0.89s later
-  than the server's clock less `Uptime` on all six servers
-  (`TestMatrixServersStartFromItsOwnClockMatchesTheAgentsAfterAFastRead`): the
+  refused, and writes `reason=permission_denied` in each cycle of the run
+  (`TestMatrixSamplerSendsARefusedMonitoringUserStatementOnceARun`).
+- **The server's clock less `Uptime` against the agent's.** After a read of a
+  few milliseconds, the agent's clock less `Uptime` was later than the
+  server's clock less `Uptime` by less than a second on all six servers: 0.87s
+  to 0.89s in one run, 0.01s to 0.05s in another
+  (`TestMatrixServersStartFromItsOwnClockMatchesTheAgentsAfterAFastRead`). The
   server's clock is read in whole seconds, and the difference is the fraction
-  it drops.
+  it drops. The test skips a server whose clock is more than 0.5s off the
+  agent's, as Docker Desktop's can be after the Mac sleeps.
 - **A window function is counted before the `LIMIT`.** `COUNT(*) OVER ()` on
   `my_storage.txt`'s statement with `LIMIT 2` returned 124, every table, on
   8.0.46 and 8.4.13, and the same held for the digests and the index-usage

@@ -42,6 +42,9 @@ type MonitoringUser struct {
 	Sessions string
 	Limit    string
 
+	// Reason is reason= where the read was not made or was refused, with Status OK.
+	Reason string
+
 	// Err is why the read failed, and Status its status=, TIMEOUT or ERROR; ERROR when
 	// empty.
 	Err    error
@@ -195,6 +198,10 @@ func (b *HealthCheckBlock[Q, E]) Read(ctx context.Context, c Cycle[Q, E], _ io.W
 			{"monitoring_user_sessions", user.Sessions},
 			{"monitoring_user_limit", user.Limit},
 		},
+	}
+
+	if user.Reason != "" {
+		header.Fields = append(header.Fields, HeaderField{"reason", user.Reason})
 	}
 
 	if user.Err != nil {

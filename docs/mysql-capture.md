@@ -144,11 +144,11 @@ for the container's whole life. An agent in a container of its own sees no
 process beside it and says `unknown`, `reason=container`; one that shares the
 server container's process table (`--pid=container:<name>`) can say yes.
 
-The check gives no answer, `unknown` with `reason=probe_timeout`, where that
-statement took longer than 2s, since a server that stalled inside it may have
-read `Uptime` late, or where reading this machine's process table took longer
-than 10s. Where host data is not captured, the console says why and, where a
-change would allow it, which.
+The server takes its clock and `Uptime` as it begins the statement, so a slow
+answer does not move the start it gives (measured). The check gives no answer,
+`unknown` with `reason=probe_timeout`, where reading this machine's process
+table took longer than 10s. Where host data is not captured, the console says
+why and, where a change would allow it, which.
 
 ## When the agent cannot connect
 

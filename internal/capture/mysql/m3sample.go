@@ -43,14 +43,12 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 }
 
 // newSampler is NewSampler with dial in place of Connect and inspect in place of this
-// machine's process table, for tests. A cycle also runs sameHostFactsSQL and
-// monitoringUserSQL on the held connection, and the health check runs healthCheckSQL
-// on connections of its own.
+// machine's process table, for tests.
 func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLister) *Sampler {
 	sameHost := &dbcore.SameHostBlock[Querier, Facts]{
 		Runner:             opts.Runner,
 		DeclaredOnDBHost:   opts.DeclaredOnDBHost,
-		CheckSameHost:      m3SameHost{inspect: inspect}.check,
+		CheckSameHost:      (&m3SameHost{checker: sameHostChecker{inspect: inspect}}).check,
 		FullCaptureStarted: opts.FullCaptureStarted,
 	}
 

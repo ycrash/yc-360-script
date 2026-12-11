@@ -9,10 +9,8 @@ import (
 // healthCheckSQL is the statement each health check attempt runs on its connection.
 const healthCheckSQL = "SELECT 1"
 
-// monitoringUserSQL reads the monitoring user's sessions and its account's connection
-// limit, so the server can tell that limit used up from a full server. The count goes
-// by the user's name, so it takes every account of that name; the limit is the
-// signed-in account's, or the global one, and 0 where neither is set.
+// monitoringUserSQL reads the monitoring user's sessions, by name across its accounts,
+// and the signed-in account's connection limit, or the global one, 0 where none is set.
 const monitoringUserSQL = `WITH me AS (SELECT COALESCE((SELECT PROCESSLIST_USER FROM performance_schema.threads
                               WHERE PROCESSLIST_ID = CONNECTION_ID()),
                              LEFT(USER(), CHAR_LENGTH(USER()) - CHAR_LENGTH(SUBSTRING_INDEX(USER(), '@', -1)) - 1)) AS usr)
@@ -51,22 +49,22 @@ func ping(ctx context.Context, q Querier) error {
 	return rows.Err()
 }
 
-// readMonitoringUser reads the monitoring user's sessions and limit over the cycle's
-// held connection. A refusal is remembered for the run, so a user that may not read
-// performance_schema is sent the statement once a run, and both values are empty in
-// the cycles after it. With performance_schema off its threads table is empty, so the
-// count is left empty rather than written as 0.
+// readMonitoringUser reads the monitoring user's sessions and limit over the held
+// connection. A refusal is written as the full capture writes one and sent once a run.
 func readMonitoringUser(ctx context.Context, c MonitorCycle) dbcore.MonitoringUser {
 	if c.Run.Refused[monitoringUserStatement] {
-		return dbcore.MonitoringUser{}
+		return dbcore.MonitoringUser{Reason: reasonPermissionDenied}
 	}
 
 	res, err := read(ctx, c.Querier, c.Sample, block{query: monitoringUserSQL})
-	if err != nil {
-		if permissionDenied(err) {
-			c.Run.MarkRefused(monitoringUserStatement)
-		}
 
+	switch {
+	case err != nil && permissionDenied(err):
+		c.Run.MarkRefused(monitoringUserStatement)
+
+		return dbcore.MonitoringUser{Reason: reasonPermissionDenied, Err: err, Status: dbcore.StatusOK}
+
+	case err != nil:
 		return dbcore.MonitoringUser{Err: err, Status: readStatus(err)}
 	}
 
@@ -74,6 +72,7 @@ func readMonitoringUser(ctx context.Context, c MonitorCycle) dbcore.MonitoringUs
 		return dbcore.MonitoringUser{}
 	}
 
+	// With performance_schema off its threads table is empty: no count, rather than 0.
 	user := dbcore.MonitoringUser{Sessions: res.rows[0][0], Limit: res.rows[0][1]}
 	if c.Sample.Engine.PerformanceSchemaOff {
 		user.Sessions = ""

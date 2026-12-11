@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"yc-agent/internal/capture/dbcore"
+	"yc-agent/internal/capture/mysql"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 )
@@ -285,6 +286,34 @@ func TestPostgresCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows
 	assert.Equal(t, 1, *started)
 	assert.Less(t, strings.Index(logs.String(), "connection failed"),
 		strings.Index(logs.String(), "Confirmed this machine runs the database (configured)"))
+}
+
+func TestMySQLHostHintAfterAPartialConnectDoesNotCallTheDatabaseDown(t *testing.T) {
+	unconnected := mysql.Metadata{AgentOnDBHost: dbcore.OnDBHostUnknown, AgentOnDBHostReason: "no_connection"}
+
+	for _, tt := range []struct {
+		connected bool
+		hint      string
+	}{
+		{false, "Host capture: the agent could not connect to the database to check (see the connection error " +
+			"above); if the database is down and runs on this machine, set agentOnDbHost: true in the db: " +
+			"block to capture host data anyway"},
+		{true, "Host capture: the connection this check runs on failed, though others opened (see the warning " +
+			"above); run the capture again once it can connect, or, if the database runs on this machine, set " +
+			"agentOnDbHost: true in the db: block to capture host data anyway"},
+	} {
+		logs := captureLogOutput(t)
+
+		(&MySQLCapture{}).logHostCaptureSkipped(unconnected, tt.connected)
+
+		skipped := entriesContaining(logEntries(t, logs), "Host capture skipped: ")
+		require.Len(t, skipped, 1)
+		assert.Contains(t, skipped[0].Message, "(agent_on_db_host=unknown, reason=no_connection)")
+
+		hint := entriesContaining(logEntries(t, logs), "Host capture: ")
+		require.Len(t, hint, 1)
+		assert.Equal(t, tt.hint, hint[0].Message, "connected=%t", tt.connected)
+	}
 }
 
 func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {

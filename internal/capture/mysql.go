@@ -191,9 +191,8 @@ func (c *MySQLCapture) frequency() time.Duration {
 	return c.Target.Frequency.Duration()
 }
 
-// startHostCapture runs host collectors on the database's machine, else records the
-// skip and the change that would allow it. connected says whether any connection
-// opened.
+// startHostCapture runs host collectors on the database's machine, else logs the skip;
+// connected says whether any connection opened.
 func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m mysql.Metadata, window time.Duration,
 	connected bool,
 ) []hostCollector {
@@ -204,17 +203,7 @@ func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext
 	}
 
 	if m.HostArtifacts != dbcore.HostArtifactsCaptured {
-		logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
-			"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
-
-		hint := mysql.HostCaptureHint(m.AgentOnDBHostReason)
-		if connected {
-			hint = mysql.HostCaptureHintSomeConnected(m.AgentOnDBHostReason)
-		}
-
-		if hint != "" {
-			logger.Log("Host capture: %s", hint)
-		}
+		c.logHostCaptureSkipped(m, connected)
 
 		return nil
 	}
@@ -223,6 +212,22 @@ func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext
 		m.AgentOnDBHostBy, window)
 
 	return runHostCollectors(ctx, cctx, c.Endpoint(), window)
+}
+
+// logHostCaptureSkipped states the skip and, where one exists, the deployment change
+// that would allow host capture.
+func (c *MySQLCapture) logHostCaptureSkipped(m mysql.Metadata, connected bool) {
+	logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
+		"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
+
+	hint := mysql.HostCaptureHint(m.AgentOnDBHostReason)
+	if connected {
+		hint = mysql.HostCaptureHintSomeConnected(m.AgentOnDBHostReason)
+	}
+
+	if hint != "" {
+		logger.Log("Host capture: %s", hint)
+	}
 }
 
 func (c *MySQLCapture) uploadArtifacts(artifacts []mysql.ArtifactResult, collected mysql.Metadata) (Result, error) {

@@ -43,9 +43,8 @@ var onTheDatabasesHost = fakeProcesses{
 // elsewhere is a process table with no database server in it.
 var elsewhere = fakeProcesses{foreignVisible: true}
 
-// newM3HeldConn is a held connection that answers the sample's statements: the server
-// started at testServerStart, and the monitoring user has two sessions under a limit
-// of six.
+// newM3HeldConn answers the sample's statements for a server started at
+// testServerStart, whose monitoring user has two sessions under a limit of six.
 func newM3HeldConn() *fakeHeldConn {
 	conn := newFakeHeldConn()
 	conn.on("performance_schema.global_status", m3SameHostStatement())
@@ -72,10 +71,8 @@ func testSamplerOptions() SamplerOptions {
 	return SamplerOptions{Interval: time.Minute, YC360Version: "3.6.1", Runner: "runner-01"}
 }
 
-// testSamplerWith returns a sampler of one-minute cycles for testMonitorTarget that
-// connect through dial and check the process table inspect, with fixed run names,
-// clocks and runner load, and volumes of testVolume. Its health check's attempts
-// connect and answer.
+// testSamplerWith returns a one-minute sampler that connects through dial and checks
+// inspect, with fixed names, clocks, runner load and volumes, whose attempts answer.
 func testSamplerWith(dial dialFunc, inspect processLister) *Sampler {
 	sampler := newSampler(testMonitorTarget(), testSamplerOptions(), dial, inspect)
 	sampler.Monitor.NewCaptureID = func() string { return testCaptureID }
@@ -100,17 +97,16 @@ func testSamplerWith(dial dialFunc, inspect processLister) *Sampler {
 func nameVolumes(sampler *Sampler) {
 	for _, block := range sampler.Blocks {
 		if volumes, ok := block.(*dbcore.HostVolumesBlock[Querier, Facts]); ok {
-			volumes.Directories.Set(volumeDirectories("/srv/mysql/data/", "/srv/mysql/binlog/mysql-bin"))
+			volumes.Directories.Set([]dbcore.VolumeDirectory{
+				{Name: "datadir", Path: "/srv/mysql/data/"},
+				{Name: "binary_log", Path: "/srv/mysql/binlog"},
+			})
 		}
 	}
 }
 
-// testAttempts answers a sampler's health check in tests. Each attempt is refused
-// with the next of refusals, or connects and answers, on a clock of its own: it
-// starts at the cycle's scheduled start, a connect takes 3.2ms and the statement
-// 0.4ms, and a wait between attempts moves it on by the time waited. The wait before
-// a cycle's first attempt, for the cycle's own dial, never runs out: that dial ends
-// at once here.
+// testAttempts answers a health check: each attempt takes the next refusal, or connects
+// in 3.2ms and answers in 0.4ms, on a clock that starts at the cycle's scheduled start.
 type testAttempts struct {
 	refusals []error
 
@@ -167,6 +163,8 @@ func (a *testAttempts) clock(at time.Time) func() time.Time {
 	return func() time.Time { return a.now }
 }
 
+// after moves the clock on by d, except before a cycle's first attempt: that waits for
+// the cycle's own dial, which ends at once here, so its timer never fires.
 func (a *testAttempts) after(d time.Duration) <-chan time.Time {
 	if !a.attempted {
 		return nil
@@ -356,11 +354,11 @@ func (q clockedQuerier) Query(ctx context.Context, query string) (Rows, error) {
 
 // slowSameHostSampler is a sampler whose same-host statement takes delay by the cycle's
 // statement clock.
-func slowSameHostSampler(conn *fakeHeldConn, delay *time.Duration) *Sampler {
+func slowSameHostSampler(conn *fakeHeldConn, delay time.Duration) *Sampler {
 	var now time.Time
 
 	sampler := testSamplerWith(func(context.Context) (Querier, dbcore.Closer, error) {
-		return clockedQuerier{Querier: conn, slow: "performance_schema.global_status", delay: delay, clock: &now}, conn, nil
+		return clockedQuerier{Querier: conn, slow: "performance_schema.global_status", delay: &delay, clock: &now}, conn, nil
 	}, onTheDatabasesHost)
 	sampler.Monitor.StatementClock = func(at time.Time) func() time.Time {
 		now = at
@@ -375,32 +373,37 @@ func slowSameHostSampler(conn *fakeHeldConn, delay *time.Duration) *Sampler {
 	return sampler
 }
 
-func TestSamplerGivesNoAnswerAfterASlowSameHostStatement(t *testing.T) {
-	delay := 2500 * time.Millisecond
+func TestSamplerAnswersAfterASlowSameHostStatement(t *testing.T) {
+	_, file := sampleOnce(t, slowSameHostSampler(newM3HeldConn(), 2500*time.Millisecond), testCycleStart)
 
-	_, file := sampleOnce(t, slowSameHostSampler(newM3HeldConn(), &delay), testCycleStart)
-
-	assert.Contains(t, file, "agent_on_db_host,unknown\n", "never a no: the server may have read Uptime late")
-	assert.Contains(t, file, "agent_on_db_host_reason,probe_timeout\n")
 	assert.Contains(t, file, "source=agent start_ts=2026-11-16T09:12:00.004Z end_ts=2026-11-16T09:12:02.506Z")
+	assert.Contains(t, file, "agent_on_db_host,yes\n", "the server took its clock and Uptime when it began the statement")
 }
 
-func TestSamplerCarriesTheLastAnswerPastASlowSameHostStatement(t *testing.T) {
-	var delay time.Duration
+func TestSamplerCarriesTheAnswerThroughAFailedSameHostStatement(t *testing.T) {
+	for _, tt := range []struct {
+		err    error
+		status string
+	}{
+		{mysqlError(errQueryTimeout, "HY000", "Query execution was interrupted, maximum statement execution time exceeded"), "TIMEOUT"},
+		{mysqlError(1105, "HY000", "Unknown error"), "ERROR"},
+	} {
+		conn := newM3HeldConn()
+		sampler := testSamplerWith(dialTo(conn), onTheDatabasesHost)
+		nameVolumes(sampler)
 
-	sampler := slowSameHostSampler(newM3HeldConn(), &delay)
-	nameVolumes(sampler)
+		_, measured := sampleOnce(t, sampler, testCycleStart)
+		require.Contains(t, measured, "agent_on_db_host_by,process_start_time\n")
 
-	_, measured := sampleOnce(t, sampler, testCycleStart)
-	require.Contains(t, measured, "agent_on_db_host,yes\n")
+		conn.results = append([]fakeMatch{{"performance_schema.global_status", fakeResult{err: tt.err}}}, conn.results...)
 
-	delay = 3 * time.Second
+		_, failed := sampleOnce(t, sampler, testCycleStart.Add(time.Minute))
 
-	_, carried := sampleOnce(t, sampler, testCycleStart.Add(time.Minute))
-
-	assert.Contains(t, carried, "agent_on_db_host,yes\n")
-	assert.Contains(t, carried, "agent_on_db_host_by,carried\n")
-	assert.Contains(t, carried, "source=host_volumes")
+		assert.Regexp(t, `source=agent start_ts=\S+ end_ts=\S+ duration_ms=\d+ status=`+tt.status+` `, failed)
+		assert.Contains(t, failed, `error="`+tt.err.Error()+`"`)
+		assert.Contains(t, failed, "agent_on_db_host,yes\nagent_on_db_host_by,carried\n", tt.status)
+		assert.Contains(t, failed, "source=host_volumes", "%s: the carried yes still measures the volumes", tt.status)
+	}
 }
 
 func TestSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T) {
@@ -422,15 +425,16 @@ func TestSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T) {
 
 	_, refusedCycle := sampleOnce(t, sampler, testCycleStart)
 
-	assert.Contains(t, refusedCycle, "monitoring_user_sessions= monitoring_user_limit= error=\"Error 1142 (42000): "+
-		"SELECT command denied to user 'yc_monitor'@'10.0.0.5' for table 'threads'\"")
+	assert.Contains(t, refusedCycle, "monitoring_user_sessions= monitoring_user_limit= reason=permission_denied "+
+		"error=\"Error 1142 (42000): SELECT command denied to user 'yc_monitor'@'10.0.0.5' for table 'threads'\"")
 	assert.Contains(t, refusedCycle, "source=health_check start_ts=2026-11-16T09:12:00.000Z end_ts=2026-11-16T09:12:00.003Z "+
-		"duration_ms=3 status=ERROR")
+		"duration_ms=3 status=OK", "a refusal is written as the full capture writes one")
 
 	_, later := sampleOnce(t, sampler, testCycleStart.Add(time.Minute))
 
 	assert.Equal(t, 1, first.count("monitoring_user_sessions"), "the run remembers the refusal")
-	assert.Contains(t, later, "monitoring_user_sessions= monitoring_user_limit= ts=")
+	assert.Contains(t, later, "monitoring_user_sessions= monitoring_user_limit= reason=permission_denied ts=",
+		"each later cycle says why both are empty")
 	assert.Contains(t, later, "source=health_check start_ts=2026-11-16T09:13:00.000Z end_ts=2026-11-16T09:13:00.003Z "+
 		"duration_ms=3 status=OK")
 
@@ -439,6 +443,26 @@ func TestSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T) {
 	sampleOnce(t, sampler, testCycleStart.Add(2*time.Minute))
 
 	assert.Equal(t, 1, second.count("monitoring_user_sessions"), "a new run tries it again")
+}
+
+func TestSamplerSendsAMonitoringUserStatementThatTimedOutAgainNextCycle(t *testing.T) {
+	timedOut := mysqlError(errQueryTimeout, "HY000", "Query execution was interrupted, maximum statement execution time exceeded")
+
+	conn := newM3HeldConn()
+	conn.results = append([]fakeMatch{{"monitoring_user_sessions", fakeResult{err: timedOut}}}, conn.results...)
+	sampler := testSamplerWith(dialTo(conn), elsewhere)
+
+	_, first := sampleOnce(t, sampler, testCycleStart)
+
+	assert.Contains(t, first, "monitoring_user_sessions= monitoring_user_limit= error=\""+timedOut.Error()+"\"")
+	assert.Contains(t, first, "duration_ms=3 status=TIMEOUT")
+
+	conn.results = conn.results[1:]
+
+	_, next := sampleOnce(t, sampler, testCycleStart.Add(time.Minute))
+
+	assert.Equal(t, 2, conn.count("monitoring_user_sessions"), "a timeout is not remembered as a refusal")
+	assert.Contains(t, next, "monitoring_user_sessions=2 monitoring_user_limit=6 ts=")
 }
 
 func TestSamplerLeavesTheMonitoringUserCountEmptyWithPerformanceSchemaOff(t *testing.T) {

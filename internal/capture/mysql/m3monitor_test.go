@@ -32,9 +32,8 @@ func testMonitorTarget() Target {
 	}
 }
 
-// fakeHeldConn is M3's held connection: it answers identify with database, version and
-// performanceSchema, and other statements as its fakeQuerier does, and the test can
-// mark it lost, as the driver does when it closes one.
+// fakeHeldConn is M3's held connection: identify reads its fields, other statements
+// go to its fakeQuerier, and a test can mark it lost as the driver does.
 type fakeHeldConn struct {
 	*fakeQuerier
 

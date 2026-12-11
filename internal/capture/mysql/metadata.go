@@ -566,9 +566,8 @@ func collectSettings(ctx context.Context, q Querier, s SampleContext, m *Metadat
 	m.settingsRead = true
 }
 
-// collectUptime reads Uptime in the same-host test's statement, which M3's cycles
-// run too, so that the test takes the server's start from the server's own clock.
-// It needs the variant collectServerFacts read.
+// collectUptime reads Uptime in the same-host statement, so the test takes the server's
+// start from the server's own clock; it needs the variant collectServerFacts read.
 func collectUptime(ctx context.Context, q Querier, s SampleContext, m *Metadata) {
 	row, err := readSameHostRow(ctx, q, s, m.MySQLVariant)
 	if err != nil {

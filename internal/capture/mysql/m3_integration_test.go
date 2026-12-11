@@ -135,17 +135,24 @@ func TestMatrixServersStartFromItsOwnClockMatchesTheAgentsAfterAFastRead(t *test
 			require.NoError(t, err)
 			t.Cleanup(func() { conn.Close(context.Background()) })
 
-			row, err := readSameHostRow(context.Background(), conn, SampleContext{Clock: time.Now}, VariantMySQL)
+			s := SampleContext{Clock: time.Now}
+
+			if offset := clockOffset(t, conn, s); offset.Abs() > 500*time.Millisecond {
+				t.Skipf("the server's clock is %s off the agent's, so the two starts cannot be compared", offset)
+			}
+
+			row, err := readSameHostRow(context.Background(), conn, s, VariantMySQL)
 			require.NoError(t, err, "a user with no grants reads the statement")
 
 			uptime, err := strconv.ParseInt(row.uptime, 10, 64)
 			require.NoError(t, err, "Uptime=%q", row.uptime)
 
 			facts := row.facts()
+			statement := row.reads.End.Sub(row.reads.Start)
 			byTheAgentsClock := row.reads.End.Add(-time.Duration(uptime) * time.Second)
 
-			require.Less(t, facts.statement, startTolerance)
-			assert.WithinDuration(t, byTheAgentsClock, facts.serverStart, time.Second+facts.statement,
+			require.Less(t, statement, startTolerance)
+			assert.WithinDuration(t, byTheAgentsClock, facts.serverStart, time.Second+statement,
 				"the server's clock less Uptime, against the agent's clock less Uptime")
 			assert.Equal(t, "/var/lib/mysql/", row.datadir)
 			assert.NotEmpty(t, row.pidFile)
@@ -153,9 +160,26 @@ func TestMatrixServersStartFromItsOwnClockMatchesTheAgentsAfterAFastRead(t *test
 			assert.NotEmpty(t, row.logError)
 
 			t.Logf("%s: server start %s, by the agent's clock %s, statement %s", server.service,
-				facts.serverStart.UTC().Format(time.RFC3339), byTheAgentsClock.UTC().Format(time.RFC3339Nano), facts.statement)
+				facts.serverStart.UTC().Format(time.RFC3339), byTheAgentsClock.UTC().Format(time.RFC3339Nano), statement)
 		})
 	}
+}
+
+// clockOffset is how far the server's clock is ahead of the agent's, measured at the
+// middle of a read of the server's clock.
+func clockOffset(t *testing.T, conn Querier, s SampleContext) time.Duration {
+	t.Helper()
+
+	res, err := read(context.Background(), conn, s, block{query: "SELECT UNIX_TIMESTAMP(NOW(6))"})
+	require.NoError(t, err)
+	require.Len(t, res.rows, 1)
+
+	seconds, err := strconv.ParseFloat(res.rows[0][0], 64)
+	require.NoError(t, err)
+
+	middle := res.reads.Start.Add(res.reads.End.Sub(res.reads.Start) / 2)
+
+	return time.Unix(0, int64(seconds*float64(time.Second))).Sub(middle)
 }
 
 func sampleMatrix(t *testing.T, sampler *Sampler) string {
@@ -219,12 +243,14 @@ func TestMatrixSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T)
 			t.Cleanup(sampler.Monitor.Close)
 
 			first := healthCheckLine(t, sampleMatrix(t, sampler))
-			assert.Contains(t, first, "status=ERROR")
-			assert.Contains(t, first, `error="Error 1142 (42000): SELECT command denied to user 'yc_restricted'@`)
+			assert.Contains(t, first, "status=OK")
+			assert.Contains(t, first, "monitoring_user_sessions= monitoring_user_limit= reason=permission_denied "+
+				`error="Error 1142 (42000): SELECT command denied to user 'yc_restricted'@`)
 
 			second := healthCheckLine(t, sampleMatrix(t, sampler))
 			assert.Contains(t, second, "status=OK")
-			assert.Contains(t, second, "monitoring_user_sessions= monitoring_user_limit= ts=", "remembered, not sent again")
+			assert.Contains(t, second, "monitoring_user_sessions= monitoring_user_limit= reason=permission_denied ts=",
+				"remembered, not sent again")
 		})
 	}
 }

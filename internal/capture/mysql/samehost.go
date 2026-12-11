@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/gopsutil/v3/process"
@@ -57,10 +58,8 @@ const startTolerance = 2 * time.Second
 // runs the check every cycle.
 const sameHostTimeout = 10 * time.Second
 
-// sameHostFactsSQL reads, in one statement, the server's clock and its Uptime, from
-// which the test works out when the server started, and the paths that support a
-// yes. performance_schema.global_status has Uptime also with performance_schema off,
-// and a user with no grants may read it.
+// sameHostFactsSQL reads the server's clock and Uptime, and the paths that support a
+// yes. A user with no grants may read Uptime here, with performance_schema off too.
 const sameHostFactsSQL = `SELECT UNIX_TIMESTAMP(),
        (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'),
        @@datadir, @@pid_file, @@socket, @@log_error`
@@ -114,16 +113,14 @@ func (r sameHostRow) facts() sameHostFacts {
 
 	return sameHostFacts{
 		serverStart: serverStart(r.serverClock, r.uptime),
-		statement:   r.reads.End.Sub(r.reads.Start),
 		pidFile:     r.pidFile,
 		socket:      r.socket,
 		logPath:     logPath,
 	}
 }
 
-// serverStart is the server's clock less its Uptime, both whole seconds read in one
-// statement, so the statement's own time does not move it; zero where either is
-// unread.
+// serverStart is the server's clock less its Uptime, both taken when the server began
+// the statement, so a slow statement does not move it; zero where either is unread.
 func serverStart(clock, uptime string) time.Time {
 	now, err := strconv.ParseInt(clock, 10, 64)
 	if err != nil {
@@ -142,11 +139,6 @@ func serverStart(clock, uptime string) time.Time {
 type sameHostFacts struct {
 	// serverStart is when the server started, by its own clock; zero where unread.
 	serverStart time.Time
-
-	// statement is how long the statement that read serverStart took, by the agent's
-	// clock. A server that stalls inside it may read Uptime late, which moves
-	// serverStart by as long.
-	statement time.Duration
 
 	pidFile string
 	socket  string
@@ -239,10 +231,30 @@ func isServerProcessName(name string) bool {
 	return false
 }
 
-// checkSameHost decides within sameHostTimeout. A check that does not finish by then,
-// or before ctx ends, is unknown with probe_timeout, whatever it reached. A nil
-// inspect is this machine's process table.
+// checkSameHost runs one check with a checker of its own.
 func checkSameHost(ctx context.Context, f sameHostFacts, inspect processLister) dbcore.SameHostAnswer {
+	return (&sameHostChecker{inspect: inspect}).check(ctx, f)
+}
+
+// sameHostChecker runs one same-host check at a time, so a process read that never
+// returns holds one goroutine, not one more each cycle.
+type sameHostChecker struct {
+	// inspect is the process table to check; nil is this machine's.
+	inspect processLister
+
+	running atomic.Bool
+}
+
+// check decides within sameHostTimeout and before ctx ends, else answers probe_timeout,
+// as it does at once while the check before it still runs.
+func (c *sameHostChecker) check(ctx context.Context, f sameHostFacts) dbcore.SameHostAnswer {
+	timedOut := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: hostReasonProbeTimeout}
+
+	if !c.running.CompareAndSwap(false, true) {
+		return timedOut
+	}
+
+	inspect := c.inspect
 	if inspect == nil {
 		inspect = localProcesses{}
 	}
@@ -253,17 +265,17 @@ func checkSameHost(ctx context.Context, f sameHostFacts, inspect processLister) 
 	// In a goroutine of its own, so a read that cannot stop does not keep the caller
 	// past the limit.
 	decided := make(chan dbcore.SameHostAnswer, 1)
-	go func() { decided <- decideSameHost(ctx, f, inspect) }()
+	go func() {
+		defer c.running.Store(false)
+		decided <- decideSameHost(ctx, f, inspect)
+	}()
 
 	select {
 	case answer := <-decided:
-		if ctx.Err() == nil {
-			return answer
-		}
+		return answer
 	case <-ctx.Done():
+		return timedOut
 	}
-
-	return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: hostReasonProbeTimeout}
 }
 
 // decideSameHost compares the server's start with the local server processes'. A
@@ -273,17 +285,17 @@ func decideSameHost(ctx context.Context, f sameHostFacts, inspect processLister)
 		return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: reason}
 	}
 
-	switch {
-	case f.serverStart.IsZero():
+	if f.serverStart.IsZero() {
 		return unknown(hostReasonUptimeUnread)
-
-	case f.statement > startTolerance:
-		return unknown(hostReasonProbeTimeout)
 	}
 
 	processes, foreignVisible, ok := inspect.serverProcesses(ctx)
 
 	switch {
+	case ctx.Err() != nil:
+		// A read cut short, or finished too late, says nothing about this machine.
+		return unknown(hostReasonProbeTimeout)
+
 	case !ok:
 		return unknown(hostReasonProcessesUnread)
 
@@ -428,9 +440,8 @@ func HostCaptureHint(reason string) string {
 		return "the database's Uptime was not read, so there was no start time to compare with this machine's processes"
 
 	case hostReasonProbeTimeout:
-		return "the check did not finish within " + sameHostTimeout.String() + ", or the statement it reads took " +
-			"longer than " + startTolerance.String() + ": reading this machine's process table took too long, the " +
-			"database was slow to answer, or the capture stopped while it ran"
+		return "the check did not finish within " + sameHostTimeout.String() + ": reading this machine's " +
+			"process table took too long, or the capture stopped while it ran"
 
 	case hostReasonNoConnection:
 		return "the agent could not connect to the database to check (see the connection error above); if the " +
