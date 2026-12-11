@@ -65,14 +65,15 @@ type RunState struct {
 	// failed; 0 when none has.
 	TextRetrySampleID int
 
-	// Refused holds the statements the database refused for want of a privilege, by
-	// the key each block gives them. The run does not send them again, so where the
-	// engine has no way to ask first, the database counts each refusal once a run, not
-	// once a cycle.
+	// Refused holds the statements the database refused because the user lacks a
+	// privilege, by the key each block gives them. The run does not send them again,
+	// so where the engine has no way to ask first, the database counts each refusal
+	// once a run, not once a cycle.
 	Refused map[string]bool
 }
 
-// MarkRefused records that the database refused statement for want of a privilege.
+// MarkRefused records that the database refused statement because the user lacks a
+// privilege.
 func (r *RunState) MarkRefused(statement string) {
 	if r.Refused == nil {
 		r.Refused = map[string]bool{}

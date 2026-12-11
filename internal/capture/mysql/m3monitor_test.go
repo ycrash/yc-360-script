@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	testCaptureID     = "9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88"
-	testMonitorSecret = "m3-test-password"
+	testCaptureID       = "9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88"
+	testMonitorPassword = "m3-test-password"
 )
 
 var testCycleStart = time.Date(2026, 11, 16, 9, 12, 0, 0, time.UTC)
@@ -28,7 +28,7 @@ func testMonitorTarget() Target {
 		Port:     3306,
 		Database: "orders_db",
 		Username: "yc_monitor",
-		Password: testMonitorSecret,
+		Password: testMonitorPassword,
 	}
 }
 
@@ -106,7 +106,7 @@ func tooManyConnections() error {
 	return classifyConnectError(mysqlError(errConCount, "08004", "Too many connections"), &keyRequestGuard{})
 }
 
-func TestMonitorRefusedForWantOfASlotForwardsTheServersMessage(t *testing.T) {
+func TestMonitorRefusedForTooManyConnectionsWritesTheServersMessage(t *testing.T) {
 	target := testMonitorTarget()
 	refused := tooManyConnections()
 	monitor := testMonitorWith(target, refuseWith(refused))
@@ -118,7 +118,7 @@ func TestMonitorRefusedForWantOfASlotForwardsTheServersMessage(t *testing.T) {
 		Status:         StatusConnectFailed,
 		ConnectError:   "too_many_connections",
 		ConnectMessage: "Error 1040 (08004): Too many connections",
-	}, monitor.End(cycle, false), "the bare word, and beside it the server's error with its number")
+	}, monitor.End(cycle, false), "too_many_connections, and beside it the server's error with its number")
 
 	require.NotNil(t, cycle.Report)
 	assert.Equal(t, DescribeConnectFailure(refused, target), cycle.Report.ConnectFailure,
@@ -127,7 +127,7 @@ func TestMonitorRefusedForWantOfASlotForwardsTheServersMessage(t *testing.T) {
 }
 
 func TestMonitorRefusedLoginWritesTheErrorWithNoMessage(t *testing.T) {
-	refused := fmt.Errorf("login with password %s: %w", testMonitorSecret,
+	refused := fmt.Errorf("login with password %s: %w", testMonitorPassword,
 		mysqlError(errAccessDenied, "28000", "Access denied for user 'yc_monitor'@'10.0.0.5' (using password: YES)"))
 	monitor := testMonitorWith(testMonitorTarget(), refuseWith(refused))
 
@@ -135,7 +135,7 @@ func TestMonitorRefusedLoginWritesTheErrorWithNoMessage(t *testing.T) {
 
 	assert.Equal(t, StatusConnectFailed, result.Status)
 	assert.Contains(t, result.ConnectError, "Error 1045 (28000)", "any other refusal is the error itself")
-	assert.NotContains(t, result.ConnectError, testMonitorSecret)
+	assert.NotContains(t, result.ConnectError, testMonitorPassword)
 	assert.Empty(t, result.ConnectMessage, "connect_message= is only for too_many_connections")
 }
 
@@ -243,7 +243,7 @@ func TestConnectMessageText(t *testing.T) {
 	assert.Empty(t, ConnectMessageText(nil, target))
 	assert.Empty(t, ConnectMessageText(mysqlError(errAccessDenied, "28000", "Access denied"), target))
 	assert.Empty(t, ConnectMessageText(mysqlError(errConCount, "08004", "Too many connections"), target),
-		"only beside the bare word, which Connect's classification gives")
+		"only beside too_many_connections, which Connect's classification gives")
 
 	assert.Equal(t, "Error 1040 (08004): Too many connections", ConnectMessageText(tooManyConnections(), target))
 	assert.Equal(t, "Error 1203 (42000): User yc_monitor already has more than 'max_user_connections' active connections",
@@ -251,6 +251,6 @@ func TestConnectMessageText(t *testing.T) {
 			"User yc_monitor already has more than 'max_user_connections' active connections"), guard), target))
 	assert.Equal(t, "Error 1226 (42000): User '<redacted>' has exceeded the 'max_user_connections' resource (current value: 2)",
 		ConnectMessageText(classifyConnectError(mysqlError(errUserLimit, "42000",
-			"User '"+testMonitorSecret+"' has exceeded the 'max_user_connections' resource (current value: 2)"), guard), target),
+			"User '"+testMonitorPassword+"' has exceeded the 'max_user_connections' resource (current value: 2)"), guard), target),
 		"the password never leaves, whatever the message holds")
 }

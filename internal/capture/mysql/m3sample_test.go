@@ -61,7 +61,7 @@ func (oneRowBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) (db
 	}, err
 }
 
-func TestSamplerRefusedForWantOfASlot(t *testing.T) {
+func TestSamplerRefusedForTooManyConnections(t *testing.T) {
 	sampler := testSamplerWith(refuseWith(tooManyConnections()))
 
 	var file bytes.Buffer

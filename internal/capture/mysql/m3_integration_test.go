@@ -99,7 +99,7 @@ func TestMatrixMonitorRefusedAtTheAccountsLimit(t *testing.T) {
 			target := matrixTarget(server, matrixRole{user: limited, password: password})
 
 			holder, err := Connect(context.Background(), target)
-			require.NoError(t, err, "the account's one slot")
+			require.NoError(t, err, "this connection uses up the account's limit of one")
 			t.Cleanup(func() { holder.Close(context.Background()) })
 
 			monitor := NewMonitor(target)
