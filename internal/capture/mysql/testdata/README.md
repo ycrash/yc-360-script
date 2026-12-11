@@ -19,7 +19,7 @@ all five.
 | `my80` | `mysql:8.0` | 8.0.46 |
 | `my80old` | `mysql:8.0.27` (amd64, emulated on Apple Silicon) | 8.0.27 |
 | `my84` | `mysql:8.4` | 8.4.13 |
-| `my9` | `mysql:9` | 9.7.4 |
+| `my9` | `mysql:9.7` | 9.7.4 |
 | `percona84` | `percona/percona-server:8.4` | 8.4.11-11 |
 
 `go test -tags mysqlintegration` passes on all five, every role:
