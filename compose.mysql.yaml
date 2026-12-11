@@ -32,10 +32,11 @@
 #   my84       8.4: SHOW BINARY LOG STATUS only, mysql_native_password off;
 #              CPU consumer on; a certificate for 127.0.0.1 and localhost
 #              signed by the test CA; GTID on, as the replica profile's source.
-#   my9        9.7, the last 9.x line; CPU consumer on; log_error_verbosity=3, which
-#              writes "Aborted connection" notes.
-#   my26       26.x, the releases numbered by year and month that follow 9.7;
-#              the server's defaults but for innodb_print_all_deadlocks, so
+#   my9        9.7, the last 9.x line; CPU consumer on;
+#              log_error_verbosity=3, which writes "Aborted connection" notes.
+#   my26       the newest 26.x innovation release, numbered by year and month
+#              after 9.7: each replaces the one before, so the tag moves with
+#              them. The server's defaults but innodb_print_all_deadlocks, so
 #              the CPU consumer is off.
 #   percona84  Percona Server 8.4: variant detection from version_comment.
 #

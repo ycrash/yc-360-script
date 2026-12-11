@@ -72,7 +72,7 @@ sections below.
   the setup script's, which names `127.0.0.1` and `localhost`, and verifies.
   A `serverName` the certificate does not carry is refused.
 - **The public key guard on every version.** After `FLUSH PRIVILEGES`, a
-  plaintext login is refused before the key request on all five servers.
+  plaintext login is refused before the key request on all six servers.
 - **MariaDB lacks the tables the spec relies on.** Confirmed on 10.11.6, with
   `performance_schema` on: `data_lock_waits`, `variables_info` and
   `events_errors_summary_global_by_error` do not exist (1146), and
@@ -171,9 +171,9 @@ Asserted by `TestMatrixWindow` for the two roles that may read
    every table. `my_metadata.txt` records the value.
 5. **Replication statements by version.** `SHOW REPLICA STATUS` from 8.0.22,
    `SHOW SLAVE STATUS` before; `SHOW BINARY LOG STATUS` from 8.2, `SHOW MASTER
-   STATUS` before. On 8.0.46 `SHOW MASTER STATUS` still works; on 8.4.13, 9.7.4
-   and Percona 8.4.11 it is a syntax error (1064), and `SHOW BINARY LOG STATUS`
-   answers.
+   STATUS` before. On 8.0.46 `SHOW MASTER STATUS` still works; on 8.4.13, 9.7.4,
+   26.10.0 and Percona 8.4.11 it is a syntax error (1064), and `SHOW BINARY LOG
+   STATUS` answers.
 6. **`my_nondefault_settings.txt`.** The joined query is written:
    `variables_info` LEFT JOIN `global_variables`, so a session-only variable
    keeps an empty value.
@@ -376,8 +376,9 @@ root, and removed.
 
 ## MySQL 26.10 (`my26`)
 
-`mysql:26` is 26.10.0, of the releases numbered by year and month that follow
-9.7. `my26` runs it with the server's defaults but for
+`mysql:26` is 26.10.0 today. It names the newest 26.x innovation release, and
+each replaces the one before, so the tag moves with them; what follows was
+measured on 26.10.0. `my26` runs it with the server's defaults but for
 `innodb_print_all_deadlocks`. The matrix passes on it with no change to the
 capture: every file as all three roles, and the staged cases. What differs from
 9.7.4, measured on 2026-12-11 by comparing `my26`'s catalogs with `my9`'s:
