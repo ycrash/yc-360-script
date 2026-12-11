@@ -23,3 +23,19 @@ func TestStartsCrashReport(t *testing.T) {
 		assert.Equal(t, tt.want, startsCrashReport(tt.line), "%q", tt.line)
 	}
 }
+
+func TestIsCrashReportQuery(t *testing.T) {
+	for _, tt := range []struct {
+		line string
+		want bool
+	}{
+		{"Query (7fff74038c48): SELECT SLEEP(40), 'rev-crash-quoted' AS a", true},
+		{"Query (ffff1c000b90): SELECT 1", true},
+		{"Query (0x7FFF74038C48): SELECT 1", true},
+		{"Query OK, 1 row affected", false},
+		{"UPDATE t SET note = 'Query (7fff74038c48): x'", false},
+		{" Query (7fff74038c48): SELECT 1", false},
+	} {
+		assert.Equal(t, tt.want, isCrashReportQuery(tt.line), "%q", tt.line)
+	}
+}

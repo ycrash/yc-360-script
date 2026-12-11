@@ -487,10 +487,12 @@ for the run that made them.
   error log's time form, so a deadlock report still open took the whole crash
   report, its `Query (` line and the statement's values included.
   `TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt` reads it in one
-  read. From 8.0.31 the first line has a date
+  read, in the closing read, and in two reads split at the crash report. From
+  8.0.31 the first line has a date
   (`2026-12-11T12:35:02Z UTC - mysqld got signal 11 ;`, measured on 8.0.46,
   8.4.13 and 9.7.4); MySQL's source writes `exception 0x<code>` for the signal
-  on Windows.
+  on Windows. Every version writes the statement on the `Query (` line alone,
+  each line break as a space (measured on 8.0.27, 8.0.46, 8.4.13 and 9.7.4).
 
 ## Goldens
 

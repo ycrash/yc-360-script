@@ -39,26 +39,25 @@ const (
 // from the error log, redacted, tailed from the log's end at the first sample.
 //
 // At verbosity 3 a report opens with [MY-012468]; at 2 only the raw dump remains
-// ("TRANSACTION <id>, ACTIVE"), and back-to-back reports read as one. A crash report
-// is never copied: it can quote the statement that crashed. If the log is
-// unreadable, the fallback is my_buffer_pool.txt's LATEST DETECTED DEADLOCK.
+// ("TRANSACTION <id>, ACTIVE"), and back-to-back reports read as one. A crash report's
+// first line and its statement end a report, so the statement is never copied. If the
+// log is unreadable, the fallback is my_buffer_pool.txt's LATEST DETECTED DEADLOCK.
 type Deadlocks struct {
 	Interval time.Duration
 
-	resolved      bool
-	path          string
-	reason        string
-	printAll      string
-	verbosity     string
-	file          *os.File
-	offset        int64
-	pending       []byte
-	event         []string
-	inEvent       bool
-	inCrashReport bool
-	announced     bool
-	rotated       bool
-	readErrors    int
+	resolved   bool
+	path       string
+	reason     string
+	printAll   string
+	verbosity  string
+	file       *os.File
+	offset     int64
+	pending    []byte
+	event      []string
+	inEvent    bool
+	announced  bool
+	rotated    bool
+	readErrors int
 }
 
 func (d *Deadlocks) Artifact() Artifact {
@@ -260,32 +259,20 @@ func (d *Deadlocks) followRotation() bool {
 
 	d.offset = 0
 	d.pending = nil
-	d.inCrashReport = false
 
 	return true
 }
 
 // consume adds a line to the open report, returning a report the line ends. A crash
-// report ends the open report, and its lines are skipped up to the server's next entry.
+// report's statement line, and up to 8.0.30 its first line, have no time, so both end it.
 func (d *Deadlocks) consume(line string) (string, bool) {
 	prefixed := hasLogPrefix(line)
 	code, _ := entryCode(line)
 
-	if startsCrashReport(line) {
-		d.inCrashReport = true
-
-		return d.finish()
-	}
-
-	if d.inCrashReport {
-		if !prefixed {
-			return "", false
-		}
-
-		d.inCrashReport = false
-	}
-
 	switch {
+	case startsCrashReport(line) || isCrashReportQuery(line):
+		return d.finish()
+
 	case prefixed && code == codeDeadlockDetected:
 		event, done := d.finish()
 		d.event, d.inEvent = []string{line}, true
