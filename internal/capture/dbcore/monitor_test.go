@@ -276,14 +276,19 @@ func TestMonitorRunStateLastsAsLongAsTheRun(t *testing.T) {
 	require.NotNil(t, state)
 	assert.Empty(t, state.TextsAcknowledged)
 	assert.Zero(t, state.TextRetrySampleID)
+	assert.Empty(t, state.Refused)
 
 	state.TextsAcknowledged["10/16384/-123"] = true
 	state.TextRetrySampleID = 17
+	state.MarkRefused("replica_status")
 	m.End(first, true)
 
 	second := m.Begin(context.Background(), cycleStart(2), 0, nil)
-	assert.Equal(t, &RunState{TextsAcknowledged: map[string]bool{"10/16384/-123": true}, TextRetrySampleID: 17},
-		m.RunState(second.Sample.CaptureID), "kept from cycle to cycle")
+	assert.Equal(t, &RunState{
+		TextsAcknowledged: map[string]bool{"10/16384/-123": true},
+		TextRetrySampleID: 17,
+		Refused:           map[string]bool{"replica_status": true},
+	}, m.RunState(second.Sample.CaptureID), "kept from cycle to cycle")
 
 	m.conns[0].lost = true
 	m.End(second, true)
@@ -292,7 +297,7 @@ func TestMonitorRunStateLastsAsLongAsTheRun(t *testing.T) {
 
 	third := m.Begin(context.Background(), cycleStart(3), 0, nil)
 	assert.Equal(t, &RunState{TextsAcknowledged: map[string]bool{}}, m.RunState(third.Sample.CaptureID),
-		"a new run sends every text again")
+		"a new run sends every text again and tries every refused statement again")
 }
 
 func TestMonitorCycleCarriesItsRunState(t *testing.T) {
@@ -314,6 +319,16 @@ func TestRunStateForgetsTheTextsOfKeysNoLongerListed(t *testing.T) {
 
 	state.ForgetTextsNotIn(nil)
 	assert.Empty(t, state.TextsAcknowledged, "an empty list holds no key")
+}
+
+func TestRunStateMarksRefusedStatements(t *testing.T) {
+	var state RunState
+	assert.False(t, state.Refused["replica_status"], "nothing is refused before the server says so")
+
+	state.MarkRefused("replica_status")
+	state.MarkRefused("replica_status")
+
+	assert.Equal(t, map[string]bool{"replica_status": true}, state.Refused)
 }
 
 func TestRunStateDelaysTheTextReadAfterAFailure(t *testing.T) {

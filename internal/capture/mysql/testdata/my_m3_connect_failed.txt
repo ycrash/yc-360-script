@@ -1,0 +1,2 @@
+# engine=mysql source=my_m3 v=1 format=csv scope=cluster db=orders_db status=started schedule=periodic interval=60s samples_expected=1 ts=2026-11-16T09:12:00.000Z
+# engine=mysql source=my_m3 v=1 format=csv scope=cluster db=orders_db status=connect_failed samples_expected=1 samples_written=0 cycles_skipped=0 connect_error=too_many_connections connect_message="Error 1040 (08004): Too many connections" ts=2026-11-16T09:12:00.002Z

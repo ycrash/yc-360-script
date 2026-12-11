@@ -54,7 +54,8 @@ type run[Q any] struct {
 }
 
 // RunState is what a run keeps beyond its connection and numbering. Every run starts
-// with it empty, so a new connection sends every statement text again.
+// with it empty, so a new connection sends every statement text again and tries every
+// refused statement again.
 type RunState struct {
 	// TextsAcknowledged holds the statement keys whose text reached the server: an
 	// upload of a sample that carried it was answered 200.
@@ -63,6 +64,21 @@ type RunState struct {
 	// TextRetrySampleID is the sample_id from which a text read runs again after one
 	// failed; 0 when none has.
 	TextRetrySampleID int
+
+	// Refused holds the statements the server refused for want of a privilege, by the
+	// key each block gives them. The run does not send them again, so where the engine
+	// has no way to ask first, the server counts each refusal once a run, not once a
+	// cycle.
+	Refused map[string]bool
+}
+
+// MarkRefused records that the server refused statement for want of a privilege.
+func (r *RunState) MarkRefused(statement string) {
+	if r.Refused == nil {
+		r.Refused = map[string]bool{}
+	}
+
+	r.Refused[statement] = true
 }
 
 // TextRetryCycles is how many cycles a failed text read waits before it is retried:

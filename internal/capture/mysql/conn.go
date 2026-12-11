@@ -722,6 +722,18 @@ func ConnectErrorText(err error, t Target) string {
 	return errorText(err, t.Password)
 }
 
+// ConnectMessageText returns connect_message=: the server's own error beside
+// too_many_connections, with its number, since the bare word cannot say whether the
+// server's limit or the account's was reached. Empty for any other refusal.
+func ConnectMessageText(err error, t Target) string {
+	var serverErr *gomysql.MySQLError
+	if !errors.Is(err, ErrTooManyConnections) || !errors.As(err, &serverErr) {
+		return ""
+	}
+
+	return errorText(serverErr, t.Password)
+}
+
 // errorNumber is the server's error number, or zero.
 func errorNumber(err error) uint16 {
 	var serverErr *gomysql.MySQLError

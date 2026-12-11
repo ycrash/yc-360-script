@@ -459,6 +459,12 @@ capture: every file as all three roles, and the staged cases. What differs from
   later: each of their files skipped one tick and closed `status=partial`. The
   driver logs the read's own error and returns `invalid connection`, so the
   cause is not in the file beyond the duration.
+- **A killed connection sends no error.** `KILL CONNECTION` on M3's held
+  connection, between two cycles, made the next cycle's first statement fail
+  with `invalid connection: unexpected EOF` on all six servers
+  (`TestMatrixMonitorHoldsOneConnectionForARun`), and the cycle closed
+  `connection_lost` with that as `connection_error=`. PostgreSQL sends its
+  reason (SQLSTATE 57P01); MySQL closes the socket.
 - **A window function is counted before the `LIMIT`.** `COUNT(*) OVER ()` on
   `my_storage.txt`'s statement with `LIMIT 2` returned 124, every table, on
   8.0.46 and 8.4.13, and the same held for the digests and the index-usage
@@ -512,6 +518,20 @@ order - and compares each file with its golden. No server is needed.
   replay of each.
 - `my_metadata_connect_failure.txt`, `my_sessions_connect_failure.txt` - a run
   refused a connection slot; every other file's failure is the same envelope.
+- `my_m3_connect_failed.txt` - an M3 sample, one file per cycle, from a cycle
+  refused a connection slot (error 1040). The opening line has
+  `schedule=periodic`, the cycle's period as `interval=` and
+  `samples_expected=1`, and its `ts=` is the cycle's scheduled start; neither
+  line has `window=` or `samples_skipped=`. `db=` is the configured database
+  where no connection says which schema it reached. The closing line says how
+  the cycle ended: `samples_written=` is 1 when a read of the database
+  succeeded, and `cycles_skipped=` is always written, `0` included. Beside
+  `connect_error=too_many_connections`, `connect_message=` carries the server's
+  error with its number, which tells the server's limit (1040) from the
+  account's (1203, 1226). A refused cycle leaves its reads of the database out.
+  Not replayed from a recording: `m3sample_test.go` writes it from a refused
+  dial, and the matrix's `TestMatrixMonitorRefusedAtTheAccountsLimit` measured
+  1226's message on all six servers.
 
 Both recordings were re-made on 2026-10-31, when the digest read gained spec
 5.28's four columns (`quantile_95`, `quantile_99`, `max_timer_wait`,

@@ -132,8 +132,12 @@ func NewWindow(t Target, duration time.Duration, collectors []Collector, capture
 	}
 }
 
-// engine is the window's MySQL specifics; tests pass dial in place of Connect.
-func engine(t Target, dial func(ctx context.Context) (Querier, dbcore.Closer, error)) dbcore.Engine[Querier, Facts] {
+// dialFunc opens a connection: Connect, or a test's fake.
+type dialFunc func(ctx context.Context) (Querier, dbcore.Closer, error)
+
+// engine is the MySQL specifics of the full capture's window and of M3's monitor; tests
+// pass dial in place of Connect.
+func engine(t Target, dial dialFunc) dbcore.Engine[Querier, Facts] {
 	if dial == nil {
 		dial = func(ctx context.Context) (Querier, dbcore.Closer, error) {
 			conn, err := Connect(ctx, t)
@@ -165,7 +169,7 @@ func engine(t Target, dial func(ctx context.Context) (Querier, dbcore.Closer, er
 	}
 }
 
-// identify fills SampleContext once per connection.
+// identify fills SampleContext once per window connection, and once per M3 cycle.
 func identify(ctx context.Context, q Querier, sampleCtx SampleContext) SampleContext {
 	stmtCtx, cancel := statementContext(ctx)
 	defer cancel()
