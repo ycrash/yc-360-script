@@ -141,8 +141,7 @@ func validate() error {
 	if config.GlobalConfig.DBTargetConfigured() {
 		// Only a database block's config file holds credentials.
 		if err := config.CheckConfigFilePermissions(config.GlobalConfig.ConfigPath); err != nil {
-			logger.Error().Msgf("%v", err)
-			return ErrInvalidArgumentCantContinue
+			return invalidArg("%v", err)
 		}
 	}
 
@@ -157,8 +156,7 @@ func validate() error {
 		}
 
 		if err != nil {
-			logger.Error().Msgf("invalid db configuration: %v", err)
-			return ErrInvalidArgumentCantContinue
+			return invalidArg("invalid db configuration: %v", err)
 		}
 	}
 
@@ -170,8 +168,7 @@ func validate() error {
 		}
 
 		if err != nil {
-			logger.Error().Msgf("invalid db configuration: %v", err)
-			return ErrInvalidArgumentCantContinue
+			return invalidArg("invalid db configuration: %v", err)
 		}
 	}
 
