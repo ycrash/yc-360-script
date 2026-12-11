@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestStartsCrashReport(t *testing.T) {
+func TestIsCrashReportStart(t *testing.T) {
 	for _, tt := range []struct {
 		line string
 		want bool
@@ -20,7 +20,7 @@ func TestStartsCrashReport(t *testing.T) {
 		{"12:53:47 UTC - mysqld got signal ;", false},
 		{"TRANSACTION 1817, ACTIVE 6 sec starting index read", false},
 	} {
-		assert.Equal(t, tt.want, startsCrashReport(tt.line), "%q", tt.line)
+		assert.Equal(t, tt.want, isCrashReportStart(tt.line), "%q", tt.line)
 	}
 }
 

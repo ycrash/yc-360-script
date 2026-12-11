@@ -264,13 +264,13 @@ func (d *Deadlocks) followRotation() bool {
 }
 
 // consume adds a line to the open report, returning a report the line ends. A crash
-// report's statement line, and up to 8.0.30 its first line, have no time, so both end it.
+// report's statement line, and up to 8.0.30 its first line, have no timestamp, so both end it.
 func (d *Deadlocks) consume(line string) (string, bool) {
 	prefixed := hasLogPrefix(line)
 	code, _ := entryCode(line)
 
 	switch {
-	case startsCrashReport(line) || isCrashReportQuery(line):
+	case isCrashReportStart(line) || isCrashReportQuery(line):
 		return d.finish()
 
 	case prefixed && code == codeDeadlockDetected:

@@ -39,15 +39,15 @@ UPDATE yc_app.orders SET status='a' WHERE id=2
 
 const unrelatedEntry = "2026-10-27T13:30:00.000000Z 12 [Warning] [MY-013360] [Server] Plugin sha256_password reported: deprecated\n"
 
-// The report mysqld writes when it crashes, after its first line, with planted values.
-// It writes the statement on one line, each line break as a space.
+// The report mysqld writes when it crashes, after its first line, with test values in its
+// statement. It writes the statement on one line, each line break as a space.
 const crashReportBody = `Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware.
 Thread pointer: 0x7fff7400bd90
 /usr/sbin/mysqld(handle_fatal_signal+0x32b) [0x5555566e469b]
 
 Trying to get some variables.
 Some pointers may be invalid and cause the dump to abort.
-Query (7fff74038c48): UPDATE yc_app.notes SET body = 'crash-planted-value'  WHERE id = 4532015112830366
+Query (7fff74038c48): UPDATE yc_app.notes SET body = 'crash-test-value'  WHERE id = 4532015112830366
 Connection ID (thread ID): 15
 Status: NOT_KILLED
 
@@ -57,7 +57,7 @@ information that should help you find out what is causing the crash.
 
 const restartEntry = "2026-12-11T12:53:56.187828Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.0.27) starting as process 1\n"
 
-var crashReportValues = []string{"crash-planted-value", "4532015112830366", "Query ("}
+var crashReportTexts = []string{"crash-test-value", "4532015112830366", "Query ("}
 
 func deadlockLog(t *testing.T) (string, *fakeQuerier) {
 	t.Helper()
@@ -71,6 +71,24 @@ func deadlockLog(t *testing.T) (string, *fakeQuerier) {
 	})
 
 	return path, q
+}
+
+func readAppended(t *testing.T, text string) string {
+	t.Helper()
+
+	path, q := deadlockLog(t)
+	d := &Deadlocks{Interval: time.Minute}
+
+	var out bytes.Buffer
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
+
+	appendLog(t, path, text)
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
+
+	return out.String()
 }
 
 func appendLog(t *testing.T, path, text string) {
@@ -136,8 +154,8 @@ func TestDeadlocksFollowsARotatedLog(t *testing.T) {
 	assert.Contains(t, out.String(), "TRANSACTION 2582")
 }
 
-func TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt(t *testing.T) {
-	measured, err := os.ReadFile("testdata/logshapes/8.0.27-deadlock-then-crash.log")
+func TestDeadlocksEndTheReportInARecordedLogAtTheCrashReport(t *testing.T) {
+	recorded, err := os.ReadFile("testdata/logshapes/8.0.27-deadlock-then-crash.log")
 	require.NoError(t, err)
 
 	report := " 4: len 8; hex <redacted>; asc <redacted>;;\n\nTRANSACTION 1818, ACTIVE 4 sec"
@@ -156,18 +174,7 @@ func TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt(t *testing.T) {
 	}
 
 	t.Run("in one read", func(t *testing.T) {
-		path, q := deadlockLog(t)
-		d := &Deadlocks{Interval: time.Minute}
-
-		var out bytes.Buffer
-
-		require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
-
-		appendLog(t, path, string(measured))
-		out.Reset()
-
-		require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
-		check(t, out.String())
+		check(t, readAppended(t, string(recorded)))
 	})
 
 	t.Run("in the closing read", func(t *testing.T) {
@@ -178,7 +185,7 @@ func TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt(t *testing.T) {
 
 		require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
 
-		appendLog(t, path, string(measured))
+		appendLog(t, path, string(recorded))
 		out.Reset()
 
 		require.NoError(t, d.WriteClosing(&out, testSample(2, 2)))
@@ -189,20 +196,20 @@ func TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt(t *testing.T) {
 	t.Run("in two reads split at the crash report", func(t *testing.T) {
 		path, q := deadlockLog(t)
 		d := &Deadlocks{Interval: time.Minute}
-		split := bytes.Index(measured, []byte("12:53:47 UTC - mysqld got signal 11 ;"))
+		split := bytes.Index(recorded, []byte("12:53:47 UTC - mysqld got signal 11 ;"))
 		require.Positive(t, split)
 
 		var out bytes.Buffer
 
 		require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 3)))
 
-		appendLog(t, path, string(measured[:split]))
+		appendLog(t, path, string(recorded[:split]))
 		out.Reset()
 
 		require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 3)))
 		check(t, out.String())
 
-		appendLog(t, path, string(measured[split:]))
+		appendLog(t, path, string(recorded[split:]))
 		out.Reset()
 
 		require.NoError(t, d.Sample(context.Background(), q, &out, testSample(3, 3)))
@@ -212,7 +219,7 @@ func TestDeadlocksEndTheMeasuredReportAtTheCrashReportAfterIt(t *testing.T) {
 
 func TestDeadlocksEndAReportAtACrashReport(t *testing.T) {
 	for _, tt := range []struct {
-		name, report, firstLine, kept string
+		name, report, firstLine, want string
 	}{
 		{"an undated first line at verbosity 2", verbosity2Report, "12:53:47 UTC - mysqld got signal 11 ;", "TRANSACTION 2576, ACTIVE 2 sec"},
 		{"an undated first line at verbosity 3", verbosity3Report, "12:53:47 UTC - mysqld got signal 11 ;", "WE ROLL BACK TRANSACTION (1)"},
@@ -220,22 +227,12 @@ func TestDeadlocksEndAReportAtACrashReport(t *testing.T) {
 		{"a Windows exception", verbosity2Report, "12:53:47 UTC - mysqld got exception 0xc0000005 ;", "TRANSACTION 2576, ACTIVE 2 sec"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			path, q := deadlockLog(t)
-			d := &Deadlocks{Interval: time.Minute}
+			out := readAppended(t, tt.report+tt.firstLine+"\n"+crashReportBody+restartEntry)
+			assert.Contains(t, out, "matched=1 ")
+			assert.Contains(t, out, tt.want)
 
-			var out bytes.Buffer
-
-			require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
-
-			appendLog(t, path, tt.report+tt.firstLine+"\n"+crashReportBody+restartEntry)
-			out.Reset()
-
-			require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
-			assert.Contains(t, out.String(), "matched=1 ")
-			assert.Contains(t, out.String(), tt.kept)
-
-			for _, text := range crashReportValues {
-				assert.NotContains(t, out.String(), text)
+			for _, text := range crashReportTexts {
+				assert.NotContains(t, out, text)
 			}
 		})
 	}
@@ -260,21 +257,11 @@ func TestDeadlocksEndAReportAtTheStatementACrashReportQuotes(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			path, q := deadlockLog(t)
-			d := &Deadlocks{Interval: time.Minute}
+			out := readAppended(t, tt.log)
+			assert.Contains(t, out, "matched=1 ")
 
-			var out bytes.Buffer
-
-			require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
-
-			appendLog(t, path, tt.log)
-			out.Reset()
-
-			require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
-			assert.Contains(t, out.String(), "matched=1 ")
-
-			for _, text := range crashReportValues {
-				assert.NotContains(t, out.String(), text)
+			for _, text := range crashReportTexts {
+				assert.NotContains(t, out, text)
 			}
 		})
 	}

@@ -14,17 +14,17 @@ var logPrefix = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?
 var logEntry = regexp.MustCompile(`^\S+ \d+ \[(\w+)\] \[(MY-\d+)\]`)
 
 // crashReportStart matches the first line of the report mysqld writes when it crashes. Its
-// time has no date up to 8.0.30, and on Windows it names an exception code, not a signal.
+// timestamp has no date up to 8.0.30, and on Windows it names an exception code, not a signal.
 var crashReportStart = regexp.MustCompile(
 	`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z|\d{2}:\d{2}:\d{2}) UTC - mysqld got (signal \d+|exception 0x[0-9a-fA-F]+) ;`)
 
-// crashReportQuery matches the crash report's line that quotes the statement that crashed.
+// crashReportQuery matches the crash report's line that holds the statement that crashed.
 var crashReportQuery = regexp.MustCompile(`^Query \((0x)?[0-9a-fA-F]+\): `)
 
-// startsCrashReport reports the first line of a crash report.
-func startsCrashReport(line string) bool { return crashReportStart.MatchString(line) }
+// isCrashReportStart reports whether line is the first line of a crash report.
+func isCrashReportStart(line string) bool { return crashReportStart.MatchString(line) }
 
-// isCrashReportQuery reports the crash report's line that holds the crashed statement.
+// isCrashReportQuery reports whether line holds the statement a crash report quotes.
 func isCrashReportQuery(line string) bool { return crashReportQuery.MatchString(line) }
 
 // hasLogPrefix reports a line that opens a logged entry.
