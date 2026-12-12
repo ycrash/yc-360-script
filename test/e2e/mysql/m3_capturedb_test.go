@@ -21,9 +21,9 @@ import (
 // logPaths finds the log_path= of each block of my_log_history.txt, one per log file.
 var logPaths = regexp.MustCompile(`(?m)^# engine=mysql source=my_log_history .* log_path=\S+`)
 
-// eventError is the line the server logs for the injector's event name, its duplicate
+// eventErrorLine is the line the server logs for the injector's event name, its duplicate
 // value replaced.
-func eventError(name string) string {
+func eventErrorLine(name string) string {
 	return "[ERROR] [MY-010045] [Server] Event Scheduler: [root@%][yc_faults." + name + "] Duplicate entry '<redacted>'"
 }
 
@@ -140,14 +140,14 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	// The samples carry the errors logged while monitoring, their values replaced, and
 	// none logged before it started.
 	lines := logErrorLines(t, samples(srv))
-	assert.Contains(t, lines, eventError("after_rotation"), "the samples' log_error_lines")
+	assert.Contains(t, lines, eventErrorLine("after_rotation"), "the samples' log_error_lines")
 	assert.NotContains(t, lines, "before_monitoring", "the samples' log_error_lines")
 
 	// The full capture's history holds what was logged before the incident, from both
 	// files of the rotation, with its values replaced.
 	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
 	for _, name := range []string{"before_monitoring", "after_rotation"} {
-		assert.Contains(t, history, eventError(name), "my_log_history.txt as the server received it")
+		assert.Contains(t, history, eventErrorLine(name), "my_log_history.txt as the server received it")
 	}
 
 	assert.Len(t, logPaths.FindAllString(history, -1), 2, "log files in my_log_history.txt")
@@ -284,7 +284,7 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	assert.Contains(t, deadlocks, "status=connect_failed", "the full capture's my_deadlocks.txt")
 
 	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
-	assert.Contains(t, history, eventError("before_outage"), "my_log_history.txt as the server received it")
+	assert.Contains(t, history, eventErrorLine("before_outage"), "my_log_history.txt as the server received it")
 	assert.Len(t, deadlockReport.FindAllString(history, -1), 2,
 		"the two transactions of the deadlock before the incident in my_log_history.txt")
 
@@ -296,7 +296,7 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	assert.Equal(t, "1", backID, "the sample_id of the first sample after the restart")
 	assert.Contains(t, harness.BodyOf(t, sent[back]), "agent_on_db_host_by,process_start_time\n",
 		"the first sample after the restart, whose server's process started with it")
-	assert.Contains(t, logErrorLines(t, sent[back:]), eventError("after_restart"),
+	assert.Contains(t, logErrorLines(t, sent[back:]), eventErrorLine("after_restart"),
 		"the log_error_lines of the samples after the restart")
 
 	// Every cycle starts on the period's clock, and none is skipped.

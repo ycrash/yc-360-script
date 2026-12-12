@@ -111,13 +111,12 @@ func (f *MySQLInjector) Close() {
 
 // session opens a session of its own as the injector's user, and returns it with its
 // connection id.
-func (f *MySQLInjector) session(ctx context.Context) (*sql.Conn, int64, error) {
-	conn, err := f.sessions.Conn(ctx)
+func (f *MySQLInjector) session(ctx context.Context) (conn *sql.Conn, id int64, err error) {
+	conn, err = f.sessions.Conn(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("dbfaults: connecting as %s: %w", f.target.User, err)
 	}
 
-	var id int64
 	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
 		conn.Close()
 
@@ -127,8 +126,8 @@ func (f *MySQLInjector) session(ctx context.Context) (*sql.Conn, int64, error) {
 	return conn, id, nil
 }
 
-// expectNumber is nil when err is the server's answer with error number.
-func expectNumber(err error, number uint16) error {
+// expectErrorNumber returns nil when err is the server's answer with error number.
+func expectErrorNumber(err error, number uint16) error {
 	var myErr *gomysql.MySQLError
 	if errors.As(err, &myErr) && myErr.Number == number {
 		return nil
@@ -206,7 +205,7 @@ func (f *MySQLInjector) Deadlock(ctx context.Context) error {
 	_, _ = a.ExecContext(ctx, "ROLLBACK")
 	_, _ = b.ExecContext(ctx, "ROLLBACK")
 
-	if expectNumber(errA, errDeadlock) != nil && expectNumber(errB, errDeadlock) != nil {
+	if expectErrorNumber(errA, errDeadlock) != nil && expectErrorNumber(errB, errDeadlock) != nil {
 		return fmt.Errorf("dbfaults: deadlock: neither session was ended by one: %v; %v", errA, errB)
 	}
 
@@ -276,7 +275,7 @@ func (f *MySQLInjector) LockWait(ctx context.Context, d time.Duration) (wait fun
 		err := <-waited
 		end()
 
-		if err := expectNumber(err, errLockWaitTimeout); err != nil {
+		if err := expectErrorNumber(err, errLockWaitTimeout); err != nil {
 			return fmt.Errorf("dbfaults: lock wait: %w", err)
 		}
 
@@ -320,7 +319,7 @@ func (f *MySQLInjector) FillConnections(ctx context.Context) (release func(), op
 			return true, nil
 		}
 
-		if expectNumber(err, errTooManyConnections) == nil {
+		if expectErrorNumber(err, errTooManyConnections) == nil {
 			return false, nil
 		}
 
