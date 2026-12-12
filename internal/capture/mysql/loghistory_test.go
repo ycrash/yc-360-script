@@ -105,6 +105,7 @@ func readHistory(t *testing.T, h *LogHistory, q Querier) string {
 	return out.String()
 }
 
+// historyFor returns what the history writes for an error log of text.
 func historyFor(t *testing.T, text string) string {
 	t.Helper()
 
@@ -128,6 +129,7 @@ func blockHeaderValue(t *testing.T, text string, n int, key string) string {
 	return m[1]
 }
 
+// assertNoPlantedValue fails where text holds one of planted, as text or as hex.
 func assertNoPlantedValue(t *testing.T, text string, planted []string) {
 	t.Helper()
 
@@ -449,7 +451,7 @@ func TestLogHistorySaysTheScanCouldNotReadTheFile(t *testing.T) {
 	r := newLogHistory(historyIncident).newReader(historyWindow{start: historyIncident.Add(-historyBeforeIncident)})
 	f := r.scanFile(file, path, int64(len(entryBeforeWindow+accessDenied)))
 
-	assert.Equal(t, notReachedReadError, f.notReached)
+	assert.Equal(t, notReachedReadError, f.notReachedReason)
 	assert.Equal(t, 1, f.readErrors)
 	assert.Empty(t, f.entries)
 }
@@ -603,8 +605,8 @@ func TestWithLogHistoryPutsTheHistoryBeforeTheDeadlockTail(t *testing.T) {
 	assert.Equal(t, ConnectionNormal, (&Deadlocks{}).Artifact().Connection)
 }
 
-// historyThenTail is a log the history has read and the deadlock tail it handed the file to.
-type historyThenTail struct {
+// historyAndTail is a log the history has read and the deadlock tail it gave the file to.
+type historyAndTail struct {
 	path    string
 	server  *fakeQuerier
 	tail    *Deadlocks
@@ -612,7 +614,7 @@ type historyThenTail struct {
 }
 
 // readHistoryForTail runs the history over text and gives a deadlock tail the file it read.
-func readHistoryForTail(t *testing.T, text string) historyThenTail {
+func readHistoryForTail(t *testing.T, text string) historyAndTail {
 	t.Helper()
 
 	path, q := historyLog(t, text)
@@ -622,11 +624,11 @@ func readHistoryForTail(t *testing.T, text string) historyThenTail {
 
 	require.NoError(t, h.Sample(context.Background(), q, &out, testSample(1, 1)))
 
-	return historyThenTail{path: path, server: q, tail: &Deadlocks{Interval: time.Minute, start: h.start}, history: out.String()}
+	return historyAndTail{path: path, server: q, tail: &Deadlocks{Interval: time.Minute, start: h.start}, history: out.String()}
 }
 
 // sampleTail runs the tail's one sample and its closing read and returns what they wrote.
-func (r historyThenTail) sampleTail(t *testing.T) string {
+func (r historyAndTail) sampleTail(t *testing.T) string {
 	t.Helper()
 
 	var out bytes.Buffer

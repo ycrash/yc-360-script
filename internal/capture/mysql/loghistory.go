@@ -50,14 +50,15 @@ const (
 )
 
 var (
-	// monitorReportHeader is the line an InnoDB monitor report opens with, after a rule.
+	// monitorReportHeader is the line an InnoDB monitor report opens with, after a separator.
 	monitorReportHeader = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+ INNODB MONITOR OUTPUT\s*$`)
 
-	// monitorReportRule is the line of equals signs before a monitor report's header and after its end.
-	monitorReportRule = regexp.MustCompile(`^=+\s*$`)
+	// monitorReportSeparator is the line of equals signs before a monitor report's header
+	// and after its end.
+	monitorReportSeparator = regexp.MustCompile(`^=+\s*$`)
 
-	// compressedFileMagic are the first bytes of a gzip, bzip2, xz or zstd file.
-	compressedFileMagic = [][]byte{{0x1f, 0x8b}, []byte("BZh"), {0xfd, '7', 'z', 'X', 'Z', 0}, {0x28, 0xb5, 0x2f, 0xfd}}
+	// compressedFileSignatures are the first bytes of a gzip, bzip2, xz or zstd file.
+	compressedFileSignatures = [][]byte{{0x1f, 0x8b}, []byte("BZh"), {0xfd, '7', 'z', 'X', 'Z', 0}, {0x28, 0xb5, 0x2f, 0xfd}}
 )
 
 const monitorReportEnd = "END OF INNODB MONITOR OUTPUT"
@@ -205,14 +206,14 @@ func (h *LogHistory) Sample(ctx context.Context, q Querier, w io.Writer, s Sampl
 
 	files := []*historyFile{current}
 
-	if !current.scan.reached && current.notReached == "" {
-		earlier, notReached := r.earlierFile(current)
+	if !current.scan.reached && current.notReachedReason == "" {
+		earlier, reason := r.earlierFile(current)
 		if earlier != nil {
 			defer earlier.file.Close()
 
 			files = []*historyFile{earlier, current}
 		} else {
-			current.notReached = notReached
+			current.notReachedReason = reason
 		}
 	}
 
@@ -230,11 +231,11 @@ func (h *LogHistory) Sample(ctx context.Context, q Querier, w io.Writer, s Sampl
 // newReader returns a reader of the log for window, under the history's limits.
 func (h *LogHistory) newReader(window historyWindow) *historyReader {
 	return &historyReader{
-		window:  window,
-		budget:  h.maxScan,
-		entries: h.maxEntries,
-		bytes:   h.maxBytes,
-		chunk:   h.chunk,
+		window:        window,
+		scanBytesLeft: h.maxScan,
+		entriesLeft:   h.maxEntries,
+		bytesLeft:     h.maxBytes,
+		chunk:         h.chunk,
 	}
 }
 
@@ -295,11 +296,11 @@ func openLogFile(path string) (*os.File, int64, *logUnavailableError) {
 type historyReader struct {
 	window historyWindow
 
-	// budget is how many bytes the backward scans may still read; entries and bytes how
-	// much the history may still keep.
-	budget  int64
-	entries int
-	bytes   int
+	// scanBytesLeft is how many bytes the backward scans may still read; entriesLeft and
+	// bytesLeft how much the history may still keep.
+	scanBytesLeft int64
+	entriesLeft   int
+	bytesLeft     int
 
 	chunk int64
 }
@@ -314,8 +315,8 @@ type historyFile struct {
 	// entries are the window's entries; the latest the caps allow are kept.
 	entries []historyEntry
 
-	// notReached is why no entry older than window_start was found, on the oldest block.
-	notReached string
+	// notReachedReason is why no entry older than window_start was found, on the oldest block.
+	notReachedReason string
 
 	monitorReports int
 	dropped        int
@@ -337,10 +338,10 @@ func (r *historyReader) scanFile(file *os.File, path string, size int64) *histor
 
 	switch {
 	case f.scan.readErr:
-		f.notReached, f.readErrors = notReachedReadError, 1
+		f.notReachedReason, f.readErrors = notReachedReadError, 1
 
 	case f.scan.scanLimited:
-		f.notReached = notReachedScanLimit
+		f.notReachedReason = notReachedScanLimit
 	}
 
 	r.readEntries(f)
@@ -383,8 +384,8 @@ func (r *historyReader) earlierFile(current *historyFile) (*historyFile, string)
 	}
 
 	earlier := r.scanFile(file, path, size)
-	if !earlier.scan.reached && earlier.notReached == "" {
-		earlier.notReached = notReachedFileLimit
+	if !earlier.scan.reached && earlier.notReachedReason == "" {
+		earlier.notReachedReason = notReachedFileLimit
 	}
 
 	return earlier, ""
@@ -404,8 +405,8 @@ func sameFile(a, b *os.File) bool {
 
 // isCompressed reports whether a file's first bytes are a compressed file's.
 func isCompressed(first []byte) bool {
-	for _, magic := range compressedFileMagic {
-		if bytes.HasPrefix(first, magic) {
+	for _, signature := range compressedFileSignatures {
+		if bytes.HasPrefix(first, signature) {
 			return true
 		}
 	}
@@ -458,13 +459,13 @@ func (r *historyReader) scanBackward(file io.ReaderAt, size int64) fileScan {
 	buf := make([]byte, r.chunk)
 
 	for pos > 0 && !scan.reached {
-		if r.budget <= 0 {
+		if r.scanBytesLeft <= 0 {
 			scan.scanLimited, scan.skipped = true, pos
 
 			break
 		}
 
-		n := min(r.chunk, pos, r.budget)
+		n := min(r.chunk, pos, r.scanBytesLeft)
 		chunk := buf[:n]
 
 		if _, err := file.ReadAt(chunk, pos-n); err != nil && !errors.Is(err, io.EOF) {
@@ -473,7 +474,7 @@ func (r *historyReader) scanBackward(file io.ReaderAt, size int64) fileScan {
 			break
 		}
 
-		r.budget -= n
+		r.scanBytesLeft -= n
 		pos -= n
 
 		end := len(chunk)
@@ -563,8 +564,9 @@ const (
 	// entryCrash is a crash report, its lines written as the log block writes them.
 	entryCrash
 
-	// entryWithoutStart is lines whose entry the history did not read, each replaced.
-	entryWithoutStart
+	// entryUnreadable is an entry the history cannot read, each of its lines replaced: one
+	// whose start it did not read, or a MariaDB entry.
+	entryUnreadable
 )
 
 // historyEntry is one entry of the window: its kind and where it is in the file.
@@ -575,7 +577,7 @@ type historyEntry struct {
 
 // readEntries reads the file's window forward and splits it into entries.
 func (r *historyReader) readEntries(f *historyFile) {
-	splitter := entrySplitter{file: f, keep: r.entries}
+	splitter := entrySplitter{file: f, keep: r.entriesLeft}
 
 	f.readErrors += forEachLine(f.file, f.scan.start, f.scan.end, r.chunk, splitter.line)
 	splitter.finish(f.scan.end)
@@ -590,12 +592,12 @@ type entrySplitter struct {
 	// are only counted.
 	keep int
 
-	// rule is a line of equals signs, held until the next line says whether it opens a
+	// separator is a line of equals signs, held until the next line says whether it opens a
 	// monitor report.
-	rule *logLine
+	separator *logLine
 
 	// inMonitor marks a monitor report whose end has not been read; afterMonitor the line
-	// after its end, a rule that is the report's own.
+	// after its end, a separator that is the report's own.
 	inMonitor    bool
 	afterMonitor bool
 }
@@ -619,28 +621,28 @@ func (s *entrySplitter) line(l logLine) {
 	case s.afterMonitor:
 		s.afterMonitor = false
 
-		if monitorReportRule.MatchString(head) {
+		if monitorReportSeparator.MatchString(head) {
 			return
 		}
 	}
 
-	if s.rule != nil {
-		rule := *s.rule
-		s.rule = nil
+	if s.separator != nil {
+		separator := *s.separator
+		s.separator = nil
 
 		if monitorReportHeader.MatchString(head) {
-			s.end(rule.from)
+			s.end(separator.from)
 			s.inMonitor = true
 			s.file.monitorReports++
 
 			return
 		}
 
-		s.add(rule)
+		s.add(separator)
 	}
 
-	if monitorReportRule.MatchString(head) {
-		s.rule = &l
+	if monitorReportSeparator.MatchString(head) {
+		s.separator = &l
 
 		return
 	}
@@ -667,13 +669,13 @@ func (s *entrySplitter) add(l logLine) {
 		s.begin(entryMessage, l.from)
 
 	case s.openIs(entryDeadlock) && isCrashReportQuery(head), mariaDBEntry.MatchString(head):
-		s.begin(entryWithoutStart, l.from)
+		s.begin(entryUnreadable, l.from)
 
 	case startsDeadlockDump(head) && !s.openIs(entryDeadlock) && !s.openIs(entryCrash):
 		s.begin(entryDeadlock, l.from)
 
 	case s.open == nil && head != "":
-		s.begin(entryWithoutStart, l.from)
+		s.begin(entryUnreadable, l.from)
 	}
 }
 
@@ -700,11 +702,11 @@ func (s *entrySplitter) end(at int64) {
 	}
 }
 
-// finish adds a rule still held and ends the open entry at the window's end.
+// finish adds a separator still held and ends the open entry at the window's end.
 func (s *entrySplitter) finish(at int64) {
-	if s.rule != nil {
-		s.add(*s.rule)
-		s.rule = nil
+	if s.separator != nil {
+		s.add(*s.separator)
+		s.separator = nil
 	}
 
 	s.end(at)
@@ -780,15 +782,15 @@ func (r *historyReader) collect(files []*historyFile) {
 		f.dropped += f.olderEntries
 
 		for k := len(f.entries) - 1; k >= 0; k-- {
-			if full || r.entries == 0 {
+			if full || r.entriesLeft == 0 {
 				f.dropped += k + 1
 				full = true
 
 				break
 			}
 
-			text, written := r.writeEntry(f, f.entries[k])
-			if len(text) > r.bytes {
+			text, redaction := r.redactedEntry(f, f.entries[k])
+			if len(text) > r.bytesLeft {
 				f.dropped += k + 1
 				full = true
 
@@ -796,16 +798,16 @@ func (r *historyReader) collect(files []*historyFile) {
 			}
 
 			f.written = append(f.written, text)
-			f.redacted += written.redacted
-			f.linesReplaced += written.linesReplaced
-			r.entries--
-			r.bytes -= len(text)
+			f.redacted += redaction.redacted
+			f.linesReplaced += redaction.linesReplaced
+			r.entriesLeft--
+			r.bytesLeft -= len(text)
 
-			if written.truncated {
+			if redaction.truncated {
 				f.truncated++
 			}
 
-			if written.readErr {
+			if redaction.readErr {
 				f.readErrors++
 			}
 		}
@@ -819,18 +821,18 @@ func (r *historyReader) collect(files []*historyFile) {
 	}
 }
 
-// writtenEntry is what writing one entry did.
-type writtenEntry struct {
+// entryRedaction is what redacting one entry did.
+type entryRedaction struct {
 	redacted      int
 	linesReplaced int
 	truncated     bool
 	readErr       bool
 }
 
-// writeEntry reads an entry, at most maxHistoryEntryBytes of it, and returns its lines with
+// redactedEntry reads an entry, at most maxHistoryEntryBytes of it, and returns its lines with
 // their values replaced, each followed by a line break.
-func (r *historyReader) writeEntry(f *historyFile, e historyEntry) ([]byte, writtenEntry) {
-	var written writtenEntry
+func (r *historyReader) redactedEntry(f *historyFile, e historyEntry) ([]byte, entryRedaction) {
+	var redaction entryRedaction
 
 	size := e.to - e.from
 	truncated := size > maxHistoryEntryBytes
@@ -839,7 +841,7 @@ func (r *historyReader) writeEntry(f *historyFile, e historyEntry) ([]byte, writ
 
 	n, err := f.file.ReadAt(data, e.from)
 	if err != nil && !errors.Is(err, io.EOF) {
-		written.readErr = true
+		redaction.readErr = true
 	}
 
 	lines := strings.Split(strings.TrimSuffix(string(data[:n]), "\n"), "\n")
@@ -856,7 +858,7 @@ func (r *historyReader) writeEntry(f *historyFile, e historyEntry) ([]byte, writ
 
 	switch e.kind {
 	case entryDeadlock:
-		text, written.redacted = redactMonitorText(strings.Join(lines, "\n"))
+		text, redaction.redacted = redactMonitorText(strings.Join(lines, "\n"))
 
 	default:
 		out := make([]string, len(lines))
@@ -867,11 +869,11 @@ func (r *historyReader) writeEntry(f *historyFile, e historyEntry) ([]byte, writ
 				replaced bool
 			)
 
-			out[i], n, replaced = writeHistoryLine(e.kind, i, line)
-			written.redacted += n
+			out[i], n, replaced = redactedLine(e.kind, i, line)
+			redaction.redacted += n
 
 			if replaced {
-				written.linesReplaced++
+				redaction.linesReplaced++
 			}
 		}
 
@@ -880,16 +882,16 @@ func (r *historyReader) writeEntry(f *historyFile, e historyEntry) ([]byte, writ
 
 	if truncated || len(text) > maxHistoryEntryBytes {
 		text = cutBytes(text, maxHistoryEntryBytes-len(lineCutMark)) + lineCutMark
-		written.truncated = true
+		redaction.truncated = true
 	}
 
-	return []byte(text + "\n"), written
+	return []byte(text + "\n"), redaction
 }
 
-// writeHistoryLine returns the i-th line of an entry of kind with its values replaced, how
+// redactedLine returns the i-th line of an entry of kind with its values replaced, how
 // many replacements it made, and whether it was a line with no time outside a report,
 // replaced whole. An empty line, or one known to hold no value, is kept.
-func writeHistoryLine(kind entryKind, i int, line string) (string, int, bool) {
+func redactedLine(kind entryKind, i int, line string) (string, int, bool) {
 	switch {
 	case kind == entryCrash:
 		text, n := redactCrashReportLine(line)
@@ -921,11 +923,11 @@ const (
 	codeUnsafeStatement = "MY-010908"
 )
 
-// temporaryPassword precedes the password mysqld --initialize generates and logs as is.
-const temporaryPassword = "@localhost: "
+// beforeTemporaryPassword precedes the password mysqld --initialize generates and logs as is.
+const beforeTemporaryPassword = "@localhost: "
 
-// unsafeStatement precedes the statement in an unsafe statement's warning.
-const unsafeStatement = " Statement: "
+// beforeUnsafeStatement precedes the statement in an unsafe statement's warning.
+const beforeUnsafeStatement = " Statement: "
 
 // entryMessageStart matches an entry's prefix up to its message: time, thread, priority,
 // code and component.
@@ -937,16 +939,16 @@ var entryMessageStart = regexp.MustCompile(`^\S+ \d+ \[\w+\] \[MY-\d+\] \[[^\]]*
 func redactHistoryMessage(line string) (string, int) {
 	switch code, _ := entryCode(line); code {
 	case codeTemporaryPassword:
-		if i := strings.Index(line, temporaryPassword); i >= 0 {
-			return line[:i+len(temporaryPassword)] + redactedValue, 1
+		if i := strings.Index(line, beforeTemporaryPassword); i >= 0 {
+			return line[:i+len(beforeTemporaryPassword)] + redactedValue, 1
 		}
 
 	case codeUnsafeStatement:
-		if i := strings.Index(line, unsafeStatement); i >= 0 {
+		if i := strings.Index(line, beforeUnsafeStatement); i >= 0 {
 			head, m := redactEntry(line[:i])
-			statement, n := redactStatement(line[i+len(unsafeStatement):])
+			statement, n := redactStatement(line[i+len(beforeUnsafeStatement):])
 
-			return head + unsafeStatement + statement, m + n
+			return head + beforeUnsafeStatement + statement, m + n
 		}
 
 	case codeSavedCrashReport:
@@ -974,8 +976,8 @@ func (h *LogHistory) writeBlock(w io.Writer, s SampleContext, window historyWind
 		kv("to_offset", strconv.FormatInt(f.scan.end, 10)),
 	)
 
-	if f.notReached != "" {
-		fields = append(fields, kv("window_start_reached", "false"), kv("window_start_reached_reason", f.notReached))
+	if f.notReachedReason != "" {
+		fields = append(fields, kv("window_start_reached", "false"), kv("window_start_reached_reason", f.notReachedReason))
 	}
 
 	if f.scan.scanLimited {
