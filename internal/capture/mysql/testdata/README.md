@@ -572,19 +572,41 @@ order - and compares each file with its golden. No server is needed.
   replayed from a recording: `m3sample_test.go` writes it from a refused dial,
   and the matrix's `TestMatrixMonitorRefusedAtTheAccountsLimit` measured
   1226's message on all six servers.
-- `my_m3_on_host.txt` - a connected cycle on the database's host: `agent` says
-  `yes` by `process_start_time`, nine rows, the health check's one attempt
-  connected and answered, with the monitoring user's sessions and limit on its
-  sample line, and `host_volumes` has the data directory and the binary log's
-  directory. Until the server block reads them, the test names those
-  directories itself. The cycle closes `partial`: none of its blocks is a read
-  of the database yet.
+- `my_m3_on_host.txt` - a complete connected cycle on the database's host,
+  every block in read order, its values those of the requirements' MySQL
+  example (an 8.4.13 primary with binary logging on, the `setup_actors` row
+  in place, every consumer on): `agent` says `yes` by `process_start_time`,
+  nine rows; `my_metadata_server`'s fourteen keys from its three statements;
+  each read under the requirements' column names and order,
+  `threads_by_application` and the digest list with `rows_total=`; the
+  health check's one attempt, with the monitoring user's sessions and limit
+  on its sample line, after the session counts; `replica_status` with no row
+  and `replication_covered=async`; and
+  `host_volumes`' data directory, cleaned of its last `/`, and the binary
+  log's directory, both from `my_metadata_server`. A query block writes the
+  columns it names, taken from the result by name, and only those: the digest
+  list reads each text and whether it was cut, and writes neither.
 - `my_m3_off_host.txt` - the same cycle on another machine: `no`,
   `no_server_process`, the runner's `runner_load1` and `agent_cpu_pct` in place
   of host data, eleven rows, and no `host_volumes`.
 - `my_m3_outage_on_host.txt` - the cycle after `my_m3_on_host.txt`'s, refused
   a connection: `agent` carries the last answer (`agent_on_db_host_by=carried`)
-  and `host_volumes` measures the directories last named.
+  and `host_volumes` measures the directories `my_metadata_server` last named.
+- `my_m3_performance_schema_off.txt` - the cycle with `performance_schema`
+  off: the six blocks that read a table its instruments fill say `status=OK
+  rows=0 reason=performance_schema_off` with no times and no read;
+  `agent_instrumented`, the four consumers and the monitoring user's session
+  count are empty, their statements not sent; `global_status`,
+  `innodb_metrics` and `replica_status` are read.
+- `my_m3_least_privilege.txt` and `my_m3_least_privilege_later.txt` - two
+  cycles of one run as a user with no grants, refused as MySQL refuses one
+  (1142, or 1227 for `PROCESS` and the replica's status). In the first, each
+  refused read says `status=OK rows=0 reason=permission_denied` with the
+  statement's times and `error=`; `my_metadata_server` writes its variables
+  and `reason=permission_denied` with the first refusal's `error=`, its two
+  refused keys empty. In the later cycle the refused statements are not sent:
+  the same blocks have no times and no `error=`, and the variables and
+  `global_status` are read again. Both cycles close `complete`.
 
 Both recordings were re-made on 2026-10-31, when the digest read gained spec
 5.28's four columns (`quantile_95`, `quantile_99`, `max_timer_wait`,

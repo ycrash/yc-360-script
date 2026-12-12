@@ -126,18 +126,31 @@ jobs:
       - name: Prepare log directories and the test certificate
         run: scripts/mysql-matrix-setup.sh
 
-      # The default services only. The replica, mariadb, galera, pxc and perms
-      # profiles are opt-in, and their tests skip when their servers are down.
+      # The default services only. The replica, tz, mariadb, galera, pxc and
+      # perms profiles are opt-in, and their tests skip when their servers are
+      # down.
       - name: Start servers
         run: docker compose -f compose.mysql.yaml up -d --wait
 
       - name: Run the matrix
         run: go test -tags mysqlintegration -timeout 30m -buildvcs=false -count=1 ./internal/capture/mysql/...
 
+      # my84's replica, and my84 with its system time zone outside UTC, for the
+      # reads only they answer. Started after the suite, as the PostgreSQL job
+      # starts its standby.
+      - name: Start my84's replica and the server outside UTC
+        run: docker compose -f compose.mysql.yaml --profile replica --profile tz up -d --wait my84-replica my84-tz
+
+      - name: Run the replica and time zone checks
+        run: >-
+          go test -tags mysqlintegration -timeout 10m -buildvcs=false -count=1
+          -run '^(TestReplica.*|TestMatrixSamplerOnAReplica|TestMatrixSamplerAgesTransactionsOnAServerOutsideUTC)$'
+          ./internal/capture/mysql/
+
       - name: Server logs on failure
         if: failure()
-        run: docker compose -f compose.mysql.yaml logs --tail 200
+        run: docker compose -f compose.mysql.yaml --profile replica --profile tz logs --tail 200
 
       - name: Stop servers
         if: always()
-        run: docker compose -f compose.mysql.yaml down -v
+        run: docker compose -f compose.mysql.yaml --profile replica --profile tz down -v

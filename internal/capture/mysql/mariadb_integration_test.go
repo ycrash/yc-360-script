@@ -96,3 +96,20 @@ func TestMariaDBWithoutAProviderIsNotGalera(t *testing.T) {
 	// No replication_group_members on MariaDB: the check says unknown.
 	assert.Contains(t, file, " mechanism=unknown ")
 }
+
+func TestMariaDBSampleSaysWhatEachBlockLacks(t *testing.T) {
+	sampler := NewSampler(mariadbTarget(t, matrixRoles[0]), SamplerOptions{Interval: time.Minute})
+	t.Cleanup(sampler.Monitor.Close)
+
+	file := sampleMatrix(t, sampler)
+
+	assertClosesComplete(t, file)
+	assert.Contains(t, blockOf(t, file, "my_metadata_server").line,
+		`status=ERROR rows=14 truncated=false scope=cluster error="Error 1146 (42S02): Table 'performance_schema.global_variables' doesn't exist"`)
+	assert.Contains(t, blockOf(t, file, "innodb_metrics").line,
+		`status=ERROR rows=0 truncated=false scope=cluster error="Error 1054 (42S22): Unknown column 'STATUS' in 'field list'"`)
+	assert.Contains(t, blockOf(t, file, "replica_status").line, "replication_covered=async "+
+		"unavailable=Channel_Name,Seconds_Behind_Source,Replica_IO_Running,Replica_SQL_Running ts=",
+		"MariaDB names the replica's columns as MySQL did before 8.0.22")
+	assert.Contains(t, blockOf(t, file, "global_status").line, "status=OK ")
+}

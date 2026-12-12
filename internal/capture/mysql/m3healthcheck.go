@@ -11,9 +11,7 @@ const healthCheckSQL = "SELECT 1"
 
 // monitoringUserSQL reads the monitoring user's sessions, by name across its accounts,
 // and the signed-in account's connection limit, or the global one, 0 where none is set.
-const monitoringUserSQL = `WITH me AS (SELECT COALESCE((SELECT PROCESSLIST_USER FROM performance_schema.threads
-                              WHERE PROCESSLIST_ID = CONNECTION_ID()),
-                             LEFT(USER(), CHAR_LENGTH(USER()) - CHAR_LENGTH(SUBSTRING_INDEX(USER(), '@', -1)) - 1)) AS usr)
+const monitoringUserSQL = monitoringUserCTE + `
 SELECT (SELECT COUNT(*) FROM performance_schema.threads
          WHERE TYPE = 'FOREGROUND'
            AND PROCESSLIST_USER = (SELECT usr FROM me)) AS monitoring_user_sessions,

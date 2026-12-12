@@ -1,0 +1,90 @@
+# engine=mysql source=my_m3 v=1 format=csv scope=cluster db=orders_db status=started schedule=periodic interval=60s samples_expected=1 ts=2026-11-16T09:12:00.000Z
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=my_metadata_target start_ts= end_ts= duration_ms= status=OK rows=12 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+agent_ts,2026-11-16T09:12:00.002Z
+yc360_version,3.6.1
+target_id,orders-primary
+target_host,db.internal
+target_port,3306
+target_database,orders_db
+target_username,yc_monitor
+target_tls_mode,skip-verify
+target_tls_enabled,true
+target_tls_verify,false
+target_tls_ca_file,
+target_tls_server_name,
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=agent start_ts=2026-11-16T09:12:00.004Z end_ts=2026-11-16T09:12:00.006Z duration_ms=2 status=OK rows=9 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+runner,runner-01
+agent_on_db_host,yes
+agent_on_db_host_by,process_start_time
+agent_on_db_host_evidence,
+agent_on_db_host_reason,
+host_artifacts,captured
+host_metrics_available,true
+deep_capture_running,false
+deep_capture_started,
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=my_metadata_server start_ts=2026-11-16T09:12:00.008Z end_ts=2026-11-16T09:12:00.010Z duration_ms=2 status=OK rows=14 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+key,value
+version,8.4.13
+max_connections,151
+read_only,OFF
+datadir,/srv/mysql/data/
+log_error,/srv/mysql/log/error.log
+log_error_services,log_filter_internal; log_sink_internal
+log_bin_basename,/srv/mysql/binlog/binlog
+performance_schema,OFF
+server_uuid,5f1c2f0e-9a43-11ef-8d21-0242ac120002
+agent_instrumented,
+global_instrumentation_consumer,
+thread_instrumentation_consumer,
+events_waits_current_consumer,
+statements_digest_consumer,
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=global_status start_ts=2026-11-16T09:12:00.012Z end_ts=2026-11-16T09:12:00.014Z duration_ms=2 status=OK rows=6 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+Variable_name,Value
+Questions,88123441
+Innodb_row_lock_waits,4410
+Innodb_row_lock_time,771230
+Uptime,1494051
+Performance_schema_digest_lost,0
+Performance_schema_thread_instances_lost,0
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=events_statements_summary_global_by_event_name start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=performance_schema_off ts=2026-11-16T09:12:00.000Z
+count_star,sum_errors,sum_timer_wait
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=innodb_metrics start_ts=2026-11-16T09:12:00.016Z end_ts=2026-11-16T09:12:00.018Z duration_ms=2 status=OK rows=2 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+name,count,status
+lock_deadlocks,12,enabled
+lock_timeouts,3,enabled
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=wait_instruments start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=performance_schema_off ts=2026-11-16T09:12:00.000Z
+wait_group,instruments_enabled,instruments_total
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=threads_counts start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=performance_schema_off ts=2026-11-16T09:12:00.000Z
+total,active,idle,idle_in_txn,starting,w_cpu,w_lock,w_io,w_latch,w_client,w_unknown,instrumented,blocked,max_block_wait_seconds,oldest_txn_age_seconds,longest_query_seconds,foreground_threads
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=health_check start_ts=2026-11-16T09:12:00.000Z end_ts=2026-11-16T09:12:00.003Z duration_ms=3 status=OK rows=1 truncated=false scope=cluster attempts_made=1 attempts_not_made=0 monitoring_user_sessions= monitoring_user_limit=6 ts=2026-11-16T09:12:00.000Z
+attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error
+1,2026-11-16T09:12:00.000Z,3.2,0.4,,,
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=threads_by_application start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=performance_schema_off ts=2026-11-16T09:12:00.000Z
+program_name,PROCESSLIST_USER,PROCESSLIST_HOST,active,idle,idle_in_txn,total
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=events_statements_summary_by_digest_overflow start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=performance_schema_off ts=2026-11-16T09:12:00.000Z
+count_star,sum_timer_wait
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=events_statements_summary_by_digest start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=performance_schema_off ts=2026-11-16T09:12:00.000Z
+schema_name,digest,count_star,sum_timer_wait,first_seen
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=replica_status start_ts=2026-11-16T09:12:00.028Z end_ts=2026-11-16T09:12:00.030Z duration_ms=2 status=OK rows=0 truncated=false scope=cluster replication_covered=async ts=2026-11-16T09:12:00.000Z
+Channel_Name,Seconds_Behind_Source,Replica_IO_Running,Replica_SQL_Running,Last_IO_Errno,Last_SQL_Errno
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=host_volumes start_ts= end_ts= duration_ms= status=OK rows=2 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z
+directory,path,used_bytes,total_bytes,error
+datadir,/srv/mysql/data,402653184000,1099511627776,
+binary_log,/srv/mysql/binlog,402653184000,1099511627776,
+# engine=mysql source=my_m3 v=1 format=csv scope=cluster db=orders_db status=complete samples_expected=1 samples_written=1 cycles_skipped=0 ts=2026-11-16T09:12:00.032Z

@@ -5,7 +5,10 @@ package mysql
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"encoding/csv"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -251,6 +254,551 @@ func TestMatrixSamplerSendsARefusedMonitoringUserStatementOnceARun(t *testing.T)
 			assert.Contains(t, second, "status=OK")
 			assert.Contains(t, second, "monitoring_user_sessions= monitoring_user_limit= reason=permission_denied ts=",
 				"remembered, not sent again")
+		})
+	}
+}
+
+// createMonitoringUser creates yc_m3 on server as the setup documentation has the
+// monitoring user created, with its setup_actors row, and drops both when the test
+// ends.
+func createMonitoringUser(t *testing.T, root *sql.DB) matrixRole {
+	t.Helper()
+
+	user := matrixRole{user: "yc_m3", password: "yc-m3-pw", privileged: true}
+
+	for _, statement := range []string{
+		"DROP USER IF EXISTS 'yc_m3'@'%'",
+		"DELETE FROM performance_schema.setup_actors WHERE USER = 'yc_m3'",
+		"CREATE USER 'yc_m3'@'%' IDENTIFIED BY '" + user.password + "' REQUIRE SSL WITH MAX_USER_CONNECTIONS 6",
+		"GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'yc_m3'@'%'",
+		"GRANT SELECT ON performance_schema.* TO 'yc_m3'@'%'",
+		"INSERT INTO performance_schema.setup_actors (HOST, USER, ROLE, ENABLED, HISTORY) VALUES ('%', 'yc_m3', '%', 'NO', 'NO')",
+	} {
+		_, err := root.Exec(statement)
+		require.NoError(t, err, statement)
+	}
+
+	t.Cleanup(func() {
+		root.Exec("DELETE FROM performance_schema.setup_actors WHERE USER = 'yc_m3'")
+		root.Exec("DROP USER IF EXISTS 'yc_m3'@'%'")
+	})
+
+	return user
+}
+
+// sampleBlock is one block of an M3 sample: its sample line, and its body's CSV
+// records, the column line first.
+type sampleBlock struct {
+	line    string
+	records [][]string
+}
+
+func blockOf(t *testing.T, file, source string) sampleBlock {
+	t.Helper()
+
+	lines := strings.Split(file, "\n")
+
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "# sample_id=") || !strings.Contains(line, " source="+source+" ") {
+			continue
+		}
+
+		end := i + 1
+		for end < len(lines) && lines[end] != "" && !strings.HasPrefix(lines[end], "# ") {
+			end++
+		}
+
+		reader := csv.NewReader(strings.NewReader(strings.Join(lines[i+1:end], "\n")))
+		reader.FieldsPerRecord = -1
+
+		records, err := reader.ReadAll()
+		require.NoError(t, err, "the %s block's body", source)
+		require.NotEmpty(t, records, "the %s block has a column line", source)
+
+		return sampleBlock{line: line, records: records}
+	}
+
+	t.Fatalf("no %s block in:\n%s", source, file)
+
+	return sampleBlock{}
+}
+
+// rows are the block's records under its column names.
+func (b sampleBlock) rows() []map[string]string {
+	var rows []map[string]string
+
+	for _, record := range b.records[1:] {
+		row := map[string]string{}
+		for i, column := range b.records[0] {
+			row[column] = record[i]
+		}
+
+		rows = append(rows, row)
+	}
+
+	return rows
+}
+
+// values are a key,value block's values by key.
+func (b sampleBlock) values() map[string]string {
+	values := map[string]string{}
+	for _, record := range b.records[1:] {
+		values[record[0]] = record[1]
+	}
+
+	return values
+}
+
+// column is the named column of every row.
+func (b sampleBlock) column(name string) []string {
+	var values []string
+	for _, row := range b.rows() {
+		values = append(values, row[name])
+	}
+
+	return values
+}
+
+func intValue(t *testing.T, value string) int64 {
+	t.Helper()
+
+	n, err := strconv.ParseInt(value, 10, 64)
+	require.NoError(t, err, "%q is a whole number", value)
+
+	return n
+}
+
+// m3ReadSources are the blocks that read the database, other than the server's facts.
+var m3ReadSources = []string{
+	"global_status", "events_statements_summary_global_by_event_name", "innodb_metrics", "wait_instruments",
+	"threads_counts", "threads_by_application", "events_statements_summary_by_digest_overflow",
+	"events_statements_summary_by_digest", "replica_status",
+}
+
+// digestCount is how many times the server has counted statements of query's shape,
+// as root reads it from the digest table.
+func digestCount(t *testing.T, root *sql.DB, query string) int64 {
+	t.Helper()
+
+	var count int64
+	require.NoError(t, root.QueryRow(`SELECT COALESCE(SUM(COUNT_STAR), 0)
+  FROM performance_schema.events_statements_summary_by_digest
+ WHERE DIGEST = STATEMENT_DIGEST(?)`, query).Scan(&count))
+
+	return count
+}
+
+func assertClosesComplete(t *testing.T, file string) {
+	t.Helper()
+
+	assert.Regexp(t, `\n# engine=mysql source=my_m3 [^\n]* status=complete samples_expected=1 samples_written=1 `, file)
+}
+
+func TestMatrixSamplerReadsEveryBlockAsTheDocumentedMonitoringUser(t *testing.T) {
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			root := rootDB(t, server)
+			user := createMonitoringUser(t, root)
+
+			_, err := root.Exec("SELECT COUNT(*) FROM yc_app.orders WHERE customer_id = 7")
+			require.NoError(t, err)
+
+			sampler := NewSampler(matrixTarget(server, user), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			first := sampleMatrix(t, sampler)
+			before := digestCount(t, root, m3GlobalStatusSQL)
+			file := sampleMatrix(t, sampler)
+
+			assert.Equal(t, before, digestCount(t, root, m3GlobalStatusSQL),
+				"the setup_actors row keeps the agent's statements out of the digest table")
+
+			for _, sample := range []string{first, file} {
+				assertClosesComplete(t, sample)
+				assert.NotContains(t, sample, "reason=", "every block is read")
+				assert.NotContains(t, sample, "error=")
+				assert.NotContains(t, sample, "unavailable=")
+			}
+
+			facts := blockOf(t, file, "my_metadata_server")
+			values := facts.values()
+			assert.Contains(t, facts.line, "status=OK rows=14 ")
+			assert.Equal(t, "/var/lib/mysql/", values["datadir"])
+			assert.Equal(t, "ON", values["performance_schema"])
+			assert.Equal(t, "NO", values["agent_instrumented"], "the setup_actors row")
+			assert.NotEmpty(t, values["server_uuid"])
+
+			for _, consumer := range m3Consumers {
+				assert.Contains(t, []string{"yes", "no"}, values[consumer+"_consumer"], consumer)
+			}
+
+			assert.ElementsMatch(t, []string{
+				"Questions", "Innodb_row_lock_waits", "Innodb_row_lock_time", "Uptime", "Performance_schema_digest_lost",
+				"Performance_schema_thread_instances_lost",
+			}, blockOf(t, file, "global_status").column("Variable_name"))
+
+			totals := blockOf(t, file, "events_statements_summary_global_by_event_name").rows()
+			require.Len(t, totals, 1)
+			assert.Positive(t, intValue(t, totals[0]["count_star"]))
+
+			assert.ElementsMatch(t, []string{"lock_deadlocks", "lock_timeouts"}, blockOf(t, file, "innodb_metrics").column("name"))
+			assert.Equal(t, []string{"client", "io", "latch"}, blockOf(t, file, "wait_instruments").column("wait_group"))
+			assert.Len(t, blockOf(t, file, "threads_counts").rows(), 1)
+			assert.Contains(t, healthCheckLine(t, file), "monitoring_user_limit=6 ")
+
+			applications := blockOf(t, file, "threads_by_application")
+			assert.Regexp(t, ` rows_total=\d+ `, applications.line)
+			assert.NotContains(t, applications.column("PROCESSLIST_USER"), "yc_m3")
+
+			digests := blockOf(t, file, "events_statements_summary_by_digest")
+			assert.Regexp(t, ` truncated=false scope=cluster rows_total=[1-9]\d* `, digests.line)
+			assert.Contains(t, digests.column("schema_name"), "", "root's statement ran in no schema")
+
+			assert.Contains(t, blockOf(t, file, "events_statements_summary_by_digest_overflow").line, "status=OK ")
+			assert.Contains(t, blockOf(t, file, "replica_status").line,
+				"status=OK rows=0 truncated=false scope=cluster replication_covered=async ts=", "not a replica")
+		})
+	}
+}
+
+func TestMatrixSamplerCountsTheAgentsStatementsWithoutTheSetupActorsRow(t *testing.T) {
+	monitor := matrixRoles[1]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			root := rootDB(t, server)
+
+			sampler := NewSampler(matrixTarget(server, monitor), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			sampleMatrix(t, sampler)
+			before := digestCount(t, root, m3GlobalStatusSQL)
+			file := sampleMatrix(t, sampler)
+
+			assert.Equal(t, before+1, digestCount(t, root, m3GlobalStatusSQL))
+			assert.Equal(t, "YES", blockOf(t, file, "my_metadata_server").values()["agent_instrumented"])
+			assert.NotContains(t, file, "reason=")
+			assertClosesComplete(t, file)
+		})
+	}
+}
+
+func TestMatrixSamplerSendsEachRefusedReadOnceARun(t *testing.T) {
+	restricted := matrixRoles[2]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, restricted), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			first := sampleMatrix(t, sampler)
+			later := sampleMatrix(t, sampler)
+
+			for _, file := range []string{first, later} {
+				assertClosesComplete(t, file)
+
+				variables := blockOf(t, file, "my_metadata_server")
+				assert.Contains(t, variables.line, "status=OK rows=14 truncated=false scope=cluster reason=permission_denied ")
+				assert.Equal(t, "/var/lib/mysql/", variables.values()["datadir"], "any user reads the variables")
+				assert.Empty(t, variables.values()["agent_instrumented"])
+				assert.Empty(t, variables.values()["statements_digest_consumer"])
+
+				assert.Contains(t, blockOf(t, file, "global_status").line, "status=OK rows=6 truncated=false scope=cluster ts=")
+			}
+
+			assert.Contains(t, blockOf(t, first, "my_metadata_server").line, `reason=permission_denied error="Error 1142 (42000): `)
+			assert.Regexp(t, `start_ts=\S+ end_ts=\S+ duration_ms=\d+ status=OK rows=14 truncated=false scope=cluster `+
+				`reason=permission_denied ts=`, blockOf(t, later, "my_metadata_server").line,
+				"the variables are read again; the refused statements are not sent")
+
+			for _, source := range m3ReadSources[1:] {
+				assert.Regexp(t, `start_ts=\S+ end_ts=\S+ duration_ms=\d+ status=OK rows=0 truncated=false scope=cluster `+
+					`(replication_covered=async )?reason=permission_denied error="Error (1142|1227) \(42000\): `,
+					blockOf(t, first, source).line, source)
+				assert.Regexp(t, `start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster `+
+					`(replication_covered=async )?reason=permission_denied ts=`, blockOf(t, later, source).line,
+					"%s is not sent again in the run", source)
+			}
+		})
+	}
+}
+
+// clientSessions counts the server's client connections other than user's, as the
+// session counts take them, on root's one connection.
+func clientSessions(t *testing.T, root *sql.Conn, user string) int64 {
+	t.Helper()
+
+	var count int64
+	require.NoError(t, root.QueryRowContext(context.Background(), `SELECT COUNT(*)
+  FROM performance_schema.threads
+ WHERE NAME = 'thread/sql/one_connection' AND PROCESSLIST_USER IS NOT NULL AND PROCESSLIST_USER <> ?
+   AND PROCESSLIST_COMMAND NOT IN ('Binlog Dump', 'Binlog Dump GTID')`, user).Scan(&count))
+
+	return count
+}
+
+// openIdleSessions opens n idle connections to server as root, closed when the test ends.
+func openIdleSessions(t *testing.T, server matrixServer, n int) {
+	t.Helper()
+
+	app := rootDBOn(t, server, "yc_app")
+
+	for range n {
+		conn, err := app.Conn(context.Background())
+		require.NoError(t, err)
+		require.NoError(t, conn.PingContext(context.Background()))
+		t.Cleanup(func() { conn.Close() })
+	}
+}
+
+func TestMatrixSamplerCountsNoSessionOfTheMonitoringUser(t *testing.T) {
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			root := rootDB(t, server)
+			user := createMonitoringUser(t, root)
+			openIdleSessions(t, server, 3)
+
+			counter, err := root.Conn(context.Background())
+			require.NoError(t, err)
+			t.Cleanup(func() { counter.Close() })
+
+			sampler := NewSampler(matrixTarget(server, user), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			sampleMatrix(t, sampler)
+
+			before := clientSessions(t, counter, user.user)
+			file := sampleMatrix(t, sampler)
+			require.Equal(t, before, clientSessions(t, counter, user.user), "no client came or went during the cycle")
+
+			counts := blockOf(t, file, "threads_counts").rows()[0]
+			starting := intValue(t, counts["starting"])
+			assert.LessOrEqual(t, starting, int64(1), "at most the health check's own login, which has no user yet")
+			assert.Equal(t, before, intValue(t, counts["total"])-starting)
+			assert.Regexp(t, `monitoring_user_sessions=[1-9]\d* `, healthCheckLine(t, file), "the held connection is the user's")
+
+			var byApplication int64
+			for _, row := range blockOf(t, file, "threads_by_application").rows() {
+				assert.NotEqual(t, user.user, row["PROCESSLIST_USER"])
+				byApplication += intValue(t, row["total"])
+			}
+
+			assert.Equal(t, before, byApplication)
+		})
+	}
+}
+
+// preparedTransaction is the XA transaction openLockWaitAndPreparedTransaction leaves
+// prepared with no session.
+const preparedTransaction = "yc_m3_matrix"
+
+// openLockWaitAndPreparedTransaction leaves on server a transaction prepared and detached
+// from its session, then, at least three seconds later, one session holding a row lock
+// and another waiting for it, all undone when the test ends.
+func openLockWaitAndPreparedTransaction(t *testing.T, server matrixServer) {
+	t.Helper()
+
+	ctx := context.Background()
+	root := rootDB(t, server)
+
+	xa := rootDBOn(t, server, "yc_app")
+	for _, statement := range []string{
+		"XA START '" + preparedTransaction + "'",
+		"UPDATE orders SET status = 'prepared' WHERE id = 2",
+		"XA END '" + preparedTransaction + "'",
+		"XA PREPARE '" + preparedTransaction + "'",
+	} {
+		_, err := xa.Exec(statement)
+		require.NoError(t, err, statement)
+	}
+
+	t.Cleanup(func() { root.Exec("XA ROLLBACK '" + preparedTransaction + "'") })
+	require.NoError(t, xa.Close(), "the transaction stays prepared after its session ends")
+
+	time.Sleep(3 * time.Second)
+
+	app := rootDBOn(t, server, "yc_app")
+
+	holder, err := app.Begin()
+	require.NoError(t, err)
+	t.Cleanup(func() { holder.Rollback() })
+
+	_, err = holder.Exec("UPDATE orders SET status = 'held' WHERE id = 1")
+	require.NoError(t, err)
+
+	waiter, err := app.Conn(ctx)
+	require.NoError(t, err)
+
+	_, err = waiter.ExecContext(ctx, "SET SESSION innodb_lock_wait_timeout = 30")
+	require.NoError(t, err)
+
+	waited := make(chan error, 1)
+
+	go func() {
+		tx, err := waiter.BeginTx(ctx, nil)
+		if err == nil {
+			_, err = tx.Exec("UPDATE orders SET status = 'waiting' WHERE id = 1")
+			tx.Rollback()
+		}
+
+		waited <- err
+	}()
+
+	t.Cleanup(func() {
+		holder.Rollback()
+		assert.NoError(t, <-waited, "the waiting update goes through once the lock is released")
+		waiter.Close()
+	})
+
+	require.Eventually(t, func() bool {
+		var waiting int
+		require.NoError(t, root.QueryRow("SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'").Scan(&waiting))
+
+		return waiting == 1
+	}, 10*time.Second, 100*time.Millisecond, "the second update waits for the row lock")
+}
+
+// assertLockWaitAndPreparedTransaction checks the session counts of a cycle read while
+// openLockWaitAndPreparedTransaction's transactions are open.
+func assertLockWaitAndPreparedTransaction(t *testing.T, server matrixServer, user matrixRole) {
+	t.Helper()
+
+	sampler := NewSampler(matrixTarget(server, user), SamplerOptions{Interval: time.Minute})
+	t.Cleanup(sampler.Monitor.Close)
+
+	counts := blockOf(t, sampleMatrix(t, sampler), "threads_counts").rows()[0]
+
+	assert.Equal(t, "1", counts["blocked"])
+	assert.Equal(t, "1", counts["w_lock"], "a row lock wait is a lock wait whatever the consumers")
+	assert.Equal(t, "1", counts["active"])
+	assert.Equal(t, "1", counts["idle_in_txn"], "the session holding the lock")
+
+	blockWait := intValue(t, counts["max_block_wait_seconds"])
+	assert.GreaterOrEqual(t, blockWait, int64(0))
+	assert.Less(t, blockWait, int64(60), "counted in UTC on both sides")
+
+	oldest := intValue(t, counts["oldest_txn_age_seconds"])
+	assert.GreaterOrEqual(t, oldest, int64(3), "the prepared transaction, which has no session")
+	assert.Less(t, oldest, int64(60), "counted in UTC on both sides")
+
+	t.Logf("%s: max_block_wait_seconds=%d oldest_txn_age_seconds=%d", server.service, blockWait, oldest)
+}
+
+func TestMatrixSamplerCountsALockWaitAndATransactionWithNoSession(t *testing.T) {
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			user := createMonitoringUser(t, rootDB(t, server))
+
+			openLockWaitAndPreparedTransaction(t, server)
+			assertLockWaitAndPreparedTransaction(t, server, user)
+		})
+	}
+}
+
+// my84-tz, my84 with its system time zone at America/New_York; skipped unless up:
+//
+//	docker compose -f compose.mysql.yaml --profile tz up -d --wait my84-tz
+var timezoneServer = matrixServer{service: "my84-tz", port: 13387, variant: VariantMySQL}
+
+func TestMatrixSamplerAgesTransactionsOnAServerOutsideUTC(t *testing.T) {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", timezoneServer.port), time.Second)
+	if err != nil {
+		t.Skip("the tz profile is not up")
+	}
+
+	conn.Close()
+
+	root := rootDB(t, timezoneServer)
+
+	var zone string
+	require.NoError(t, root.QueryRow("SELECT @@system_time_zone").Scan(&zone))
+	require.Contains(t, []string{"EST", "EDT"}, zone)
+
+	user := createMonitoringUser(t, root)
+
+	openLockWaitAndPreparedTransaction(t, timezoneServer)
+	assertLockWaitAndPreparedTransaction(t, timezoneServer, user)
+}
+
+// setWaitConsumer sets events_waits_current's ENABLED on server to enabled, and puts back
+// what it was when the test ends.
+func setWaitConsumer(t *testing.T, root *sql.DB, enabled string) {
+	t.Helper()
+
+	var was string
+	require.NoError(t, root.QueryRow("SELECT ENABLED FROM performance_schema.setup_consumers WHERE NAME = 'events_waits_current'").Scan(&was))
+
+	t.Cleanup(func() {
+		root.Exec("UPDATE performance_schema.setup_consumers SET ENABLED = ? WHERE NAME = 'events_waits_current'", was)
+	})
+
+	_, err := root.Exec("UPDATE performance_schema.setup_consumers SET ENABLED = ? WHERE NAME = 'events_waits_current'", enabled)
+	require.NoError(t, err)
+}
+
+// startSleepingSession runs SELECT SLEEP on its own connection to server until the test
+// ends.
+func startSleepingSession(t *testing.T, server matrixServer) {
+	t.Helper()
+
+	ctx := context.Background()
+	root := rootDB(t, server)
+
+	conn, err := rootDB(t, server).Conn(ctx)
+	require.NoError(t, err)
+
+	var id int64
+	require.NoError(t, conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id))
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		conn.ExecContext(ctx, "SELECT SLEEP(60)")
+	}()
+
+	t.Cleanup(func() {
+		root.Exec(fmt.Sprintf("KILL QUERY %d", id))
+		<-done
+		conn.Close()
+	})
+
+	require.Eventually(t, func() bool {
+		var state sql.NullString
+		require.NoError(t, root.QueryRow("SELECT PROCESSLIST_STATE FROM performance_schema.threads WHERE PROCESSLIST_ID = ?", id).Scan(&state))
+
+		return state.String == "User sleep"
+	}, 10*time.Second, 100*time.Millisecond)
+}
+
+func TestMatrixSamplerCountsAnActiveSessionAsUnknownUntilTheWaitConsumerIsOn(t *testing.T) {
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			root := rootDB(t, server)
+			user := createMonitoringUser(t, root)
+			startSleepingSession(t, server)
+
+			sampler := NewSampler(matrixTarget(server, user), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			for _, tt := range []struct {
+				enabled, consumer string
+				cpu, unknown      string
+			}{
+				{enabled: "YES", consumer: "yes", cpu: "1", unknown: "0"},
+				{enabled: "NO", consumer: "no", cpu: "0", unknown: "1"},
+			} {
+				setWaitConsumer(t, root, tt.enabled)
+
+				file := sampleMatrix(t, sampler)
+				counts := blockOf(t, file, "threads_counts").rows()[0]
+
+				assert.Equal(t, tt.consumer, blockOf(t, file, "my_metadata_server").values()["events_waits_current_consumer"])
+				assert.Equal(t, "1", counts["active"], "the sleeping session")
+				assert.Equal(t, tt.cpu, counts["w_cpu"], "events_waits_current %s", tt.enabled)
+				assert.Equal(t, tt.unknown, counts["w_unknown"], "events_waits_current %s", tt.enabled)
+			}
 		})
 	}
 }

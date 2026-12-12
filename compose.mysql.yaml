@@ -145,8 +145,8 @@ services:
       - ./internal/capture/mysql/testdata/my_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro
       - /tmp/yc-mylogs/percona84:/tmp/yc-mylogs/percona84
 
-  # Opt-in services, started with --profile replica / --profile perms. Not part
-  # of the Go matrix.
+  # Opt-in services, started with --profile replica / --profile tz / --profile
+  # perms. Not part of the Go matrix: their tests skip while they are down.
 
   # A GTID asynchronous replica of my84. It runs no matrix init of its own: the
   # source's binary log carries it.
@@ -167,6 +167,21 @@ services:
     volumes:
       - ./internal/capture/mysql/testdata/my_replica_init.sql:/docker-entrypoint-initdb.d/10-yc-replica.sql:ro
       - /tmp/yc-mylogs/my84-replica:/tmp/yc-mylogs/my84-replica
+
+  # my84 with its system time zone at America/New_York and no time zone tables
+  # loaded, as a server outside UTC runs: InnoDB gives a transaction's start in
+  # that zone, whatever the session's time_zone.
+  my84-tz:
+    <<: *my-common
+    image: mysql:8.4
+    profiles: ["tz"]
+    ports: ["13387:3306"]
+    environment:
+      MYSQL_ROOT_PASSWORD: yc-root-pw
+      MYSQL_INITDB_SKIP_TZINFO: "1"
+      TZ: America/New_York
+    volumes:
+      - ./internal/capture/mysql/testdata/my_matrix_init.sql:/docker-entrypoint-initdb.d/10-yc-matrix.sql:ro
 
   # my84 with a real installation's log permissions: the error log in the data
   # directory, 0640, owned by the server's uid, and no bind mount.

@@ -42,8 +42,8 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 	return newSampler(t, opts, nil, nil)
 }
 
-// newSampler is NewSampler with dial in place of Connect and inspect in place of this
-// machine's process table, for tests.
+// newSampler is NewSampler with dial and inspect in place of Connect and the process
+// table. Besides its blocks' reads, a cycle runs identifySQL and sameHostFactsSQL.
 func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLister) *Sampler {
 	sameHost := &dbcore.SameHostBlock[Querier, Facts]{
 		Runner:             opts.Runner,
@@ -51,6 +51,7 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 		CheckSameHost:      (&m3SameHost{checker: sameHostChecker{inspect: inspect}}).check,
 		FullCaptureStarted: opts.FullCaptureStarted,
 	}
+	directories := &dbcore.VolumeDirectories{}
 
 	return &Sampler{
 		Monitor:  newMonitor(t, dial),
@@ -60,8 +61,20 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 		Blocks: []dbcore.SampleBlock[Querier, Facts]{
 			m3TargetBlock{target: t, yc360Version: opts.YC360Version},
 			sameHost,
+			// Cheapest first, so the deadline stops the digest list first; replica_status
+			// last, since a SHOW past the client's time limit closes the connection.
+			m3ServerBlock{directories: directories},
+			m3GlobalStatusBlock(),
+			m3StatementTotalsBlock(),
+			m3InnoDBMetricsBlock(),
+			m3WaitInstrumentsBlock(),
+			m3ThreadsCountsBlock(),
 			m3HealthCheckBlock(),
-			&dbcore.HostVolumesBlock[Querier, Facts]{SameHost: sameHost, Directories: &dbcore.VolumeDirectories{}},
+			m3ThreadsByApplicationBlock(),
+			m3DigestOverflowBlock(),
+			m3DigestsBlock(),
+			m3ReplicaStatusBlock{},
+			&dbcore.HostVolumesBlock[Querier, Facts]{SameHost: sameHost, Directories: directories},
 		},
 	}
 }
