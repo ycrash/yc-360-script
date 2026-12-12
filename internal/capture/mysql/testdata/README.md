@@ -590,8 +590,8 @@ order - and compares each file with its golden. No server is needed.
   it sends no statement: in a run's first cycle every listed digest's, here
   both, the example's sample 42 having one left, redacted by the full
   capture's statement rule and counted as `redacted=`; a text the read cut
-  would end with `...` and be counted as `text_cut=`. A cycle that owes no
-  text has no such block.
+  would end with `...` and be counted as `text_cut=`. A cycle with no text to
+  send has no such block.
 - `my_m3_off_host.txt` - the same cycle on another machine: `no`,
   `no_server_process`, the runner's `runner_load1` and `agent_cpu_pct` in place
   of host data, eleven rows, and no `host_volumes`.

@@ -9,7 +9,7 @@ import (
 	"yc-agent/internal/capture/dbcore"
 )
 
-// m3DigestTextColumns head the text block.
+// m3DigestTextColumns are the text block's column names.
 var m3DigestTextColumns = []string{"schema_name", "digest", "digest_text"}
 
 // m3DigestText is one row of the digest list: its key and its text, cut at 1,000
@@ -24,9 +24,22 @@ type m3DigestText struct {
 // key is the digest's key as the run state holds it.
 func (t m3DigestText) key() string { return t.schemaName + "/" + t.digest }
 
+// written returns the text as the block writes it, redacted, with "..." where the read
+// cut it; a name or hint the cut left open is closed first, so the rule keeps it.
+func (t m3DigestText) written() (string, int) {
+	if !t.cut {
+		return redactStatement(t.text)
+	}
+
+	closing := closingDelimiters(t.text)
+	text, redacted := redactStatement(t.text + closing)
+
+	return strings.TrimSuffix(text, closing) + "...", redacted
+}
+
 // m3DigestList is what the cycle's digest read returned, for the text block after it.
 type m3DigestList struct {
-	// run and sampleID name the cycle: each run has its own state, and a cycle that
+	// run and sampleID identify the cycle: each run has its own state, and a cycle that
 	// could not connect has none.
 	run      *dbcore.RunState
 	sampleID int
@@ -113,15 +126,12 @@ func (b *m3DigestTextsBlock) Read(_ context.Context, c MonitorCycle, body io.Wri
 	redacted, textCut := 0, 0
 
 	for i, digest := range pending {
-		text, n := redactStatement(digest.text)
+		text, n := digest.written()
+		redacted += n
 
 		if digest.cut {
-			text, n = redactCutText(digest.text)
-			text += "..."
 			textCut++
 		}
-
-		redacted += n
 
 		rows[i] = []string{digest.schemaName, digest.digest, text}
 		b.sent = append(b.sent, digest.key())
@@ -138,18 +148,9 @@ func (b *m3DigestTextsBlock) Read(_ context.Context, c MonitorCycle, body io.Wri
 	return header, dbcore.WriteRows(body, m3DigestTextColumns, rows)
 }
 
-// redactCutText is redactStatement for a text the read cut: a backtick name or hint the
-// cut left open is closed while the rule reads it, so it is kept, not read as a value.
-func redactCutText(text string) (string, int) {
-	closing := closingAtEnd(text)
-	redacted, n := redactStatement(text + closing)
-
-	return strings.TrimSuffix(redacted, closing), n
-}
-
-// closingAtEnd returns what closes the backtick name and the block comment text ends
-// inside, empty where it ends inside neither. A digest text holds no string.
-func closingAtEnd(text string) string {
+// closingDelimiters returns the delimiters that close a backtick name and a block comment
+// left open at the end of text; empty where none is. A digest text holds no string.
+func closingDelimiters(text string) string {
 	comment := false
 
 	for i := 0; i < len(text); {

@@ -19,17 +19,17 @@ const (
 	updateDigest = "5344299ac677f3f400b670e8ad658b55519f1eca1283a638be4f85389ef979bf"
 )
 
-// listedDigest is one row of the digest read: its key, its text and whether the read
+// digestListRow is one row of the digest read: its key, its text and whether the read
 // cut the text.
-type listedDigest struct {
+type digestListRow struct {
 	schemaName any
 	digest     string
 	text       string
 	cut        bool
 }
 
-// digestList is the digest read's answer with digests' rows, their counters filled in.
-func digestList(digests ...listedDigest) fakeResult {
+// digestListResult is the digest read's answer with digests' rows, their counters filled in.
+func digestListResult(digests ...digestListRow) fakeResult {
 	rows := make([][]any, len(digests))
 
 	for i, d := range digests {
@@ -51,17 +51,17 @@ func digestList(digests ...listedDigest) fakeResult {
 }
 
 var (
-	selectListed = listedDigest{
+	selectRow = digestListRow{
 		schemaName: "inventory", digest: selectDigest,
 		text: "SELECT `sku` , `qty` FROM `stock` WHERE `warehouse_id` = ? AND `sku` IN (...)",
 	}
-	updateListed = listedDigest{
+	updateRow = digestListRow{
 		schemaName: "inventory", digest: updateDigest, text: "UPDATE `stock` SET `qty` = `qty` - ? WHERE `sku` = ?",
 	}
 )
 
-// sampleMinute runs the cycle minute minutes after testCycleStart.
-func sampleMinute(t *testing.T, sampler *Sampler, minute int) (dbcore.SampleResult, string) {
+// sampleAtMinute runs the cycle minute minutes after testCycleStart.
+func sampleAtMinute(t *testing.T, sampler *Sampler, minute int) (dbcore.SampleResult, string) {
 	t.Helper()
 
 	return sampleOnce(t, sampler, testCycleStart.Add(time.Duration(minute)*time.Minute))
@@ -82,37 +82,37 @@ func textDigests(t *testing.T, file string) []string {
 func TestSamplerSendsEachDigestTextUntilAnUploadOfItIsAnswered200(t *testing.T) {
 	sampler := testSamplerWith(dialTo(newM3HeldConn()), onAnotherMachine)
 
-	first, file := sampleMinute(t, sampler, 0)
+	first, file := sampleAtMinute(t, sampler, 0)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
 
 	sampler.Uploaded(first, false)
 
-	second, file := sampleMinute(t, sampler, 1)
+	second, file := sampleAtMinute(t, sampler, 1)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file), "an upload not answered 200 acknowledges nothing")
 
 	sampler.Uploaded(second, true)
 
-	_, file = sampleMinute(t, sampler, 2)
-	assert.NotContains(t, file, " source="+digestTextSource+" ", "a cycle that owes no text has no text block")
+	_, file = sampleAtMinute(t, sampler, 2)
+	assert.NotContains(t, file, " source="+digestTextSource+" ", "a cycle with no text to send has no text block")
 }
 
 func TestSamplerSendsADigestTextAgainWhenItsKeyReturnsToTheList(t *testing.T) {
 	conn := newM3HeldConn()
 	sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
 
-	first, _ := sampleMinute(t, sampler, 0)
+	first, _ := sampleAtMinute(t, sampler, 0)
 	sampler.Uploaded(first, true)
 
-	conn.override("WHERE DIGEST IS NOT NULL", digestList(selectListed))
+	conn.override("WHERE DIGEST IS NOT NULL", digestListResult(selectRow))
 
-	second, file := sampleMinute(t, sampler, 1)
+	second, file := sampleAtMinute(t, sampler, 1)
 	assert.Empty(t, textDigests(t, file))
 
 	sampler.Uploaded(second, true)
 
-	conn.override("WHERE DIGEST IS NOT NULL", digestList(selectListed, updateListed))
+	conn.override("WHERE DIGEST IS NOT NULL", digestListResult(selectRow, updateRow))
 
-	_, file = sampleMinute(t, sampler, 2)
+	_, file = sampleAtMinute(t, sampler, 2)
 	assert.Equal(t, []string{updateDigest}, textDigests(t, file), "a key that left the list is forgotten")
 }
 
@@ -120,32 +120,32 @@ func TestSamplerForgetsNoDigestTextWhenTheDigestReadFails(t *testing.T) {
 	conn := newM3HeldConn()
 	sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
 
-	first, _ := sampleMinute(t, sampler, 0)
+	first, _ := sampleAtMinute(t, sampler, 0)
 	sampler.Uploaded(first, true)
 
 	conn.override("WHERE DIGEST IS NOT NULL", fakeResult{err: mysqlError(1105, "HY000", "Unknown error")})
 
-	second, file := sampleMinute(t, sampler, 1)
-	assert.NotContains(t, file, " source="+digestTextSource+" ", "nothing is listed, so no text is owed")
+	second, file := sampleAtMinute(t, sampler, 1)
+	assert.NotContains(t, file, " source="+digestTextSource+" ", "nothing is listed, so no text is sent")
 
 	sampler.Uploaded(second, true)
 
-	conn.override("WHERE DIGEST IS NOT NULL", digestList(selectListed, updateListed))
+	conn.override("WHERE DIGEST IS NOT NULL", digestListResult(selectRow, updateRow))
 
-	_, file = sampleMinute(t, sampler, 2)
+	_, file = sampleAtMinute(t, sampler, 2)
 	assert.Empty(t, textDigests(t, file))
 }
 
-func TestSamplerOwesNoDigestTextInACycleWhoseDigestReadFailed(t *testing.T) {
+func TestSamplerSendsNoDigestTextInACycleWhoseDigestReadFailed(t *testing.T) {
 	conn := newM3HeldConn()
 	sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
 
-	_, file := sampleMinute(t, sampler, 0)
+	_, file := sampleAtMinute(t, sampler, 0)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
 
 	conn.override("WHERE DIGEST IS NOT NULL", fakeResult{err: mysqlError(1105, "HY000", "Unknown error")})
 
-	_, file = sampleMinute(t, sampler, 1)
+	_, file = sampleAtMinute(t, sampler, 1)
 	assert.NotContains(t, file, " source="+digestTextSource+" ", "the texts pending are those of the cycle's own list")
 }
 
@@ -167,12 +167,12 @@ func TestSamplerSendsEveryDigestTextAgainInANewRun(t *testing.T) {
 		return fmt.Sprintf("run-%d", runs)
 	}
 
-	result, _ := sampleMinute(t, sampler, 0)
+	result, _ := sampleAtMinute(t, sampler, 0)
 	sampler.Uploaded(result, true)
 
 	first.lost = true
 
-	result, file := sampleMinute(t, sampler, 1)
+	result, file := sampleAtMinute(t, sampler, 1)
 
 	assert.Equal(t, "run-2", result.CaptureID)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
@@ -189,7 +189,7 @@ func TestSamplerWritesNoDigestTextOfAnEarlierRun(t *testing.T) {
 		return dial(ctx)
 	}, onAnotherMachine)
 
-	_, file := sampleMinute(t, sampler, 0)
+	_, file := sampleAtMinute(t, sampler, 0)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
 
 	first.lost = true
@@ -219,25 +219,25 @@ func TestSamplerAcknowledgesNothingWhenTheUploadIsAnsweredAfterItsRunEnded(t *te
 		return dial(ctx)
 	}, onAnotherMachine)
 
-	result, file := sampleMinute(t, sampler, 0)
+	result, file := sampleAtMinute(t, sampler, 0)
 	assert.Equal(t, StatusConnectionLost, result.Status)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
 
 	sampler.Uploaded(result, true)
 
-	_, file = sampleMinute(t, sampler, 1)
+	_, file = sampleAtMinute(t, sampler, 1)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
 }
 
 func TestSamplerAcknowledgesNoDigestTextOfAnOlderSample(t *testing.T) {
 	sampler := testSamplerWith(dialTo(newM3HeldConn()), onAnotherMachine)
 
-	first, _ := sampleMinute(t, sampler, 0)
-	_, _ = sampleMinute(t, sampler, 1)
+	first, _ := sampleAtMinute(t, sampler, 0)
+	sampleAtMinute(t, sampler, 1)
 
 	sampler.Uploaded(first, true)
 
-	_, file := sampleMinute(t, sampler, 2)
+	_, file := sampleAtMinute(t, sampler, 2)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
 }
 
@@ -277,7 +277,7 @@ func TestSamplerWritesDigestTextsAsTheRedactionRuleLeavesThem(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			conn := newM3HeldConn()
-			conn.override("WHERE DIGEST IS NOT NULL", digestList(listedDigest{schemaName: nil, digest: selectDigest, text: tt.text}))
+			conn.override("WHERE DIGEST IS NOT NULL", digestListResult(digestListRow{schemaName: nil, digest: selectDigest, text: tt.text}))
 
 			_, file := sampleOnce(t, testSamplerWith(dialTo(conn), onAnotherMachine), testCycleStart)
 
@@ -303,8 +303,8 @@ func TestSamplerEndsATextTheReadCutWithThreeDots(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			conn := newM3HeldConn()
-			conn.override("WHERE DIGEST IS NOT NULL", digestList(
-				listedDigest{schemaName: "yc_app", digest: selectDigest, text: tt.cut, cut: true},
+			conn.override("WHERE DIGEST IS NOT NULL", digestListResult(
+				digestListRow{schemaName: "yc_app", digest: selectDigest, text: tt.cut, cut: true},
 			))
 
 			_, file := sampleOnce(t, testSamplerWith(dialTo(conn), onAnotherMachine), testCycleStart)
@@ -320,7 +320,7 @@ func TestSamplerAddsNoMarkToATextTheServerCut(t *testing.T) {
 	unmarked := "SELECT " + strings.Repeat("`a_long_column_name` , ", 42)
 
 	conn := newM3HeldConn()
-	conn.override("WHERE DIGEST IS NOT NULL", digestList(listedDigest{schemaName: "yc_app", digest: updateDigest, text: unmarked}))
+	conn.override("WHERE DIGEST IS NOT NULL", digestListResult(digestListRow{schemaName: "yc_app", digest: updateDigest, text: unmarked}))
 
 	_, file := sampleOnce(t, testSamplerWith(dialTo(conn), onAnotherMachine), testCycleStart)
 
@@ -371,7 +371,7 @@ func TestSamplerTextBlockSaysWhyTheDigestBlockReadNothing(t *testing.T) {
 			sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
 
 			for minute := range 2 {
-				_, file := sampleMinute(t, sampler, minute)
+				_, file := sampleAtMinute(t, sampler, minute)
 
 				assert.Contains(t, blockOf(t, file, m3DigestsSource).line, " reason="+tt.reason+" ")
 				assert.Contains(t, blockOf(t, file, digestTextSource).line,
