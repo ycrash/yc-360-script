@@ -905,7 +905,8 @@ func TestMatrixSamplerListsTheDigestOfEachStatementItsCyclesSend(t *testing.T) {
 	}
 }
 
-// querierWithHook is a held connection that calls before with each statement first.
+// querierWithHook is a held connection that calls before with each statement before
+// sending it.
 type querierWithHook struct {
 	Querier
 

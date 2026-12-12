@@ -197,7 +197,7 @@ func TestMySQLDoesNotRunUnderM3(t *testing.T) {
 	assert.NoError(t, checkM3DatabaseTarget(true, false), "application M3, or engine: postgres under -m3")
 }
 
-func TestM3ModeLineNamesTheDatabasesEngine(t *testing.T) {
+func TestM3ModeLineIncludesTheDatabasesEngine(t *testing.T) {
 	assert.Equal(t, "Running M3 mode", m3ModeLine(""))
 	assert.Equal(t, "Running M3 mode: database monitoring (db: engine postgres, no application target)", m3ModeLine("postgres"))
 	assert.Equal(t, "Running M3 mode: database monitoring (db: engine mysql, no application target)", m3ModeLine("mysql"))

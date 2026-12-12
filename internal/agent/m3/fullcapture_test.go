@@ -292,7 +292,7 @@ func TestAPostgreSQLInstallationGivesTheFullCaptureWhatItsSamplerLastRead(t *tes
 	assert.Equal(t, sampler.LastKnown(), opts.PostgresLastKnown)
 }
 
-func TestProcessFinResponseOfAMySQLInstallationSetsNoPostgreSQLReadings(t *testing.T) {
+func TestProcessFinResponseOfAMySQLInstallationLeavesPostgresLastKnownEmpty(t *testing.T) {
 	useStoragePath(t, t.TempDir())
 
 	d := newMySQLDatabase(&config.MySQL{DBTarget: config.DBTarget{ID: cycleTargetID}}, time.Minute)

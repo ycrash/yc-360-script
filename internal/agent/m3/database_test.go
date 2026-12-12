@@ -643,7 +643,7 @@ func TestAnM3CycleStoppedWhileItsHealthCheckWaitsToRetrySendsItsSampleAtOnce(t *
 	runForEachEngine(t, testCycleStoppedWhileItsHealthCheckWaitsToRetry)
 }
 
-func testCycleStoppedWhileItsHealthCheckWaitsToRetry(t *testing.T, e cycleEngine) {
+func testCycleStoppedWhileItsHealthCheckWaitsToRetry(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
 	e.monitor(t, srv)
 	config.GlobalConfig.DeferDelete = true

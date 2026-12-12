@@ -72,13 +72,13 @@ type database struct {
 	fullCaptureMu      sync.Mutex
 	fullCaptureStarted time.Time
 
-	// setLastKnown sets in a full capture's options what the cycles last read of the
-	// database; nil sets nothing. Called between cycles.
+	// setLastKnown copies what the cycles last read of the database into a full capture's
+	// options; nil copies nothing. Called between cycles.
 	setLastKnown func(opts *ondemand.CaptureOptions)
 }
 
-// newDatabase returns a database for targetID sampled every interval, with what a stop
-// needs; the caller sets the engine's fields.
+// newDatabase returns a database for targetID sampled every interval, with the context
+// and the wait its stop uses; the caller sets the engine's fields.
 func newDatabase(targetID string, interval time.Duration) *database {
 	stopping, cancel := context.WithCancel(context.Background())
 

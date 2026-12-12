@@ -64,8 +64,8 @@ func monitorUnreachablePostgres(t *testing.T, srv *fakeserver.Server) {
 	t.Cleanup(func() { os.Chdir(cwd) })
 }
 
-// monitorUnreachableMySQL monitors a MySQL target set up as monitorUnreachablePostgres
-// sets up its PostgreSQL one.
+// monitorUnreachableMySQL does what monitorUnreachablePostgres does, with a MySQL target
+// in place of the PostgreSQL one.
 func monitorUnreachableMySQL(t *testing.T, srv *fakeserver.Server) {
 	t.Helper()
 
@@ -75,8 +75,9 @@ func monitorUnreachableMySQL(t *testing.T, srv *fakeserver.Server) {
 	config.GlobalConfig.Postgres = nil
 }
 
-// cycleEngine is an engine whose cycles a test runs against an unreachable database.
-type cycleEngine struct {
+// engineCase is one engine's settings for the cycle tests run against an unreachable
+// database.
+type engineCase struct {
 	name    string
 	monitor func(t *testing.T, srv *fakeserver.Server)
 
@@ -88,7 +89,7 @@ type cycleEngine struct {
 	fileName string
 }
 
-var cycleEngines = []cycleEngine{
+var engineCases = []engineCase{
 	{
 		name:     "PostgreSQL",
 		monitor:  monitorUnreachablePostgres,
@@ -105,12 +106,12 @@ var cycleEngines = []cycleEngine{
 	},
 }
 
-// runForEachEngine runs test once for each engine in cycleEngines, as a subtest named
+// runForEachEngine runs test once for each engine in engineCases, as a subtest named
 // after it.
-func runForEachEngine(t *testing.T, test func(t *testing.T, e cycleEngine)) {
+func runForEachEngine(t *testing.T, test func(t *testing.T, e engineCase)) {
 	t.Helper()
 
-	for _, e := range cycleEngines {
+	for _, e := range engineCases {
 		t.Run(e.name, func(t *testing.T) { test(t, e) })
 	}
 }
@@ -366,7 +367,7 @@ func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
 	runForEachEngine(t, testSampleSaysWhetherAFullCaptureIsRunning)
 }
 
-func testSampleSaysWhetherAFullCaptureIsRunning(t *testing.T, e cycleEngine) {
+func testSampleSaysWhetherAFullCaptureIsRunning(t *testing.T, e engineCase) {
 	askForFullCapture := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
 
 	srv := fakeserver.Start(t, fakeserver.Options{
@@ -500,7 +501,7 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 	runForEachEngine(t, testCycleUploadsItsSampleAndFinUnderTheTargetID)
 }
 
-func testCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T, e cycleEngine) {
+func testCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
 	e.monitor(t, srv)
 	logs := captureLogEntries(t)
@@ -545,7 +546,7 @@ func testCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T, e cycleEngine
 
 	entries := logs()
 	failed := messagesContaining(entries, e.name+" connection failed: ")
-	require.Len(t, failed, 1, "the console names the engine")
+	require.Len(t, failed, 1, "the console's error gives the engine's name")
 	assert.True(t, strings.HasPrefix(failed[0], "error: "), failed[0])
 	assert.Len(t, messagesContaining(entries, e.fileName+": target_id="+cycleTargetID+" status=connect_failed "), 1)
 	assert.Len(t, messagesContaining(entries, strings.ToUpper(e.name)+" DATA\nIs transmission completed: true"), 1)
@@ -561,7 +562,7 @@ func TestAScheduledM3DatabaseCycleSendsItsScheduledStartAndTheCyclesSkipped(t *t
 	runForEachEngine(t, testScheduledCycleSendsItsScheduledStartAndTheCyclesSkipped)
 }
 
-func testScheduledCycleSendsItsScheduledStartAndTheCyclesSkipped(t *testing.T, e cycleEngine) {
+func testScheduledCycleSendsItsScheduledStartAndTheCyclesSkipped(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
 	e.monitor(t, srv)
 
@@ -631,7 +632,7 @@ func TestAnM3DatabaseCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *t
 	runForEachEngine(t, testCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID)
 }
 
-func testCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *testing.T, e cycleEngine) {
+func testCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
 	e.monitor(t, srv)
 	e.target().AgentOnDBHost = true
