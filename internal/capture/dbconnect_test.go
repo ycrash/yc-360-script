@@ -398,7 +398,7 @@ func TestMySQLCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusal(t
 	_, err := task.Run(CaptureContext{})
 	require.NoError(t, err)
 
-	assert.Equal(t, 1, *started, "started once, when the connection was refused, and not again after the window")
+	assert.Equal(t, 1, *started)
 	assert.Contains(t, readSampledArtifact(t, MySQLMetadataFileName),
 		"agent_on_db_host,yes\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,\n"+
 			"host_artifacts,captured\n")

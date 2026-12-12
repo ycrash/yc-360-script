@@ -122,7 +122,28 @@ func TestSamplerLastKnownIsEmptyBeforeItsFirstCycle(t *testing.T) {
 	sampler := testSamplerWith(dialTo(newM3HeldConn()), onTheDatabasesHost)
 
 	assert.Equal(t, LastKnown{}, sampler.LastKnown())
-	assert.False(t, (&Deadlocks{}).SamplesWithoutConnection(), "with nothing from the cycles, the deadlock tail needs its connection")
+}
+
+func TestDeadlocksSampleWithoutAConnectionOnlyWhereTheCyclesSettingsNameAFile(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings errorLogSettings
+		want     bool
+	}{
+		{"no settings from the cycles", errorLogSettings{}, false},
+		{"stderr", errorLogSettings{logError: "stderr", datadir: "/var/lib/mysql/", read: true}, false},
+		{"a relative path with no data directory", errorLogSettings{logError: "./error.log", read: true}, false},
+		{"a file", errorLogSettings{logError: "/var/log/mysql/error.log", read: true}, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &Deadlocks{}
+			d.SetLastKnown(LastKnown{errorLog: tt.settings})
+
+			assert.Equal(t, tt.want, d.SamplesWithoutConnection())
+		})
+	}
 }
 
 func TestSamplerLastKnownIsWhatItsCyclesLastRead(t *testing.T) {
@@ -209,14 +230,19 @@ func TestDeadlocksGoldenFromM3(t *testing.T) {
 	}, "from_m3")
 }
 
-func TestARefusedWindowEndsAfterDiallingWhereTheCyclesHandedOverNoLog(t *testing.T) {
-	clock := &goldenClock{now: goldenStart}
+func TestARefusedWindowEndsAfterDiallingWhereTheCyclesNameNoLogFile(t *testing.T) {
+	for _, k := range []LastKnown{
+		{SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo}},
+		{errorLog: errorLogSettings{logError: "stderr", datadir: "/var/lib/mysql/", read: true}},
+	} {
+		clock := &goldenClock{now: goldenStart}
 
-	results := runRefusedWindow(t, clock, LastKnown{SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo}},
-		NewMetadata(goldenTarget("root"), "golden", goldenStart, ""), &Deadlocks{Interval: LogTailInterval})
+		results := runRefusedWindow(t, clock, k,
+			NewMetadata(goldenTarget("root"), "golden", goldenStart, ""), &Deadlocks{Interval: LogTailInterval})
 
-	assert.Equal(t, goldenStart, clock.Now(), "nothing waits for the window's end")
-	assert.Contains(t, fileText(t, results[1]), "status=connect_failed samples_expected=3 samples_written=0 ")
+		assert.Equal(t, goldenStart, clock.Now(), "nothing waits for the window's end: %+v", k)
+		assert.Contains(t, fileText(t, results[1]), "status=connect_failed samples_expected=3 samples_written=0 ")
+	}
 }
 
 func TestMetadataWithoutAConnectionStartsNoHostCaptureOnACarriedNo(t *testing.T) {
@@ -442,10 +468,62 @@ func TestDeadlocksReadTheReportALogCutBackAndGrownPastThePositionHolds(t *testin
 
 	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
 
-	require.NoError(t, os.WriteFile(path, []byte(restartEntry+verbosity3Report+unrelatedEntry), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(verbosity3Report+unrelatedEntry), 0o600))
 	out.Reset()
 
 	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
 	assert.Contains(t, out.String(), "matched=1 ")
+	assert.Contains(t, out.String(), "[MY-012468] [InnoDB] Transactions deadlock detected", "read from the report's first line")
 	assert.Contains(t, out.String(), "WE ROLL BACK TRANSACTION (1)")
+}
+
+func TestDeadlocksCopyAReportOnceAfterARotation(t *testing.T) {
+	path, q := deadlockLog(t)
+	d := &Deadlocks{Interval: time.Minute}
+
+	var out bytes.Buffer
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 3)))
+
+	require.NoError(t, os.Rename(path, path+".1"))
+	require.NoError(t, os.WriteFile(path, []byte(verbosity3Report+unrelatedEntry), 0o600))
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 3)))
+	require.Contains(t, out.String(), "rotated=true")
+	require.Contains(t, out.String(), "matched=1 ")
+
+	appendLog(t, path, unrelatedEntry)
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(3, 3)))
+	assert.Contains(t, out.String(), "matched=0 ", "the new file is not taken for a truncated one")
+	assert.NotContains(t, out.String(), "rotated=true")
+}
+
+func TestDeadlocksCompareMoreFirstBytesAsTheLogGrows(t *testing.T) {
+	path, q := deadlockLog(t)
+
+	const short = "2026-10-27T13:30:00.000000Z 0 [Note] x\n"
+	require.NoError(t, os.WriteFile(path, []byte(short), 0o600))
+
+	d := &Deadlocks{Interval: time.Minute}
+
+	var out bytes.Buffer
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 3)))
+
+	appendLog(t, path, unrelatedEntry)
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 3)))
+	require.Contains(t, out.String(), fmt.Sprintf("to_offset=%d ", len(short+unrelatedEntry)))
+
+	// The same first line, then other bytes within the first 64.
+	require.NoError(t, os.WriteFile(path, []byte(short+verbosity3Report+unrelatedEntry), 0o600))
+	out.Reset()
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(3, 3)))
+	assert.Contains(t, out.String(), "rotated=true")
+	assert.Contains(t, out.String(), "[MY-012468] [InnoDB] Transactions deadlock detected")
 }

@@ -183,8 +183,8 @@ that does not exist gets either line, because the server fakes its login with a
 plugin it picks for that name and keeps until it restarts. Enable TLS to see the
 server's answer.
 
-The run still completes, and every `my_*.txt` file closes with
-`status=connect_failed`. In place of the server block, `my_metadata.txt` has a
+The run still completes, and where no connection opens every `my_*.txt` file
+closes with `status=connect_failed`. In place of the server block, `my_metadata.txt` has a
 `my_metadata_agent` block: the rows of the server block the agent can fill
 without the server, the error log's and the same-host verdict's, which in a
 one-shot capture say there was nothing to go on (`log_access=unknown`,
@@ -395,9 +395,12 @@ one does. A carried no stops host capture, and is not reported as contradicting
 `agentOnDbHost`. Where its connections are refused, the `my_metadata_agent`
 block names the log those settings give and whether the agent can open it, and
 `my_deadlocks.txt` still reads that log, from its end, trying it again at each
-sample until it opens; its blocks leave `innodb_print_all_deadlocks=` and
-`log_error_verbosity=` empty, which only the server can say, and the file closes
-`connect_failed` with the samples it took. A full capture whose connections
+sample until it opens, so the capture then lasts its whole window. Its blocks
+leave `innodb_print_all_deadlocks=` and `log_error_verbosity=` empty, which only
+the server can say, and still name `fallback=`, though `my_buffer_pool.txt` holds
+a deadlock only where its own connection opened; the file closes
+`connect_failed` with the samples it took. Where the settings name no file
+(`stderr`), the capture ends once its connections are refused. A full capture whose connections
 open reads the database as a one-shot capture does: its own check and the log
 the server names decide.
 

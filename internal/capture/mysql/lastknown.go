@@ -8,8 +8,8 @@ type LastKnown struct {
 	// SameHost is the last yes or no a cycle measured; its OnDBHost is empty where none was.
 	SameHost dbcore.SameHostAnswer
 
-	// errorLog is the error log's settings as the cycles last read them. The file the
-	// cycles' log block reads is always the one they resolve to.
+	// errorLog is the error log's settings as the cycles last read them. The cycles' log
+	// block reads the file they name, or a renamed one until a new file is at the path.
 	errorLog errorLogSettings
 }
 

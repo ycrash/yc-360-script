@@ -69,9 +69,13 @@ type Deadlocks struct {
 // SetLastKnown gives the tail the error log's settings the M3 cycles last read.
 func (d *Deadlocks) SetLastKnown(k LastKnown) { d.knownSettings = k.errorLog }
 
-// SamplesWithoutConnection implements dbcore.ConnectionOptional: a tail given the
-// cycles' settings reads the log where its connection could not be opened.
-func (d *Deadlocks) SamplesWithoutConnection() bool { return d.knownSettings.read }
+// SamplesWithoutConnection implements dbcore.ConnectionOptional: a tail whose cycles'
+// settings name a file reads it where its connection could not be opened.
+func (d *Deadlocks) SamplesWithoutConnection() bool {
+	path, _ := resolveErrorLog(d.knownSettings.logError, d.knownSettings.datadir)
+
+	return d.knownSettings.read && path != ""
+}
 
 func (d *Deadlocks) Artifact() Artifact {
 	return Artifact{

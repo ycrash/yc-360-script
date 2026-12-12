@@ -373,9 +373,8 @@ func (m *MetadataCollector) DeclareOnDBHost(declared bool) { m.declaredOnDBHost 
 // connection was refused.
 func (m *MetadataCollector) SetLastKnown(k LastKnown) { m.lastKnown = k }
 
-// AfterCollect sets fn to run once host_artifacts is decided inside the window: after the
-// server block, or after a refused dial where host data is captured. It runs on the
-// window's goroutine, so it must return promptly.
+// AfterCollect sets fn to run inside the window once host data is to be captured, after
+// the server block or a refused dial; fn must return promptly.
 func (m *MetadataCollector) AfterCollect(fn func(Metadata)) { m.afterCollect = fn }
 
 // String and GoString redact the password through Target's own.
@@ -822,7 +821,7 @@ func collectTableEngines(ctx context.Context, q Querier, s SampleContext, m *Met
 }
 
 // applyCarriedAnswer writes the M3 cycles' last yes or no where this run's check reached
-// no answer (no connection, a failed statement, a timeout); a measured unknown is kept.
+// no answer (no connection, the server's start not read, a timeout); a measured unknown is kept.
 func applyCarriedAnswer(m *Metadata, last dbcore.SameHostAnswer) {
 	if !last.Measured() || m.AgentOnDBHost != dbcore.OnDBHostUnknown {
 		return

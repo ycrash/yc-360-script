@@ -12,6 +12,7 @@ import (
 	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/executils"
+	"yc-agent/internal/capture/mysql"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
@@ -141,6 +142,28 @@ func TestFullCaptureUnderM3RemovesOnlyADirectoryItCreated(t *testing.T) {
 func captureUnreachableDatabase(t *testing.T, password string) *fakeserver.Server {
 	t.Helper()
 
+	srv, target := unreachableTarget(t, password)
+	config.GlobalConfig.MySQL = nil
+	config.GlobalConfig.Postgres = &config.Postgres{DBTarget: target}
+
+	return srv
+}
+
+func captureUnreachableMySQL(t *testing.T, password string) *fakeserver.Server {
+	t.Helper()
+
+	srv, target := unreachableTarget(t, password)
+	config.GlobalConfig.Postgres = nil
+	config.GlobalConfig.MySQL = &config.MySQL{DBTarget: target}
+
+	return srv
+}
+
+// unreachableTarget starts the fake server for a one-shot database capture and returns a
+// target with a one-second window on a port nothing listens on.
+func unreachableTarget(t *testing.T, password string) (*fakeserver.Server, config.DBTarget) {
+	t.Helper()
+
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: "orders-primary", Secrets: []string{password}})
 	useFakeServer(t, srv)
 	config.GlobalConfig.M3 = false
@@ -154,17 +177,15 @@ func captureUnreachableDatabase(t *testing.T, password string) *fakeserver.Serve
 	require.NoError(t, listener.Close())
 
 	window := config.Duration(time.Second)
-	config.GlobalConfig.MySQL = nil
-	config.GlobalConfig.Postgres = &config.Postgres{DBTarget: config.DBTarget{
-		ID: "orders-primary", Host: "127.0.0.1", Port: port, Database: "orders_db",
-		Username: "ycrash_monitor", Password: password, CaptureDuration: &window,
-	}}
 
 	previousPing := executils.Ping
 	executils.Ping = nil
 	t.Cleanup(func() { executils.Ping = previousPing })
 
-	return srv
+	return srv, config.DBTarget{
+		ID: "orders-primary", Host: "127.0.0.1", Port: port, Database: "orders_db",
+		Username: "ycrash_monitor", Password: password, CaptureDuration: &window,
+	}
 }
 
 func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T) {
@@ -213,20 +234,42 @@ func TestADatabaseCaptureWritesTheM3CyclesAnswerWhereItCannotCheck(t *testing.T)
 		SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: "title_mismatch"},
 	}})
 
-	var metadata []string
-
-	for _, r := range srv.Requests() {
-		if r.Path == string(fakeserver.Receiver) && r.DT == "pgMeta" {
-			body, err := r.Body()
-			require.NoError(t, err)
-
-			metadata = append(metadata, string(body))
-		}
-	}
-
+	metadata := uploadedBodies(t, srv, "pgMeta")
 	require.Len(t, metadata, 1)
 	assert.Contains(t, metadata[0], "agent_on_db_host,no\nagent_on_db_host_by,carried\n")
 	assert.Empty(t, srv.Violations())
+}
+
+func TestAMySQLCaptureWritesTheM3CyclesAnswerWhereItCannotCheck(t *testing.T) {
+	srv := captureUnreachableMySQL(t, "s3cr3t-do-not-log")
+	chdirTo(t, t.TempDir())
+
+	FullCapture(0, "", false, "", "", CaptureOptions{MySQLLastKnown: mysql.LastKnown{
+		SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: "no_server_process"},
+	}})
+
+	metadata := uploadedBodies(t, srv, "myMeta")
+	require.Len(t, metadata, 1)
+	assert.Contains(t, metadata[0], "agent_on_db_host,no\nagent_on_db_host_by,carried\n")
+	assert.Empty(t, srv.Violations())
+}
+
+// uploadedBodies returns the body of each upload srv received under dataType.
+func uploadedBodies(t *testing.T, srv *fakeserver.Server, dataType string) []string {
+	t.Helper()
+
+	var bodies []string
+
+	for _, r := range srv.Requests() {
+		if r.Path == string(fakeserver.Receiver) && r.DT == dataType {
+			body, err := r.Body()
+			require.NoError(t, err)
+
+			bodies = append(bodies, string(body))
+		}
+	}
+
+	return bodies
 }
 
 func TestADatabaseCaptureForAnIncidentUploadsTheLogBeforeIt(t *testing.T) {
@@ -236,17 +279,7 @@ func TestADatabaseCaptureForAnIncidentUploadsTheLogBeforeIt(t *testing.T) {
 	incident := time.Date(2026, 12, 6, 9, 30, 0, 0, time.Local)
 	ProcessDatabase(incident, false, "")
 
-	var history []string
-
-	for _, r := range srv.Requests() {
-		if r.Path == string(fakeserver.Receiver) && r.DT == "pgLogHistory" {
-			body, err := r.Body()
-			require.NoError(t, err)
-
-			history = append(history, string(body))
-		}
-	}
-
+	history := uploadedBodies(t, srv, "pgLogHistory")
 	require.Len(t, history, 1)
 	assert.Contains(t, history[0], "source=pg_log_history")
 	assert.Empty(t, srv.Violations())
