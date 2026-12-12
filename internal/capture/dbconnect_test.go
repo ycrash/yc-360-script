@@ -291,16 +291,59 @@ func TestPostgresCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows
 }
 
 // assertDeclaredHostCaptureLine checks that the console states the refusal and then the host
-// capture the declaration allows, with no reason beside it.
+// capture the declaration allows, in that order.
 func assertDeclaredHostCaptureLine(t *testing.T, logs *bytes.Buffer) {
 	t.Helper()
 
-	declared := entriesContaining(logEntries(t, logs), "Confirmed this machine runs the database")
+	entries := logEntries(t, logs)
+	require.Len(t, entriesContaining(entries, "connection failed"), 1)
+
+	declared := entriesContaining(entries, "Confirmed this machine runs the database")
 	require.Len(t, declared, 1)
 	assert.Equal(t, "Confirmed this machine runs the database (configured); capturing host data over the 1s window.",
 		declared[0].Message)
 	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "Confirmed"),
 		"the cause comes before what follows from it")
+}
+
+func TestADatabaseCaptureWarnsWhereItsMeasurementContradictsTheDeclaration(t *testing.T) {
+	for _, tt := range []struct {
+		engine string
+		start  func() []hostCollector
+	}{
+		{
+			engine: "postgres",
+			start: func() []hostCollector {
+				return (&PostgresCapture{}).startHostCapture(context.Background(), CaptureContext{}, postgres.Metadata{
+					AgentOnDBHost: dbcore.OnDBHostNo, AgentOnDBHostReason: "start_mismatch",
+					HostArtifacts: dbcore.HostArtifactsSkipped, DeclarationContradicted: true,
+				}, time.Second, true)
+			},
+		},
+		{
+			engine: "mysql",
+			start: func() []hostCollector {
+				return (&MySQLCapture{}).startHostCapture(context.Background(), CaptureContext{}, mysql.Metadata{
+					AgentOnDBHost: dbcore.OnDBHostNo, AgentOnDBHostReason: "start_mismatch",
+					HostArtifacts: dbcore.HostArtifactsSkipped, DeclarationContradicted: true,
+				}, time.Second, true)
+			},
+		},
+	} {
+		t.Run(tt.engine, func(t *testing.T) {
+			logs := captureLogOutput(t)
+			started := countHostCaptures(t)
+
+			assert.Empty(t, tt.start())
+			assert.Zero(t, *started, "the measurement wins")
+
+			warnings := entriesContaining(logEntries(t, logs), "agentOnDbHost is set")
+			require.Len(t, warnings, 1)
+			assert.Equal(t, "warn", warnings[0].Level)
+			assert.Equal(t, tt.engine+" agentOnDbHost is set, but this run measured that the database is on another "+
+				"machine (start_mismatch); host capture stays off - the measurement wins.", warnings[0].Message)
+		})
+	}
 }
 
 func TestMySQLHostHintAfterAPartialConnectDoesNotSayTheDatabaseIsDown(t *testing.T) {
