@@ -53,9 +53,11 @@ const (
 )
 
 // m3ServerBlock is the sample's my_metadata_server block, one key a row, from three
-// statements. It names the directories host_volumes measures.
+// statements. It names the directories host_volumes measures, and passes
+// agent_instrumented to the agent_statement_digests block.
 type m3ServerBlock struct {
-	directories *dbcore.VolumeDirectories
+	directories  *dbcore.VolumeDirectories
+	instrumented *cycleValue[string]
 }
 
 // m3ServerStatement is one of the server block's statements.
@@ -134,6 +136,8 @@ func (b m3ServerBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer)
 		header.Fields = append(header.Fields, kv("error", c.Sample.ErrorText(r.refusal)))
 	}
 
+	b.instrumented.set(c, ownThreadInstrumented(r.rows))
+
 	fields := m3ServerFields(r.rows)
 	header.Rows = len(fields)
 
@@ -190,11 +194,7 @@ func (b m3ServerBlock) read(ctx context.Context, c MonitorCycle) m3ServerRead {
 func m3ServerFields(rows map[string][][]string) []dbcore.Field {
 	variables := namedValues(rows[serverVariablesStatement])
 	consumers := namedValues(rows[consumersStatement])
-
-	var instrumented string
-	if thread := rows[ownThreadStatement]; len(thread) > 0 && len(thread[0]) > 0 {
-		instrumented = thread[0][0]
-	}
+	instrumented := ownThreadInstrumented(rows)
 
 	fields := make([]dbcore.Field, 0, len(m3ServerVariables)+1+len(m3Consumers))
 
@@ -209,6 +209,16 @@ func m3ServerFields(rows map[string][][]string) []dbcore.Field {
 	}
 
 	return fields
+}
+
+// ownThreadInstrumented is agent_instrumented, the server's word; empty where the
+// statement was not read or returned no row.
+func ownThreadInstrumented(rows map[string][][]string) string {
+	if thread := rows[ownThreadStatement]; len(thread) > 0 && len(thread[0]) > 0 {
+		return thread[0][0]
+	}
+
+	return ""
 }
 
 // namedValues maps each name,value row to its value, by the name in lower case.

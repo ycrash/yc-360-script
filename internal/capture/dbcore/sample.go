@@ -97,6 +97,10 @@ type BlockInfo struct {
 	// that could not connect, and once the connection is lost, the deadline reached
 	// or the cycle cancelled it is listed in blocks_not_read= instead.
 	NeedsConnection bool
+
+	// NotCounted marks a read that does not count towards samples_written, since it
+	// reads nothing of the database's state.
+	NotCounted bool
 }
 
 // Sampler writes one target's M3 sample, a file per cycle.
@@ -387,7 +391,7 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E],
 
 		output.header = header
 
-		if needsConnection && header.Status == StatusOK && !header.Refused {
+		if needsConnection && !info.NotCounted && header.Status == StatusOK && !header.Refused {
 			read.readSucceeded = true
 		}
 

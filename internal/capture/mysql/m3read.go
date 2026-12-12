@@ -117,6 +117,33 @@ func skipReason(c MonitorCycle, statement string, instrumented bool) string {
 	return ""
 }
 
+// cycleValue holds a value one block reads for a later block of the same cycle. Another
+// cycle gets the zero value.
+type cycleValue[T any] struct {
+	// run and sampleID identify the cycle: each run has its own state, and a cycle that
+	// could not connect has none.
+	run      *dbcore.RunState
+	sampleID int
+
+	value T
+}
+
+// get returns the value set in c, or the zero value where c set none.
+func (v *cycleValue[T]) get(c MonitorCycle) T {
+	if v.run != c.Run || v.sampleID != c.Sample.Index {
+		var zero T
+
+		return zero
+	}
+
+	return v.value
+}
+
+// set records value for the rest of c.
+func (v *cycleValue[T]) set(c MonitorCycle, value T) {
+	v.run, v.sampleID, v.value = c.Run, c.Sample.Index, value
+}
+
 // reasonHeader is the sample line of a block that writes reason= in place of a read:
 // status=OK, no rows and no times.
 func reasonHeader(fields []dbcore.HeaderField, reason string) dbcore.SampleHeader {

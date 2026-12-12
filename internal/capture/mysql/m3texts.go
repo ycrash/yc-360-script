@@ -39,23 +39,9 @@ func (t m3DigestText) written() (string, int) {
 
 // m3DigestList is what the cycle's digest read returned, for the text block after it.
 type m3DigestList struct {
-	// run and sampleID identify the cycle: each run has its own state, and a cycle that
-	// could not connect has none.
-	run      *dbcore.RunState
-	sampleID int
-
 	// texts hold the rows of a digest read that succeeded in the cycle, in the list's
 	// order; none where it did not.
-	texts []m3DigestText
-}
-
-// forCycle returns l, emptied when c is a new cycle.
-func (l *m3DigestList) forCycle(c MonitorCycle) *m3DigestList {
-	if l.run != c.Run || l.sampleID != c.Sample.Index {
-		*l = m3DigestList{run: c.Run, sampleID: c.Sample.Index}
-	}
-
-	return l
+	texts cycleValue[[]m3DigestText]
 }
 
 // keep records the texts of a digest read that succeeded, and has the run forget the
@@ -63,16 +49,15 @@ func (l *m3DigestList) forCycle(c MonitorCycle) *m3DigestList {
 func (l *m3DigestList) keep(c MonitorCycle, res result) {
 	rows, _ := pickColumns(res, []string{"schema_name", "digest", "digest_text", "digest_text_cut"})
 
-	list := l.forCycle(c)
-	list.texts = make([]m3DigestText, len(rows))
-
+	texts := make([]m3DigestText, len(rows))
 	keys := make([]string, len(rows))
 
 	for i, row := range rows {
-		list.texts[i] = m3DigestText{schemaName: row[0], digest: row[1], text: row[2], cut: row[3] == "1"}
-		keys[i] = list.texts[i].key()
+		texts[i] = m3DigestText{schemaName: row[0], digest: row[1], text: row[2], cut: row[3] == "1"}
+		keys[i] = texts[i].key()
 	}
 
+	l.texts.set(c, texts)
 	c.Run.ForgetTextsNotIn(keys)
 }
 
@@ -103,7 +88,7 @@ func (b *m3DigestTextsBlock) Applies(c MonitorCycle) bool {
 func (b *m3DigestTextsBlock) pending(c MonitorCycle) []m3DigestText {
 	var pending []m3DigestText
 
-	for _, text := range b.list.forCycle(c).texts {
+	for _, text := range b.list.texts.get(c) {
 		if !c.Run.TextsAcknowledged[text.key()] {
 			pending = append(pending, text)
 		}

@@ -2,8 +2,11 @@ package mysql
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,9 +44,17 @@ type fakeHeldConn struct {
 	version           string
 	performanceSchema string
 
+	// identifyErr, unless nil, fails identifySQL.
+	identifyErr error
+
 	closed  bool
 	lost    bool
 	lossErr error
+
+	// digestsRead are the statements whose digest was read, which sent leaves out;
+	// digestErr, unless nil, fails each digest read.
+	digestsRead []string
+	digestErr   error
 }
 
 func newFakeHeldConn() *fakeHeldConn {
@@ -51,16 +62,49 @@ func newFakeHeldConn() *fakeHeldConn {
 }
 
 func (c *fakeHeldConn) Query(ctx context.Context, query string) (Rows, error) {
+	if statement, ok := digestReadStatement(query); ok {
+		c.digestsRead = append(c.digestsRead, statement)
+
+		if c.digestErr != nil {
+			return nil, c.digestErr
+		}
+
+		return &fakeRows{columns: []string{"digest"}, rows: [][]any{{fakeDigest(statement)}}}, nil
+	}
+
 	if query != identifySQL {
 		return c.fakeQuerier.Query(ctx, query)
 	}
 
 	c.sent = append(c.sent, query)
 
+	if c.identifyErr != nil {
+		return nil, c.identifyErr
+	}
+
 	return &fakeRows{
 		columns: []string{"DATABASE()", "VERSION()", "@@version_comment", "@@performance_schema"},
 		rows:    [][]any{{c.database, c.version, "MySQL Community Server - GPL", c.performanceSchema}},
 	}, nil
+}
+
+// fakeDigest is the fake's digest of statement: a different value for each statement.
+func fakeDigest(statement string) string {
+	sum := sha256.Sum256([]byte(statement))
+
+	return hex.EncodeToString(sum[:])
+}
+
+// digestReadStatement returns the statement a digest read quotes, and whether query is one.
+func digestReadStatement(query string) (string, bool) {
+	quoted, ok := strings.CutPrefix(query, "SELECT STATEMENT_DIGEST('")
+	if !ok {
+		return "", false
+	}
+
+	quoted, ok = strings.CutSuffix(quoted, "') AS digest")
+
+	return strings.ReplaceAll(quoted, "''", "'"), ok
 }
 
 func (c *fakeHeldConn) Close(context.Context) error {

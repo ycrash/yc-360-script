@@ -52,6 +52,7 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 		FullCaptureStarted: opts.FullCaptureStarted,
 	}
 	directories := &dbcore.VolumeDirectories{}
+	instrumented := &cycleValue[string]{}
 	digests := &m3DigestList{}
 
 	return &Sampler{
@@ -64,7 +65,7 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 			sameHost,
 			// Cheapest first, so the deadline stops the digest list first; replica_status
 			// last, since a SHOW past the client's time limit closes the connection.
-			m3ServerBlock{directories: directories},
+			m3ServerBlock{directories: directories, instrumented: instrumented},
 			m3GlobalStatusBlock(),
 			m3StatementTotalsBlock(),
 			m3InnoDBMetricsBlock(),
@@ -75,6 +76,7 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 			m3DigestOverflowBlock(),
 			m3DigestsBlock(digests),
 			&m3DigestTextsBlock{list: digests},
+			&m3OwnDigestsBlock{instrumented: instrumented},
 			m3ReplicaStatusBlock{},
 			&dbcore.HostVolumesBlock[Querier, Facts]{SameHost: sameHost, Directories: directories},
 		},

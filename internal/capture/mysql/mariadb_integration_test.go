@@ -112,4 +112,6 @@ func TestMariaDBSampleSaysWhatEachBlockLacks(t *testing.T) {
 		"unavailable=Channel_Name,Seconds_Behind_Source,Replica_IO_Running,Replica_SQL_Running ts=",
 		"MariaDB names the replica's columns as MySQL did before 8.0.22")
 	assert.Contains(t, blockOf(t, file, "global_status").line, "status=OK ")
+	assert.Contains(t, blockOf(t, file, m3OwnDigestsSource).line,
+		`status=ERROR rows=0 truncated=false scope=cluster error="Error 1305 (42000): FUNCTION STATEMENT_DIGEST does not exist"`)
 }

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -825,6 +826,77 @@ func TestMatrixSamplerSendsEachDigestTextUntilAnUploadOfItIsAnswered200(t *testi
 			for _, key := range digestKeys(blockOf(t, third, digestTextSource)) {
 				assert.NotContains(t, listed, key, "a text acknowledged in the run is not sent again")
 			}
+		})
+	}
+}
+
+// digestsSince returns the digests the server counted under schema since since, a
+// UNIX_TIMESTAMP(NOW(6)) root read.
+func digestsSince(t *testing.T, root *sql.DB, schema, since string) []string {
+	t.Helper()
+
+	rows, err := root.Query(`SELECT DIGEST
+  FROM performance_schema.events_statements_summary_by_digest
+ WHERE SCHEMA_NAME = ? AND DIGEST IS NOT NULL AND UNIX_TIMESTAMP(LAST_SEEN) >= ?`, schema, since)
+	require.NoError(t, err)
+	defer rows.Close()
+
+	var digests []string
+
+	for rows.Next() {
+		var digest string
+		require.NoError(t, rows.Scan(&digest))
+
+		digests = append(digests, digest)
+	}
+
+	require.NoError(t, rows.Err())
+
+	return digests
+}
+
+func serverTime(t *testing.T, root *sql.DB) string {
+	t.Helper()
+
+	var now string
+	require.NoError(t, root.QueryRow("SELECT UNIX_TIMESTAMP(NOW(6))").Scan(&now))
+
+	return now
+}
+
+func TestMatrixSamplerListsTheDigestOfEachStatementItsCyclesSend(t *testing.T) {
+	monitor := matrixRoles[1]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			root := rootDB(t, server)
+
+			target := matrixTarget(server, monitor)
+			target.Database = "performance_schema"
+
+			sampler := NewSampler(target, SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			since := serverTime(t, root)
+			first := sampleMatrix(t, sampler)
+
+			listed := blockOf(t, first, m3OwnDigestsSource)
+			digests := listed.column("digest")
+
+			assert.Len(t, digests, len(ownStatements(Facts{})), "one row for each statement")
+			assert.ElementsMatch(t, slices.Compact(slices.Sorted(slices.Values(digests))),
+				digestsSince(t, root, target.Database, since),
+				"the listed digests are exactly the rows the first cycle's statements made")
+			assert.Equal(t, slices.Repeat([]string{target.Database}, len(digests)), listed.column("schema_name"))
+
+			since = serverTime(t, root)
+			later := sampleMatrix(t, sampler)
+
+			assert.Equal(t, listed.rows(), blockOf(t, later, m3OwnDigestsSource).rows(), "the run writes the list it read")
+			assert.Subset(t, digests, digestsSince(t, root, target.Database, since), "a later cycle sends only listed statements")
+
+			assertClosesComplete(t, first)
+			assertClosesComplete(t, later)
 		})
 	}
 }

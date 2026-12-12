@@ -260,6 +260,20 @@ func TestSamplerPartialWhenTheDatabaseRefusedEveryRead(t *testing.T) {
 	assert.Contains(t, file, " status=partial samples_expected=1 samples_written=0 cycles_skipped=0 ts=")
 }
 
+func TestSamplerPartialWhenOnlyAReadThatIsNotCountedSucceeded(t *testing.T) {
+	tm := newTestMonitor()
+
+	counters, digests := readBlock("counters"), readBlock("digests")
+	counters.header.Status = StatusError
+	digests.info.NotCounted = true
+
+	result, file := sample(t, newTestSampler(tm, targetBlock(), counters, digests, logBlock()), cycleStart(1), 0)
+
+	assert.Equal(t, StatusPartial, result.Status, "a read that is not counted leaves the sample partial")
+	assert.Contains(t, file, " source=digests ")
+	assert.Contains(t, file, " status=partial samples_expected=1 samples_written=0 cycles_skipped=0 ts=")
+}
+
 func TestSamplerWritesABlockThatCouldNotBeWrittenAsAnError(t *testing.T) {
 	tm := newTestMonitor(errors.New("refused"))
 

@@ -591,7 +591,8 @@ order - and compares each file with its golden. No server is needed.
   both, the example's sample 42 having one left, redacted by the full
   capture's statement rule and counted as `redacted=`; a text the read cut
   would end with `...` and be counted as `text_cut=`. A cycle with no text to
-  send has no such block.
+  send has no such block. `agent_instrumented` is `NO` here, so there is no
+  `agent_statement_digests` block.
 - `my_m3_off_host.txt` - the same cycle on another machine: `no`,
   `no_server_process`, the runner's `runner_load1` and `agent_cpu_pct` in place
   of host data, eleven rows, and no `host_volumes`.
@@ -601,7 +602,7 @@ order - and compares each file with its golden. No server is needed.
 - `my_m3_performance_schema_off.txt` - the cycle with `performance_schema`
   off: the six blocks that read a table its instruments fill say `status=OK
   rows=0 reason=performance_schema_off` with no times and no read, and so
-  does the text block;
+  do the text block and `agent_statement_digests`;
   `agent_instrumented`, the four consumers and the monitoring user's session
   count are empty, their statements not sent; `global_status`,
   `innodb_metrics` and `replica_status` are read.
@@ -612,9 +613,13 @@ order - and compares each file with its golden. No server is needed.
   statement's times and `error=`, and the text block the digest list's
   reason, with neither; `my_metadata_server` writes its variables
   and `reason=permission_denied` with the first refusal's `error=`, its two
-  refused keys empty. In the later cycle the refused statements are not sent:
-  the same blocks have no times and no `error=`, and the variables and
-  `global_status` are read again. Both cycles close `complete`.
+  refused keys empty. `agent_instrumented` is empty, which counts as `YES`, so
+  `agent_statement_digests` reads the digest of each statement a cycle sends,
+  under the connection's schema; the fake's digest is the statement's SHA-256.
+  In the later cycle the refused statements are not sent:
+  the same blocks have no times and no `error=`, the variables and
+  `global_status` are read again, and `agent_statement_digests` writes the
+  list the run read, with no times. Both cycles close `complete`.
 
 Both recordings were re-made on 2026-10-31, when the digest read gained spec
 5.28's four columns (`quantile_95`, `quantile_99`, `max_timer_wait`,
