@@ -3,7 +3,6 @@
 package postgres
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"yc-agent/internal/fakeserver"
 	"yc-agent/test/e2e/harness"
@@ -28,140 +26,14 @@ func monitorArgs(config, server, key string) []string {
 
 // samples are the M3 samples the server has received, oldest first.
 func samples(srv *fakeserver.Server) []fakeserver.Request {
-	var out []fakeserver.Request
-
-	for _, r := range harness.RequestsTo(srv, fakeserver.M3Receiver) {
-		if r.DT == "pgM3" {
-			out = append(out, r)
-		}
-	}
-
-	return out
-}
-
-// statusOf is the status the cycle that sent sample closed it with.
-func statusOf(t *testing.T, sample fakeserver.Request) string {
-	t.Helper()
-
-	body, err := sample.Body()
-	require.NoError(t, err)
-
-	return sampleStatus(body)
-}
-
-// sampleStatus is the status=, on an M3 sample's closing line, of the cycle that sent it.
-func sampleStatus(sample []byte) string {
-	var status string
-
-	for _, line := range strings.Split(string(sample), "\n") {
-		if strings.HasPrefix(line, "# engine=postgres source=pg_m3 ") && !strings.Contains(line, "status=started") {
-			if m := statusValue.FindStringSubmatch(line); m != nil {
-				status = m[1]
-			}
-		}
-	}
-
-	return status
-}
-
-var statusValue = regexp.MustCompile(`\bstatus=(\S+)`)
-
-// closingLine is an M3 sample's closing line, which says how its cycle ended.
-func closingLine(sample string) string {
-	var closing string
-
-	for line := range strings.Lines(sample) {
-		if strings.HasPrefix(line, "# engine=postgres source=pg_m3 ") && !strings.Contains(line, "status=started") {
-			closing = line
-		}
-	}
-
-	return closing
-}
-
-// openedAt is when the cycle that sent an M3 sample was scheduled to start: the ts= of
-// the sample's opening line.
-func openedAt(t *testing.T, sample string) time.Time {
-	t.Helper()
-
-	for line := range strings.Lines(sample) {
-		if strings.HasPrefix(line, "# engine=postgres source=pg_m3 ") && strings.Contains(line, "status=started") {
-			at, err := time.Parse(time.RFC3339Nano, headerValue(line, "ts"))
-			require.NoError(t, err, "the opening line's ts: %s", line)
-
-			return at
-		}
-	}
-
-	t.Fatalf("no opening line in the sample:\n%s", sample)
-
-	return time.Time{}
-}
-
-// runOf is the capture_id and sample_id an M3 sample's blocks carry: the run, one per
-// connection, and the sample's place in it.
-func runOf(sample string) (captureID, sampleID string) {
-	for line := range strings.Lines(sample) {
-		if captureID == "" && strings.HasPrefix(line, "# capture_id=") {
-			captureID = headerValue(line, "capture_id")
-		}
-
-		if sampleID == "" && strings.HasPrefix(line, "# sample_id=") {
-			sampleID = headerValue(line, "sample_id")
-		}
-	}
-
-	return captureID, sampleID
-}
-
-// headerValue is the unquoted value of key on a header line.
-func headerValue(line, key string) string {
-	for field := range strings.FieldsSeq(line) {
-		if value, ok := strings.CutPrefix(field, key+"="); ok {
-			return value
-		}
-	}
-
-	return ""
-}
-
-// noneSkipped finds cycles_skipped=0 on a closing line.
-var noneSkipped = regexp.MustCompile(`\bcycles_skipped=0\b`)
-
-// bodyOf is what the server received in a request.
-func bodyOf(t *testing.T, r fakeserver.Request) string {
-	t.Helper()
-
-	body, err := r.Body()
-	require.NoError(t, err)
-
-	return string(body)
-}
-
-// block is an M3 sample's block read from source: its header line and its rows.
-func block(sample, source string) string {
-	var b strings.Builder
-
-	in := false
-
-	for line := range strings.Lines(sample) {
-		if strings.HasPrefix(line, "# ") {
-			in = strings.HasPrefix(line, "# sample_id=") && strings.Contains(line, " source="+source+" ")
-		}
-
-		if in {
-			b.WriteString(line)
-		}
-	}
-
-	return b.String()
+	return harness.Samples(srv, "pgM3")
 }
 
 // statementTexts are the queryids of an M3 sample's statement texts.
 func statementTexts(sample string) []string {
 	var ids []string
 
-	for line := range strings.Lines(block(sample, "pg_stat_statements_text")) {
+	for line := range strings.Lines(harness.Block(sample, "pg_stat_statements_text")) {
 		if id, _, ok := strings.Cut(line, ","); ok && !strings.HasPrefix(line, "#") && id != "queryid" {
 			ids = append(ids, id)
 		}
@@ -216,27 +88,28 @@ func TestM3SendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 	}
 
 	for _, sample := range sent {
-		assert.Equal(t, "complete", statusOf(t, sample), "sample %d's status", sample.Seq)
+		assert.Equal(t, "complete", harness.StatusOf(t, sample), "sample %d's status", sample.Seq)
 		assert.Equal(t, targetID, sample.Query.Get("target_id"), "sample %d's target_id", sample.Seq)
 	}
 
 	// The samples of one connection are one run, numbered from 1, the statement texts in
 	// its first sample alone; each cycle starts on the period's clock, at a whole second.
-	first := bodyOf(t, sent[0])
-	run, _ := runOf(first)
+	first := harness.BodyOf(t, sent[0])
+	run, _ := harness.RunOf(first)
 	assert.NotEmpty(t, run, "the first sample's capture_id")
 	assert.NotEmpty(t, statementTexts(first), "statement texts in the first sample")
 
 	for i, sample := range sent {
-		body := bodyOf(t, sample)
-		captureID, sampleID := runOf(body)
+		body := harness.BodyOf(t, sample)
+		captureID, sampleID := harness.RunOf(body)
 		assert.Equal(t, run, captureID, "sample %d's capture_id", sample.Seq)
 		assert.Equal(t, strconv.Itoa(i+1), sampleID, "sample %d's sample_id", sample.Seq)
-		assert.Equal(t, openedAt(t, body).Truncate(time.Second), openedAt(t, body), "sample %d's start", sample.Seq)
-		assert.Regexp(t, noneSkipped, closingLine(body), "sample %d's closing line", sample.Seq)
+		assert.Equal(t, harness.OpenedAt(t, body).Truncate(time.Second), harness.OpenedAt(t, body),
+			"sample %d's start", sample.Seq)
+		assert.Regexp(t, harness.NoneSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
 
 		if i > 0 {
-			assert.Equal(t, period, openedAt(t, body).Sub(openedAt(t, bodyOf(t, sent[i-1]))),
+			assert.Equal(t, period, harness.OpenedAt(t, body).Sub(harness.OpenedAt(t, harness.BodyOf(t, sent[i-1]))),
 				"time between the starts of samples %d and %d", sent[i-1].Seq, sample.Seq)
 			assert.Empty(t, statementTexts(body), "statement texts in sample %d", sample.Seq)
 		}

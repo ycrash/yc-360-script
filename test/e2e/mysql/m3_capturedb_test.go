@@ -1,0 +1,364 @@
+//go:build e2e
+
+package mysql
+
+import (
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/fakeserver"
+	"yc-agent/test/e2e/harness"
+)
+
+// logStartMargin is how long a test waits, after a full capture has started, for its
+// log history to have read the log, before logging what its deadlock tail must copy.
+const logStartMargin = 10 * time.Second
+
+// logPaths finds the log_path= of each block of my_log_history.txt, one per log file.
+var logPaths = regexp.MustCompile(`(?m)^# engine=mysql source=my_log_history .* log_path=\S+`)
+
+// eventError is the line the server logs for the injector's event name, its duplicate
+// value replaced.
+func eventError(name string) string {
+	return "[ERROR] [MY-010045] [Server] Event Scheduler: [root@%][yc_faults." + name + "] Duplicate entry '<redacted>'"
+}
+
+// hostUploads is what a full capture on the database's host sends to /ycrash-receiver
+// besides fullCaptureUploads: the host's files. The image has no ps and no sysctl, so
+// neither the process list nor the kernel's settings is sent.
+func hostUploads() map[string]int {
+	want := fullCaptureUploads()
+	for _, dt := range []string{"top", "vmstat", "ns", "df", "dmesg"} {
+		want[dt] = 1
+	}
+
+	return want
+}
+
+// deadlockReport finds a deadlock report as the server logs it at the default verbosity,
+// each transaction's statement with its values replaced.
+var deadlockReport = regexp.MustCompile(`(?m)^TRANSACTION \d+, ACTIVE .*\n(?:.*\n){3}` +
+	regexp.QuoteMeta(`UPDATE yc_faults.items SET note = '<redacted>' WHERE id = <redacted>`) + `$`)
+
+// dataDirectory finds the data directory's row in a sample's host_volumes block.
+var dataDirectory = regexp.MustCompile(`(?m)^datadir,/var/lib/mysql,\d+,\d+,$`)
+
+// logged is the log_error_lines of every sample in sent.
+func logged(t *testing.T, sent []fakeserver.Request) string {
+	t.Helper()
+
+	var b strings.Builder
+	for _, sample := range sent {
+		b.WriteString(harness.Block(harness.BodyOf(t, sample), "log_error_lines"))
+	}
+
+	return b.String()
+}
+
+func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}})
+	faults := db.faults(t, dir)
+
+	// Before the agent starts, the server logs errors that carry values on each side of a
+	// log rotation, and a deadlock report.
+	ctx := t.Context()
+	require.NoError(t, faults.EventError(ctx, "before_rotation"))
+	db.rotateLog(t)
+	require.NoError(t, faults.EventError(ctx, "after_rotation"))
+	require.NoError(t, faults.Deadlock(ctx))
+
+	opts := withPlantedValues(serverOptions(), faults)
+	opts.FinReplies = []fakeserver.FinReply{{}, {Actions: []string{"capture-db " + targetID}}, {}}
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	config := db.config(t, dir, onTheHost, hostPeriod, time.Minute)
+
+	agent := startAgentOnTheHost(t, dir, db, monitorArgs(config, server, srv.APIKey()))
+
+	// The samples read the log from where it ended when monitoring started.
+	harness.WaitUntil(t, 2*time.Minute, "the first sample", func() bool { return len(samples(srv)) >= 1 })
+	require.NoError(t, faults.EventError(ctx, "while_monitoring"))
+
+	agent.WaitForConsole(t, "The server asked for a full capture of the database "+targetID+", for the incident at",
+		4*time.Minute)
+
+	// A deadlock while the full capture runs is its deadlock tail's to copy.
+	time.Sleep(logStartMargin)
+	require.NoError(t, faults.Deadlock(ctx))
+
+	agent.WaitForConsole(t, "The full capture of the database "+targetID+" has ended.", 5*time.Minute)
+	res := agent.Stop(t, syscall.SIGTERM)
+
+	assert.Contains(t, res.Console, "the samples continue while it runs", "the console")
+	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "myMeta")), "agent_on_db_host,yes\n",
+		"the full capture's my_metadata.txt as the server received it")
+
+	// The samples go on beside the full capture, and say it is running. Each measures
+	// that it runs on the database's host; each whole one ends with the sizes of the
+	// volumes the database writes to.
+	during := 0
+
+	for _, sample := range samples(srv) {
+		body := harness.BodyOf(t, sample)
+
+		if strings.Contains(body, "deep_capture_running,true") {
+			during++
+		}
+
+		assert.Contains(t, body, "agent_on_db_host,yes\n", "sample %d", sample.Seq)
+
+		if harness.SampleStatus(body) == "complete" {
+			assert.Regexp(t, dataDirectory, harness.Block(body, "host_volumes"), "sample %d", sample.Seq)
+		}
+	}
+
+	assert.Positive(t, during, "samples sent while the full capture ran")
+
+	monitoring := harness.Uploads(srv, fakeserver.M3Receiver)
+	assert.Positive(t, monitoring["top"], "top sent with the samples")
+	assert.Positive(t, monitoring["df"], "df sent with the samples")
+
+	// The samples carry the errors logged while monitoring, their values replaced, and
+	// none logged before it started.
+	lines := logged(t, samples(srv))
+	assert.Contains(t, lines, eventError("while_monitoring"), "the samples' log_error_lines")
+	assert.NotContains(t, lines, "before_rotation", "the samples' log_error_lines")
+
+	// The full capture's history holds what was logged before the incident, from both
+	// files of the rotation, with its values replaced.
+	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
+	for _, name := range []string{"before_rotation", "after_rotation", "while_monitoring"} {
+		assert.Contains(t, history, eventError(name), "my_log_history.txt as the server received it")
+	}
+
+	assert.Len(t, logPaths.FindAllString(history, -1), 2, "log files in my_log_history.txt")
+	assert.Len(t, deadlockReport.FindAllString(history, -1), 2,
+		"the two transactions of the deadlock before the incident in my_log_history.txt")
+
+	// The deadlock while the capture ran is in its deadlock file alone, its values replaced.
+	deadlocks := string(harness.Body(t, srv, fakeserver.Receiver, "myDeadlocks"))
+	assert.Len(t, deadlockReport.FindAllString(deadlocks, -1), 2,
+		"the two transactions of the deadlock while the capture ran in my_deadlocks.txt")
+
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}, OutlivesServer: true})
+	faults := db.faults(t, dir)
+
+	// Before the agent starts, the server logs an error that carries a value, and a
+	// deadlock report.
+	ctx := t.Context()
+	require.NoError(t, faults.EventError(ctx, "before_outage"))
+	require.NoError(t, faults.Deadlock(ctx))
+
+	opts := withPlantedValues(serverOptions(), faults)
+	// The server asks for a full capture in its third reply; the database is down from
+	// the first.
+	opts.FinReplies = []fakeserver.FinReply{{}, {}, {Actions: []string{"capture-db " + targetID}}, {}}
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	config := db.config(t, dir, onTheHost, hostPeriod, time.Minute)
+
+	agent := startAgentOnTheHost(t, dir, db, monitorArgs(config, server, srv.APIKey()))
+
+	// MySQL stops once the first cycle has ended; the agent beside it goes on.
+	harness.WaitUntil(t, 2*hostPeriod, "the first cycle's end", func() bool {
+		return len(harness.RequestsTo(srv, fakeserver.M3Fin)) >= 1
+	})
+
+	stopped := time.Now()
+	db.stopServer(t)
+
+	agent.WaitForConsole(t, "The server asked for a full capture of the database "+targetID+", for the incident at",
+		4*hostPeriod)
+	agent.WaitForConsole(t, "The full capture of the database "+targetID+" has ended.", 5*time.Minute)
+
+	// Once the full capture has ended, MySQL starts again and logs an error that carries
+	// a value.
+	db.startServer(t)
+
+	started := time.Now()
+	require.NoError(t, faults.EventError(ctx, "after_restart"))
+
+	harness.WaitUntil(t, 3*hostPeriod, "a sample with what was logged after the restart", func() bool {
+		return strings.Contains(logged(t, samples(srv)), "after_restart")
+	})
+	res := agent.Stop(t, syscall.SIGTERM)
+
+	sent := samples(srv)
+	statuses := make([]string, len(sent))
+
+	for i, sample := range sent {
+		statuses[i] = harness.StatusOf(t, sample)
+	}
+
+	down := slices.IndexFunc(statuses, func(status string) bool { return status != "complete" })
+	require.Positive(t, down, "complete samples before the outage: %v", statuses)
+
+	back := down + slices.Index(statuses[down:], "complete")
+	require.Greater(t, back, down+1, "samples sent while the database was down: %v", statuses)
+
+	// The outage's first cycle finds its connection ended by the shutdown, and each one
+	// after it is refused.
+	assert.Equal(t, "connection_lost", statuses[down], "the status of the outage's first sample")
+	assert.Contains(t, harness.ClosingLine(harness.BodyOf(t, sent[down])),
+		`connection_error="invalid connection: unexpected EOF"`, "the outage's first sample's closing line")
+	assert.Contains(t, res.Console, "MySQL connection lost: invalid connection: unexpected EOF. The next cycle opens a new "+
+		"connection.", "the console")
+
+	for i := down + 1; i < back; i++ {
+		assert.Equal(t, "connect_failed", statuses[i], "the status of sample %d, while the database was down", sent[i].Seq)
+	}
+
+	// Each keeps the last answer the agent measured, ends with the volumes the database
+	// writes to, and still reads the log.
+	for _, sample := range sent[down:back] {
+		body := harness.BodyOf(t, sample)
+		assert.Contains(t, body, "agent_on_db_host,yes\n", "sample %d, while the database was down", sample.Seq)
+		assert.Contains(t, body, "agent_on_db_host_by,carried\n", "sample %d, while the database was down", sample.Seq)
+		assert.Regexp(t, dataDirectory, harness.Block(body, "host_volumes"), "sample %d", sample.Seq)
+		assert.Regexp(t, `(?m)^# sample_id=.* matched=\d+`, harness.Block(body, "log_error_lines"),
+			"sample %d's log block, while the database was down", sample.Seq)
+	}
+
+	// top and df go on with the samples while the database is down.
+	for _, dt := range []string{"top", "df"} {
+		n := 0
+
+		for _, r := range harness.RequestsTo(srv, fakeserver.M3Receiver) {
+			if r.DT == dt && r.Time.After(stopped) && r.Time.Before(started) {
+				n++
+			}
+		}
+
+		assert.Positive(t, n, "%s sent while the database was down", dt)
+	}
+
+	// The full capture, with no server to read, takes the cycles' answer and the error
+	// log's settings: it sends the host's files, the log before the incident, and a
+	// deadlock tail that read the cycles' log.
+	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+	assert.Contains(t, res.Console, "MySQL connection failed: nothing is accepting connections at 127.0.0.1:3306.",
+		"the console")
+
+	meta := string(harness.Body(t, srv, fakeserver.Receiver, "myMeta"))
+	assert.Contains(t, meta, "source=my_metadata_agent", "the full capture's my_metadata.txt")
+	assert.Contains(t, meta, "agent_on_db_host_by,carried\n", "the full capture's my_metadata.txt")
+	assert.Contains(t, meta, errorLog, "the full capture's my_metadata.txt")
+
+	deadlocks := string(harness.Body(t, srv, fakeserver.Receiver, "myDeadlocks"))
+	assert.Contains(t, deadlocks, "log_path="+errorLog, "the full capture's my_deadlocks.txt")
+	assert.Contains(t, deadlocks, "status=connect_failed", "the full capture's my_deadlocks.txt")
+
+	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
+	assert.Contains(t, history, eventError("before_outage"), "my_log_history.txt as the server received it")
+	assert.Len(t, deadlockReport.FindAllString(history, -1), 2,
+		"the two transactions of the deadlock before the incident in my_log_history.txt")
+
+	// After the restart the samples measure again on a new connection, so a new run, and
+	// read what was logged since, its values replaced.
+	firstRun, _ := harness.RunOf(harness.BodyOf(t, sent[0]))
+	backRun, backID := harness.RunOf(harness.BodyOf(t, sent[back]))
+	assert.NotEqual(t, firstRun, backRun, "the capture_id of the first sample after the restart")
+	assert.Equal(t, "1", backID, "the sample_id of the first sample after the restart")
+	assert.NotContains(t, harness.BodyOf(t, sent[back]), "agent_on_db_host_by,carried\n",
+		"the first sample after the restart")
+	assert.Contains(t, logged(t, sent[back:]), eventError("after_restart"),
+		"the log_error_lines of the samples after the restart")
+
+	// Every cycle starts on the period's clock, and none is skipped.
+	first := harness.OpenedAt(t, harness.BodyOf(t, sent[0]))
+	for _, sample := range sent {
+		body := harness.BodyOf(t, sample)
+		assert.Zero(t, harness.OpenedAt(t, body).Sub(first)%hostPeriod,
+			"sample %d's start, on the %s clock", sample.Seq, hostPeriod)
+		assert.Regexp(t, harness.NoneSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
+	}
+
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}
+
+func TestM3StopEndsAFullCaptureAndActsOnlyOnItsOwnDatabase(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	db := startDatabase(t, dir, databaseOptions{})
+
+	// The second reply asks for everything at once, each action with an incident time; the
+	// third asks again while that capture runs.
+	opts := serverOptions()
+	opts.FinReplies = []fakeserver.FinReply{
+		{},
+		{
+			Actions: []string{"capture 4242", "capture-db other-db", "capture-db " + targetID, "capture-db " + targetID},
+			Timestamps: []string{"2026-12-09T01-00-00", "2026-12-09T01-00-01", "2026-12-09T01-00-02",
+				"2026-12-09T01-00-03"},
+		},
+		{Actions: []string{"capture-db " + targetID}},
+		{},
+	}
+	srv, server := harness.StartServerForContainers(t, dir, opts)
+	// The full capture runs past the next cycle.
+	config := db.config(t, dir, fromAnotherMachine, period, 3*time.Minute)
+
+	agent := startAgentElsewhere(t, dir, monitorArgs(config, server, srv.APIKey()))
+	agent.WaitForConsole(t, "a full capture of this database has been running since", 4*period)
+
+	// A stop ends the capture early, which sends what it has.
+	signalled := time.Now()
+	res := agent.Stop(t, syscall.SIGTERM)
+	took := time.Since(signalled)
+
+	for _, line := range []string{
+		`Ignored the server's action "capture 4242": this installation monitors the database ` + targetID +
+			", and a process is captured by its application's own installation.",
+		`Ignored the server's action "capture-db other-db": it names another database; this installation monitors ` +
+			targetID + ".",
+		`Ignored the server's action "capture-db ` + targetID + `": the same reply already asked for this capture.`,
+		"The server asked for a full capture of the database " + targetID + ", for the incident at 2026-12-09T01-00-02.",
+	} {
+		assert.Contains(t, res.Console, line, "the console")
+	}
+
+	assert.Less(t, took, 12*time.Second, "time from SIGTERM to exit during a full capture")
+	assert.Equal(t, fullCaptureUploads(), harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+
+	for _, r := range harness.RequestsTo(srv, fakeserver.Receiver) {
+		assert.Equal(t, "2026-12-09T01-00-02", r.Query.Get("ts"), "the ts= of the full capture's %s upload", r.DT)
+	}
+
+	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "mySessions")), " status=cancelled ",
+		"the stopped capture's my_sessions.txt")
+
+	// From another machine the full capture sends no host data, and says why.
+	meta := string(harness.Body(t, srv, fakeserver.Receiver, "myMeta"))
+	assert.NotContains(t, meta, "agent_on_db_host,yes\n", "the full capture's my_metadata.txt")
+	assert.Regexp(t, `(?m)^agent_on_db_host_reason,\w+$`, meta, "the full capture's my_metadata.txt")
+	assert.Contains(t, meta, "host_artifacts,skipped\n", "the full capture's my_metadata.txt")
+
+	left, err := filepath.Glob(filepath.Join(dir, "yc-db-*"))
+	require.NoError(t, err)
+	assert.Empty(t, left, "full capture directories left behind")
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}

@@ -1,11 +1,11 @@
-// Package dbfaults injects faults into a PostgreSQL test server, the events a database
-// capture records: deadlocks, timeouts, errors, sessions and statements that carry values,
-// statements whose values or plans the server logs, a full set of connection slots, and
-// steady load. Every value it sends starts with a
-// prefix made for the run (Prefix), so a test can check that none reaches the yCrash server.
+// Package dbfaults injects faults into a PostgreSQL or MySQL test server, the events a
+// database capture records: deadlocks, lock waits and timeouts, errors, sessions and
+// statements that carry values, statements whose values or plans the server logs, a full
+// set of connection slots, and steady load. Every value it sends starts with a prefix made
+// for the run (Prefix), so a test can check that none reaches the yCrash server.
 //
-// It is for test servers only: it logs FATAL entries, can fill every connection slot, and
-// creates objects of its own, so Open refuses to run unless Options.Disposable is set.
+// It is for test servers only: it logs errors, can fill every connection slot, and creates
+// objects of its own, so Open and OpenMySQL refuse to run unless Options.Disposable is set.
 package dbfaults
 
 import (
@@ -45,6 +45,9 @@ const (
 	waitLimit = 30 * time.Second
 )
 
+var errNotDisposable = errors.New("dbfaults: refusing to run against a server not marked disposable: " +
+	"the injector logs errors, can fill every connection slot and creates objects of its own")
+
 // Target is the server, and a superuser to connect as.
 type Target struct {
 	Host string
@@ -63,12 +66,20 @@ type Options struct {
 	Log io.Writer
 }
 
-// Injector provokes events on one server. Its methods are not safe for concurrent use.
+// Injector provokes events on one PostgreSQL server. Its methods are not safe for
+// concurrent use.
 type Injector struct {
+	recorder
+
 	target Target
-	log    io.Writer
 	admin  *pgx.Conn
+}
+
+// recorder makes the values an injector plants, each starting with a prefix made for the
+// run, and records them and the events the injector causes.
+type recorder struct {
 	prefix string
+	log    io.Writer
 
 	mu      sync.Mutex
 	planted []string
@@ -77,21 +88,14 @@ type Injector struct {
 // Open connects to target as a superuser and creates the injector's objects.
 func Open(ctx context.Context, target Target, opts Options) (*Injector, error) {
 	if !opts.Disposable {
-		return nil, errors.New("dbfaults: refusing to run against a server not marked disposable: " +
-			"the injector logs FATAL entries, can fill every connection slot and creates objects of its own")
+		return nil, errNotDisposable
 	}
 
 	if target.Database == "" {
 		target.Database = "postgres"
 	}
 
-	suffix := make([]byte, 4)
-	_, _ = rand.Read(suffix)
-
-	f := &Injector{target: target, log: opts.Log, prefix: "ycplant-" + hex.EncodeToString(suffix)}
-	if f.log == nil {
-		f.log = io.Discard
-	}
+	f := &Injector{target: target, recorder: newRecorder(opts.Log)}
 
 	admin, err := f.connect(ctx, target.User, target.Password, target.Database)
 	if err != nil {
@@ -139,34 +143,47 @@ func (f *Injector) Close() {
 	}
 }
 
+// newRecorder returns a recorder with a new prefix that logs to log, or nowhere if log is nil.
+func newRecorder(log io.Writer) recorder {
+	if log == nil {
+		log = io.Discard
+	}
+
+	return recorder{prefix: "ycplant-" + randomHex(), log: log}
+}
+
+func randomHex() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+
+	return hex.EncodeToString(b)
+}
+
 // Prefix starts every value the injector plants. Checking for it finds any planted value,
 // whole or in part.
-func (f *Injector) Prefix() string { return f.prefix }
+func (r *recorder) Prefix() string { return r.prefix }
 
 // Planted lists the values the injector has sent so far, in order.
-func (f *Injector) Planted() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (r *recorder) Planted() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 
-	return append([]string(nil), f.planted...)
+	return append([]string(nil), r.planted...)
 }
 
 // plant makes a value for one statement of event, and records it.
-func (f *Injector) plant(event string) string {
-	suffix := make([]byte, 4)
-	_, _ = rand.Read(suffix)
+func (r *recorder) plant(event string) string {
+	value := r.prefix + "-" + event + "-" + randomHex()
 
-	value := f.prefix + "-" + event + "-" + hex.EncodeToString(suffix)
-
-	f.mu.Lock()
-	f.planted = append(f.planted, value)
-	f.mu.Unlock()
+	r.mu.Lock()
+	r.planted = append(r.planted, value)
+	r.mu.Unlock()
 
 	return value
 }
 
-func (f *Injector) logf(format string, args ...any) {
-	fmt.Fprintf(f.log, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
+func (r *recorder) logf(format string, args ...any) {
+	fmt.Fprintf(r.log, "%s %s\n", time.Now().Format(time.RFC3339), fmt.Sprintf(format, args...))
 }
 
 // connect opens a session in the simple protocol, so the server logs each statement as it
@@ -225,11 +242,21 @@ func expectCode(err error, code string) error {
 
 // waitFor checks query, which returns one boolean, until it is true.
 func (f *Injector) waitFor(ctx context.Context, what, query string, args ...any) error {
+	return waitUntil(ctx, what, func() (bool, error) {
+		var done bool
+		err := f.admin.QueryRow(ctx, query, args...).Scan(&done)
+
+		return done, err
+	})
+}
+
+// waitUntil calls check every 100ms until it reports true, for at most waitLimit.
+func waitUntil(ctx context.Context, what string, check func() (bool, error)) error {
 	deadline := time.Now().Add(waitLimit)
 
 	for {
-		var done bool
-		if err := f.admin.QueryRow(ctx, query, args...).Scan(&done); err != nil {
+		done, err := check()
+		if err != nil {
 			return fmt.Errorf("dbfaults: waiting for %s: %w", what, err)
 		}
 
