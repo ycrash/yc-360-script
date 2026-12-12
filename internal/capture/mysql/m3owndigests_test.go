@@ -68,7 +68,10 @@ func TestOwnStatementsFollowTheServersVersionAndVariant(t *testing.T) {
 			statements := ownStatements(tc.facts)
 
 			assert.Subset(t, statements, tc.includes)
-			assert.NotSubset(t, statements, tc.excludes)
+
+			for _, statement := range tc.excludes {
+				assert.NotContains(t, statements, statement)
+			}
 			assert.Equal(t, ownDigestSQL(""), statements[len(statements)-1], "the digest read lists itself")
 
 			for _, statement := range statements {
@@ -271,4 +274,52 @@ func TestSamplerWritesNoOwnDigestsInACycleThatCouldNotConnect(t *testing.T) {
 
 	assert.Contains(t, file, " status=connect_failed ")
 	assert.NotContains(t, file, " source="+m3OwnDigestsSource+" ")
+}
+
+func TestSamplerListsNoOwnDigestsAsUnreadWhereTheRunsThreadIsNotInstrumented(t *testing.T) {
+	conn := newM3HeldConn()
+
+	sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
+
+	sampleAtMinute(t, sampler, 0)
+
+	start := testCycleStart.Add(time.Minute)
+	sampler.Now = func() time.Time {
+		if conn.count("UNIX_TIMESTAMP()") == 2 {
+			return start.Add(time.Minute - dbcore.DeadlineMargin(time.Minute))
+		}
+
+		return start
+	}
+
+	result, file := sampleAtMinute(t, sampler, 1)
+
+	assert.Contains(t, result.BlocksNotRead, "my_metadata_server")
+	assert.NotContains(t, result.BlocksNotRead, m3OwnDigestsSource,
+		"the deadline kept the server block from reading agent_instrumented, so the run's last NO holds")
+	assert.NotContains(t, file, " source="+m3OwnDigestsSource+" ")
+	assert.Empty(t, conn.digestsRead)
+}
+
+func TestSamplerTakesAnUnreadThreadInstrumentationAsYesInANewRun(t *testing.T) {
+	first, second := newM3HeldConn(), newInstrumentedHeldConn()
+	dials := []dialFunc{dialTo(first), dialTo(second)}
+
+	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
+		dial := dials[0]
+		dials = dials[1:]
+
+		return dial(ctx)
+	}, onAnotherMachine)
+
+	sampleAtMinute(t, sampler, 0)
+
+	first.lost = true
+	sampler.Now = clockPastDeadlineAfter(second, "UNIX_TIMESTAMP()", testCycleStart.Add(time.Minute))
+
+	result, _ := sampleAtMinute(t, sampler, 1)
+
+	assert.Contains(t, result.BlocksNotRead, "my_metadata_server")
+	assert.Contains(t, result.BlocksNotRead, m3OwnDigestsSource,
+		"the new run has not read agent_instrumented, and an unknown value counts as YES")
 }

@@ -43,7 +43,7 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 }
 
 // newSampler is NewSampler with dial and inspect in place of Connect and the process
-// table. Besides its blocks' reads, a cycle runs identifySQL and sameHostFactsSQL.
+// table. ownStatements lists every statement a cycle sends.
 func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLister) *Sampler {
 	sameHost := &dbcore.SameHostBlock[Querier, Facts]{
 		Runner:             opts.Runner,

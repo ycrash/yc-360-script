@@ -117,8 +117,8 @@ func skipReason(c MonitorCycle, statement string, instrumented bool) string {
 	return ""
 }
 
-// cycleValue holds a value one block reads for a later block of the same cycle. Another
-// cycle gets the zero value.
+// cycleValue holds a value one block reads for a later block of the same cycle, or of a
+// later cycle of the same run.
 type cycleValue[T any] struct {
 	// run and sampleID identify the cycle: each run has its own state, and a cycle that
 	// could not connect has none.
@@ -131,6 +131,18 @@ type cycleValue[T any] struct {
 // get returns the value set in c, or the zero value where c set none.
 func (v *cycleValue[T]) get(c MonitorCycle) T {
 	if v.run != c.Run || v.sampleID != c.Sample.Index {
+		var zero T
+
+		return zero
+	}
+
+	return v.value
+}
+
+// lastInRun returns the value last set in c's run, or the zero value where the run set
+// none.
+func (v *cycleValue[T]) lastInRun(c MonitorCycle) T {
+	if v.run != c.Run {
 		var zero T
 
 		return zero

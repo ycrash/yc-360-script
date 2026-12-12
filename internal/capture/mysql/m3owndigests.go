@@ -74,9 +74,11 @@ func (*m3OwnDigestsBlock) Info() dbcore.BlockInfo {
 }
 
 // Applies implements dbcore.ConditionalBlock: the block is in the sample where
-// agent_instrumented is YES or empty.
+// agent_instrumented is YES or empty. A cycle whose server block did not run takes the
+// run's last value, so a run whose thread is not instrumented never lists the block in
+// blocks_not_read=.
 func (b *m3OwnDigestsBlock) Applies(c MonitorCycle) bool {
-	instrumented := b.instrumented.get(c)
+	instrumented := b.instrumented.lastInRun(c)
 
 	return instrumented == "" || instrumented == "YES"
 }
