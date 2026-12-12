@@ -636,28 +636,32 @@ QA_CONTAINER_ROOT=/tmp/qa
 
 # agent_container_prepare <container> <agent folder, relative to the scenario> [user]:
 # bin/linux/yc and inputs/ into the container, the agent folder made empty, all of it
-# the user's, and each config readable by the user alone, as the agent requires.
+# the user's (the container's own user without one), and each config readable by that
+# user alone, as the agent requires. It runs as root: docker cp writes files as root, and
+# a container's own user may be another.
 agent_container_prepare() {
     local container=$1 relative=$2 user=${3-}
     if [ ! -x "$YC_LINUX" ]; then
         say "agent_run --container needs bin/linux/yc: set QA_LINUX_YC=yes in pass.sh and run ./run.sh --build"
         exit 2
     fi
+    if [ -z "$user" ]; then
+        user=$(docker exec "$container" id -u):$(docker exec "$container" id -g) || exit 2
+    fi
 
-    docker exec "$container" sh -c "mkdir -p $QA_CONTAINER_ROOT && rm -rf $QA_CONTAINER_ROOT/inputs $QA_CONTAINER_ROOT/$relative &&
+    docker exec -u 0 "$container" sh -c "mkdir -p $QA_CONTAINER_ROOT && rm -rf $QA_CONTAINER_ROOT/inputs $QA_CONTAINER_ROOT/$relative &&
         mkdir -p $QA_CONTAINER_ROOT/$relative" || exit 2
     docker cp "$YC_LINUX" "$container:$QA_CONTAINER_ROOT/yc" >/dev/null || exit 2
     if [ -d "$INPUTS" ]; then
         docker cp "$INPUTS" "$container:$QA_CONTAINER_ROOT/inputs" >/dev/null || exit 2
     fi
-    docker exec "$container" sh -c "chmod 755 $QA_CONTAINER_ROOT $QA_CONTAINER_ROOT/yc &&
-        find $QA_CONTAINER_ROOT -name '*.yaml' -exec chmod 600 {} + &&
-        if [ -n '$user' ]; then chown -R '$user' $QA_CONTAINER_ROOT; fi" || exit 2
+    docker exec -u 0 "$container" sh -c "chmod 755 $QA_CONTAINER_ROOT $QA_CONTAINER_ROOT/yc &&
+        find $QA_CONTAINER_ROOT -name '*.yaml' -exec chmod 600 {} + && chown -R '$user' $QA_CONTAINER_ROOT" || exit 2
 }
 
 # agent_container_signal <signal>: to the agent agent_run --container started.
 agent_container_signal() {
-    docker exec "$AGENT_CONTAINER" sh -c "kill -$1 \$(cat $QA_CONTAINER_ROOT/agent.pid)" 2>/dev/null
+    docker exec -u 0 "$AGENT_CONTAINER" sh -c "kill -$1 \$(cat $QA_CONTAINER_ROOT/agent.pid)" 2>/dev/null
 }
 
 # ----------------------------------------------------- per-kind helpers and the pass ---
