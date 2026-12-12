@@ -82,21 +82,32 @@ const (
 	containerBin    = "/tmp/yc"
 )
 
-// StartInContainer starts the Linux build of yc inside a running container, as root
-// unless c.User names another account, as an agent on the database's host runs. The files in c.Dir are copied into the
-// run's directory there first, so c.Args can name them; once yc has exited, the run's
-// directory is copied back into c.Dir. The console streams to c.Dir/console.log.
+// StartInContainer starts the Linux build of yc inside a running container, as the
+// account the container runs as unless c.User names another, as an agent on the
+// database's host runs. The files in c.Dir are copied into the run's directory there
+// first, so c.Args can name them; once yc has exited, the run's directory is copied back
+// into c.Dir. The console streams to c.Dir/console.log.
 func StartInContainer(t *testing.T, container string, c Command) *Agent {
 	t.Helper()
 
+	owner := c.User
+	if owner == "" {
+		out, err := exec.Command("docker", "exec", container, "sh", "-c", "echo $(id -u):$(id -g)").CombinedOutput()
+		if err != nil {
+			t.Fatalf("reading %s's account: %v\n%s", container, err, out)
+		}
+
+		owner = strings.TrimSpace(string(out))
+	}
+
+	// docker cp writes its files as root, and a container's own account may be another, so
+	// the files are prepared as root and given to the account yc runs as.
 	steps := [][]string{
-		{"docker", "exec", container, "rm", "-rf", ContainerRunDir},
+		{"docker", "exec", "-u", "0", container, "rm", "-rf", ContainerRunDir},
 		{"docker", "cp", c.Bin, container + ":" + containerBin},
 		{"docker", "cp", c.Dir + "/.", container + ":" + ContainerRunDir},
-		{"docker", "exec", container, "chmod", "755", containerBin},
-	}
-	if c.User != "" {
-		steps = append(steps, []string{"docker", "exec", container, "chown", "-R", c.User, ContainerRunDir})
+		{"docker", "exec", "-u", "0", container, "chmod", "755", containerBin},
+		{"docker", "exec", "-u", "0", container, "chown", "-R", owner, ContainerRunDir},
 	}
 
 	for _, step := range steps {
@@ -261,7 +272,7 @@ func (a *Agent) signal(sig syscall.Signal) error {
 		return a.cmd.Process.Signal(sig)
 	}
 
-	out, err := exec.Command("docker", "exec", a.container, "sh", "-c",
+	out, err := exec.Command("docker", "exec", "-u", "0", a.container, "sh", "-c",
 		fmt.Sprintf("kill -%d $(cat %s/yc.pid)", int(sig), ContainerRunDir)).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, out)

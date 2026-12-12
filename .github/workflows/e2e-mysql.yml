@@ -1,11 +1,11 @@
 name: End-to-end (MySQL)
 
-# The built yc run against MySQL under -m3 as a user runs it, from another machine
-# and on the database's own (inside its container), against the fake yCrash
-# server. Each test starts a MySQL container, so the job runs on a plain runner: a
-# job inside a container has no Docker socket. It runs when something a database
-# capture goes through changes, and on request. A failed test keeps its files
-# under yc-e2e in the temporary directory.
+# The built yc run against MySQL, Percona Server and MariaDB under -m3 as a user
+# runs it, from another machine and on the database's own (inside its container),
+# against the fake yCrash server. Each test starts its servers in containers, so
+# the job runs on a plain runner: a job inside a container has no Docker socket.
+# It runs when something a database capture goes through changes, and on request.
+# A failed test keeps its files under yc-e2e in the temporary directory.
 
 on:
   push:
@@ -25,6 +25,7 @@ on:
       - 'cmd/yc/**'
       - 'test/e2e/harness/**'
       - 'test/e2e/mysql/**'
+      - 'docs/mysql-capture.md'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/e2e-mysql.yml'
@@ -45,6 +46,7 @@ on:
       - 'cmd/yc/**'
       - 'test/e2e/harness/**'
       - 'test/e2e/mysql/**'
+      - 'docs/mysql-capture.md'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/e2e-mysql.yml'
@@ -69,10 +71,12 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
+      # Most of a test's time is spent waiting for M3 cycles, so more tests run at once
+      # than the runner has processors.
       - name: Run the end-to-end tests
         env:
           TMPDIR: ${{ runner.temp }}
-        run: go test -tags e2e -timeout 30m -buildvcs=false -v ./test/e2e/mysql/...
+        run: go test -tags e2e -timeout 60m -parallel 8 -buildvcs=false -v ./test/e2e/mysql/...
 
       - name: Keep the failed tests' files
         if: failure()

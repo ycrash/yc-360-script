@@ -29,16 +29,21 @@ func eventErrorLine(name string) string {
 }
 
 // hostUploads is what a full capture on the database's host sends to /ycrash-receiver
-// besides fullCaptureUploads: the host's files. The image has no ps and no sysctl, so
-// neither the process list nor the kernel's settings is sent.
-func hostUploads() map[string]int {
+// besides fullCaptureUploads: the host's files, and the data types in more. MySQL's
+// images have no ps and no sysctl, so neither the process list nor the kernel's settings
+// is sent.
+func hostUploads(more ...string) map[string]int {
 	want := fullCaptureUploads()
-	for _, dt := range []string{"top", "vmstat", "ns", "df", "dmesg"} {
+	for _, dt := range append([]string{"top", "vmstat", "ns", "df", "dmesg"}, more...) {
 		want[dt] = 1
 	}
 
 	return want
 }
+
+// processListUploads are the data types a full capture on the database's host adds where
+// the image has ps and sysctl, as Percona Server's and MariaDB's do.
+var processListUploads = []string{"ps", "kernel"}
 
 // deadlockTransaction finds each transaction of a deadlock report as the server logs it at
 // the default verbosity, its statement with its values replaced.

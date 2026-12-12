@@ -24,7 +24,7 @@ go test -race -timeout 30m -buildvcs=false ./...      # what CI runs
 go test -tags e2e -timeout 40m ./test/e2e/application/...   # a Java program; needs a JDK (JAVA_HOME)
 go test -tags e2e -timeout 20m ./test/e2e/deployment/...    # JVMs in Temurin containers; needs Docker
 go test -tags e2e -timeout 30m ./test/e2e/postgres/...      # PostgreSQL 18 in containers; needs Docker
-go test -tags e2e -timeout 30m ./test/e2e/mysql/...         # MySQL 8.4 in containers, under -m3; needs Docker
+go test -tags e2e -timeout 60m ./test/e2e/mysql/...         # MySQL, Percona Server and MariaDB in containers, under -m3; needs Docker
 
 # Lint (golangci-lint v2, config in .golangci.yml; CI uses `latest`)
 golangci-lint run ./...
