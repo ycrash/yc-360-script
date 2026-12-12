@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"strconv"
+	"strings"
 
 	"yc-agent/internal/capture/dbcore"
 )
@@ -113,12 +114,14 @@ func (b *m3DigestTextsBlock) Read(_ context.Context, c MonitorCycle, body io.Wri
 
 	for i, digest := range pending {
 		text, n := redactStatement(digest.text)
-		redacted += n
 
 		if digest.cut {
+			text, n = redactCutText(digest.text)
 			text += "..."
 			textCut++
 		}
+
+		redacted += n
 
 		rows[i] = []string{digest.schemaName, digest.digest, text}
 		b.sent = append(b.sent, digest.key())
@@ -133,6 +136,54 @@ func (b *m3DigestTextsBlock) Read(_ context.Context, c MonitorCycle, body io.Wri
 	}
 
 	return header, dbcore.WriteRows(body, m3DigestTextColumns, rows)
+}
+
+// redactCutText is redactStatement for a text the read cut: a backtick name or hint the
+// cut left open is closed while the rule reads it, so it is kept, not read as a value.
+func redactCutText(text string) (string, int) {
+	closing := closingAtEnd(text)
+	redacted, n := redactStatement(text + closing)
+
+	return strings.TrimSuffix(redacted, closing), n
+}
+
+// closingAtEnd returns what closes the backtick name and the block comment text ends
+// inside, empty where it ends inside neither. A digest text holds no string.
+func closingAtEnd(text string) string {
+	comment := false
+
+	for i := 0; i < len(text); {
+		switch {
+		case text[i] == '`':
+			n, closed := quotedSpan(text[i:], '`', false)
+			if !closed && comment {
+				return "`*/"
+			}
+
+			if !closed {
+				return "`"
+			}
+
+			i += n
+
+		case comment && strings.HasPrefix(text[i:], "*/"):
+			comment = false
+			i += 2
+
+		case !comment && strings.HasPrefix(text[i:], "/*"):
+			comment = true
+			i += 2
+
+		default:
+			i++
+		}
+	}
+
+	if comment {
+		return "*/"
+	}
+
+	return ""
 }
 
 // Uploaded implements dbcore.UploadListener: a 200 acknowledges the texts sent.

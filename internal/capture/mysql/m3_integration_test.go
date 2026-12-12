@@ -758,7 +758,7 @@ func TestMatrixSamplerSendsEachDigestTextUntilAnUploadOfItIsAnswered200(t *testi
 		conditions[i] = fmt.Sprintf("id = %d", i)
 	}
 
-	long := "SELECT SLEEP(1) AS yc_m3_cut_text FROM yc_app.orders WHERE " + strings.Join(conditions, " OR ") + " LIMIT 1"
+	long := "SELECT SLEEP(1) AS yc_m3_cut_in_name FROM yc_app.orders WHERE " + strings.Join(conditions, " OR ") + " LIMIT 1"
 
 	for _, server := range selectedServers(t) {
 		t.Run(server.service, func(t *testing.T) {
@@ -794,6 +794,7 @@ func TestMatrixSamplerSendsEachDigestTextUntilAnUploadOfItIsAnswered200(t *testi
 			require.NoError(t, root.QueryRow(`SELECT DIGEST_TEXT FROM performance_schema.events_statements_summary_by_digest
  WHERE DIGEST = ?`, digest).Scan(&whole))
 			require.Greater(t, len(whole), 1000)
+			require.Equal(t, 1, strings.Count(string([]rune(whole)[:1000]), "`")%2, "the cut falls inside a name")
 
 			var written string
 			for _, row := range texts.rows() {
@@ -804,14 +805,24 @@ func TestMatrixSamplerSendsEachDigestTextUntilAnUploadOfItIsAnswered200(t *testi
 
 			assert.Equal(t, string([]rune(whole)[:1000])+"...", written, "the read's 1,000 characters and three dots")
 
-			sampler.Uploaded(first, true)
+			sampler.Uploaded(first, false)
+			file.Reset()
 
-			second := sampleMatrix(t, sampler)
-			if !strings.Contains(second, " source="+digestTextSource+" ") {
+			second, err := sampler.Sample(ctx, time.Now(), 0, &file, nil)
+			require.NoError(t, err)
+
+			listed = digestKeys(blockOf(t, file.String(), m3DigestsSource))
+			assert.Subset(t, digestKeys(blockOf(t, file.String(), digestTextSource)), digestKeys(texts),
+				"an upload not answered 200 acknowledges nothing")
+
+			sampler.Uploaded(second, true)
+
+			third := sampleMatrix(t, sampler)
+			if !strings.Contains(third, " source="+digestTextSource+" ") {
 				return
 			}
 
-			for _, key := range digestKeys(blockOf(t, second, digestTextSource)) {
+			for _, key := range digestKeys(blockOf(t, third, digestTextSource)) {
 				assert.NotContains(t, listed, key, "a text acknowledged in the run is not sent again")
 			}
 		})

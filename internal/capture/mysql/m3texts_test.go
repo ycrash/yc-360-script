@@ -178,6 +178,57 @@ func TestSamplerSendsEveryDigestTextAgainInANewRun(t *testing.T) {
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
 }
 
+func TestSamplerWritesNoDigestTextOfAnEarlierRun(t *testing.T) {
+	first, second := newM3HeldConn(), newM3HeldConn()
+	dials := []dialFunc{dialTo(first), dialTo(second)}
+
+	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
+		dial := dials[0]
+		dials = dials[1:]
+
+		return dial(ctx)
+	}, onAnotherMachine)
+
+	_, file := sampleMinute(t, sampler, 0)
+	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
+
+	first.lost = true
+	later := testCycleStart.Add(time.Minute)
+	sampler.Now = clockPastDeadlineAfter(second, "WHERE DIGEST IS NULL", later)
+
+	result, file := sampleOnce(t, sampler, later)
+
+	assert.Contains(t, file, "# sample_id=1 source=", "the new run's first sample, as the old run's was")
+	assert.Contains(t, result.BlocksNotRead, m3DigestsSource)
+	assert.NotContains(t, file, " source="+digestTextSource+" ", "the old run's list is not this cycle's")
+}
+
+func TestSamplerAcknowledgesNothingWhenTheUploadIsAnsweredAfterItsRunEnded(t *testing.T) {
+	first, second := newM3HeldConn(), newM3HeldConn()
+	dials := []dialFunc{
+		func(context.Context) (Querier, dbcore.Closer, error) {
+			return connectionClosingQuerier{fakeHeldConn: first, at: "REPLICA STATUS"}, first, nil
+		},
+		dialTo(second),
+	}
+
+	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
+		dial := dials[0]
+		dials = dials[1:]
+
+		return dial(ctx)
+	}, onAnotherMachine)
+
+	result, file := sampleMinute(t, sampler, 0)
+	assert.Equal(t, StatusConnectionLost, result.Status)
+	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
+
+	sampler.Uploaded(result, true)
+
+	_, file = sampleMinute(t, sampler, 1)
+	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
+}
+
 func TestSamplerAcknowledgesNoDigestTextOfAnOlderSample(t *testing.T) {
 	sampler := testSamplerWith(dialTo(newM3HeldConn()), onAnotherMachine)
 
@@ -238,23 +289,44 @@ func TestSamplerWritesDigestTextsAsTheRedactionRuleLeavesThem(t *testing.T) {
 }
 
 func TestSamplerEndsATextTheReadCutWithThreeDots(t *testing.T) {
-	cut := "SELECT `id` FROM `yc_app` . `orders` WHERE " + strings.Repeat("`id` = ? OR ", 80)
-	cut = cut[:1000]
+	ors := "SELECT `id` FROM `yc_app` . `orders` WHERE " + strings.Repeat("`id` = ? OR ", 80)
+	hint := "SELECT /*+ MAX_EXECUTION_TIME (?) SET_VAR ( `sort_buffer_size` = ? ) */ `id` FROM `orders`"
 
+	for _, tt := range []struct {
+		name string
+		cut  string
+	}{
+		{name: "at a space", cut: ors[:strings.LastIndex(ors[:1000], " ")+1]},
+		{name: "inside a name", cut: ors[:strings.LastIndex(ors[:1000], "`id")+2]},
+		{name: "inside a hint", cut: hint[:strings.Index(hint, "SET_VAR")+3]},
+		{name: "inside a name inside a hint", cut: hint[:strings.Index(hint, "sort_buffer")+4]},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := newM3HeldConn()
+			conn.override("WHERE DIGEST IS NOT NULL", digestList(
+				listedDigest{schemaName: "yc_app", digest: selectDigest, text: tt.cut, cut: true},
+			))
+
+			_, file := sampleOnce(t, testSamplerWith(dialTo(conn), onAnotherMachine), testCycleStart)
+
+			block := blockOf(t, file, digestTextSource)
+			assert.Equal(t, []string{tt.cut + "..."}, block.column("digest_text"), "a name or hint cut short holds no value")
+			assert.Contains(t, block.line, " redacted=0 text_cut=1 ts=")
+		})
+	}
+}
+
+func TestSamplerAddsNoMarkToATextTheServerCut(t *testing.T) {
 	unmarked := "SELECT " + strings.Repeat("`a_long_column_name` , ", 42)
 
 	conn := newM3HeldConn()
-	conn.override("WHERE DIGEST IS NOT NULL", digestList(
-		listedDigest{schemaName: "yc_app", digest: selectDigest, text: cut, cut: true},
-		listedDigest{schemaName: "yc_app", digest: updateDigest, text: unmarked},
-	))
+	conn.override("WHERE DIGEST IS NOT NULL", digestList(listedDigest{schemaName: "yc_app", digest: updateDigest, text: unmarked}))
 
 	_, file := sampleOnce(t, testSamplerWith(dialTo(conn), onAnotherMachine), testCycleStart)
 
 	block := blockOf(t, file, digestTextSource)
-	assert.Equal(t, []string{cut + "...", unmarked}, block.column("digest_text"),
-		"a text the server cut carries no mark, and the block adds none")
-	assert.Contains(t, block.line, " redacted=0 text_cut=1 ts=")
+	assert.Equal(t, []string{unmarked}, block.column("digest_text"))
+	assert.Contains(t, block.line, " redacted=0 ts=")
 }
 
 func TestSamplerWritesTheDigestTextsAfterTheDeadlinePassed(t *testing.T) {
