@@ -52,6 +52,7 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 		FullCaptureStarted: opts.FullCaptureStarted,
 	}
 	directories := &dbcore.VolumeDirectories{}
+	digests := &m3DigestList{}
 
 	return &Sampler{
 		Monitor:  newMonitor(t, dial),
@@ -72,7 +73,8 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 			m3HealthCheckBlock(),
 			m3ThreadsByApplicationBlock(),
 			m3DigestOverflowBlock(),
-			m3DigestsBlock(),
+			m3DigestsBlock(digests),
+			&m3DigestTextsBlock{list: digests},
 			m3ReplicaStatusBlock{},
 			&dbcore.HostVolumesBlock[Querier, Facts]{SameHost: sameHost, Directories: directories},
 		},

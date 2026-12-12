@@ -29,6 +29,9 @@ type m3QueryBlock struct {
 
 	// fields come first on the sample line, whatever the read's outcome.
 	fields []dbcore.HeaderField
+
+	// onRead, unless nil, is given the whole result of a read that succeeded.
+	onRead func(c MonitorCycle, res result)
 }
 
 // Info implements dbcore.SampleBlock.
@@ -74,6 +77,10 @@ func (b m3QueryBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) 
 		var unavailable []string
 
 		rows, unavailable = pickColumns(res, b.columns)
+
+		if b.onRead != nil {
+			b.onRead(c, res)
+		}
 
 		if b.counted {
 			header.Fields = append(header.Fields, kv(rowsTotalColumn, strconv.FormatInt(res.total, 10)))

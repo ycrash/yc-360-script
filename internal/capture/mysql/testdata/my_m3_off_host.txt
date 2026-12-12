@@ -91,6 +91,11 @@ schema_name,digest,count_star,sum_timer_wait,first_seen
 inventory,44e35cee979ba420eb49a8471f852bbe15b403c89742704817dfbaace0d99dbb,3100221,297621216000000,2026-10-30 02:12:44.118203
 inventory,5344299ac677f3f400b670e8ad658b55519f1eca1283a638be4f85389ef979bf,1400552,30812144000000,2026-10-30 02:12:09.550911
 # capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
+# sample_id=1 source=events_statements_summary_by_digest_text start_ts= end_ts= duration_ms= status=OK rows=2 truncated=false scope=cluster redacted=0 ts=2026-11-16T09:12:00.000Z
+schema_name,digest,digest_text
+inventory,44e35cee979ba420eb49a8471f852bbe15b403c89742704817dfbaace0d99dbb,"SELECT `sku` , `qty` FROM `stock` WHERE `warehouse_id` = ? AND `sku` IN (...)"
+inventory,5344299ac677f3f400b670e8ad658b55519f1eca1283a638be4f85389ef979bf,UPDATE `stock` SET `qty` = `qty` - ? WHERE `sku` = ?
+# capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=mysql engine_version=8.4.13 v=1 format=csv db=orders_db
 # sample_id=1 source=replica_status start_ts=2026-11-16T09:12:00.060Z end_ts=2026-11-16T09:12:00.062Z duration_ms=2 status=OK rows=0 truncated=false scope=cluster replication_covered=async ts=2026-11-16T09:12:00.000Z
 Channel_Name,Seconds_Behind_Source,Replica_IO_Running,Replica_SQL_Running,Last_IO_Errno,Last_SQL_Errno
 # engine=mysql source=my_m3 v=1 format=csv scope=cluster db=orders_db status=complete samples_expected=1 samples_written=1 cycles_skipped=0 ts=2026-11-16T09:12:00.064Z

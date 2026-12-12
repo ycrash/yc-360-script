@@ -1,7 +1,10 @@
 package mysql
 
+// m3DigestsSource is the digest block's source=, and the key its refusal is remembered by.
+const m3DigestsSource = "events_statements_summary_by_digest"
+
 // m3DigestsSQL reads the 500 statement digests with the most time, and how many there
-// were. The block does not write the text it also selects, nor whether it was cut.
+// were. Its text, cut at 1,000 characters, and whether it was cut go to the text block.
 const m3DigestsSQL = `SELECT SCHEMA_NAME    AS schema_name,
        DIGEST         AS digest,
        COUNT_STAR     AS count_star,
@@ -21,13 +24,15 @@ const m3DigestOverflowSQL = `SELECT COUNT_STAR AS count_star, SUM_TIMER_WAIT AS 
   FROM performance_schema.events_statements_summary_by_digest
  WHERE DIGEST IS NULL`
 
-func m3DigestsBlock() m3QueryBlock {
+// m3DigestsBlock reads the digest list, and keeps its texts in list for the text block.
+func m3DigestsBlock(list *m3DigestList) m3QueryBlock {
 	return m3QueryBlock{
-		source:       "events_statements_summary_by_digest",
+		source:       m3DigestsSource,
 		query:        m3DigestsSQL,
 		columns:      []string{"schema_name", "digest", "count_star", "sum_timer_wait", "first_seen"},
 		counted:      true,
 		instrumented: true,
+		onRead:       list.keep,
 	}
 }
 

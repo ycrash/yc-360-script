@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/csv"
 	"fmt"
 	"net"
 	"strconv"
@@ -286,74 +285,11 @@ func createMonitoringUser(t *testing.T, root *sql.DB) matrixRole {
 	return user
 }
 
-// sampleBlock is one block of an M3 sample: its sample line, and its body's CSV
-// records, the column line first.
-type sampleBlock struct {
-	line    string
-	records [][]string
-}
-
-func blockOf(t *testing.T, file, source string) sampleBlock {
-	t.Helper()
-
-	lines := strings.Split(file, "\n")
-
-	for i, line := range lines {
-		if !strings.HasPrefix(line, "# sample_id=") || !strings.Contains(line, " source="+source+" ") {
-			continue
-		}
-
-		end := i + 1
-		for end < len(lines) && lines[end] != "" && !strings.HasPrefix(lines[end], "# ") {
-			end++
-		}
-
-		reader := csv.NewReader(strings.NewReader(strings.Join(lines[i+1:end], "\n")))
-		reader.FieldsPerRecord = -1
-
-		records, err := reader.ReadAll()
-		require.NoError(t, err, "the %s block's body", source)
-		require.NotEmpty(t, records, "the %s block has a column line", source)
-
-		return sampleBlock{line: line, records: records}
-	}
-
-	t.Fatalf("no %s block in:\n%s", source, file)
-
-	return sampleBlock{}
-}
-
-// rows are the block's records under its column names.
-func (b sampleBlock) rows() []map[string]string {
-	var rows []map[string]string
-
-	for _, record := range b.records[1:] {
-		row := map[string]string{}
-		for i, column := range b.records[0] {
-			row[column] = record[i]
-		}
-
-		rows = append(rows, row)
-	}
-
-	return rows
-}
-
 // values are a key,value block's values by key.
 func (b sampleBlock) values() map[string]string {
 	values := map[string]string{}
 	for _, record := range b.records[1:] {
 		values[record[0]] = record[1]
-	}
-
-	return values
-}
-
-// column is the named column of every row.
-func (b sampleBlock) column(name string) []string {
-	var values []string
-	for _, row := range b.rows() {
-		values = append(values, row[name])
 	}
 
 	return values
@@ -801,6 +737,82 @@ func TestMatrixSamplerCountsAnActiveSessionAsUnknownUntilTheWaitConsumerIsOn(t *
 				assert.Equal(t, "1", counts["active"], "the sleeping session")
 				assert.Equal(t, tt.cpu, counts["w_cpu"], "events_waits_current %s", tt.enabled)
 				assert.Equal(t, tt.unknown, counts["w_unknown"], "events_waits_current %s", tt.enabled)
+			}
+		})
+	}
+}
+
+// digestKeys are the schema_name/digest keys of a digest or digest text block's rows.
+func digestKeys(block sampleBlock) []string {
+	var keys []string
+	for _, row := range block.rows() {
+		keys = append(keys, row["schema_name"]+"/"+row["digest"])
+	}
+
+	return keys
+}
+
+func TestMatrixSamplerSendsEachDigestTextUntilAnUploadOfItIsAnswered200(t *testing.T) {
+	conditions := make([]string, 400)
+	for i := range conditions {
+		conditions[i] = fmt.Sprintf("id = %d", i)
+	}
+
+	long := "SELECT SLEEP(1) AS yc_m3_cut_text FROM yc_app.orders WHERE " + strings.Join(conditions, " OR ") + " LIMIT 1"
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			ctx := context.Background()
+			root := rootDB(t, server)
+
+			var digest string
+			require.NoError(t, root.QueryRow("SELECT STATEMENT_DIGEST(?)", long).Scan(&digest))
+
+			rows, err := root.QueryContext(ctx, long)
+			require.NoError(t, err)
+
+			for rows.Next() {
+			}
+
+			require.NoError(t, rows.Close())
+
+			sampler := NewSampler(matrixTarget(server, matrixRoles[1]), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			var file bytes.Buffer
+
+			first, err := sampler.Sample(ctx, time.Now(), 0, &file, nil)
+			require.NoError(t, err)
+
+			listed := digestKeys(blockOf(t, file.String(), m3DigestsSource))
+			texts := blockOf(t, file.String(), digestTextSource)
+
+			assert.Equal(t, listed, digestKeys(texts), "the first cycle sends the text of every listed digest")
+			assert.Regexp(t, ` redacted=\d+ text_cut=[1-9]\d* ts=`, texts.line)
+
+			var whole string
+			require.NoError(t, root.QueryRow(`SELECT DIGEST_TEXT FROM performance_schema.events_statements_summary_by_digest
+ WHERE DIGEST = ?`, digest).Scan(&whole))
+			require.Greater(t, len(whole), 1000)
+
+			var written string
+			for _, row := range texts.rows() {
+				if row["digest"] == digest {
+					written = row["digest_text"]
+				}
+			}
+
+			assert.Equal(t, string([]rune(whole)[:1000])+"...", written, "the read's 1,000 characters and three dots")
+
+			sampler.Uploaded(first, true)
+
+			second := sampleMatrix(t, sampler)
+			if !strings.Contains(second, " source="+digestTextSource+" ") {
+				return
+			}
+
+			for _, key := range digestKeys(blockOf(t, second, digestTextSource)) {
+				assert.NotContains(t, listed, key, "a text acknowledged in the run is not sent again")
 			}
 		})
 	}

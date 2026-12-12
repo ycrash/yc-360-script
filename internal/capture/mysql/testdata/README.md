@@ -585,7 +585,13 @@ order - and compares each file with its golden. No server is needed.
   `host_volumes`' data directory, cleaned of its last `/`, and the binary
   log's directory, both from `my_metadata_server`. A query block writes the
   columns it names, taken from the result by name, and only those: the digest
-  list reads each text and whether it was cut, and writes neither.
+  list reads each text and whether it was cut, and writes neither. The texts
+  follow, in `events_statements_summary_by_digest_text`, with no times since
+  it sends no statement: in a run's first cycle every listed digest's, here
+  both, the example's sample 42 having one left, redacted by the full
+  capture's statement rule and counted as `redacted=`; a text the read cut
+  would end with `...` and be counted as `text_cut=`. A cycle that owes no
+  text has no such block.
 - `my_m3_off_host.txt` - the same cycle on another machine: `no`,
   `no_server_process`, the runner's `runner_load1` and `agent_cpu_pct` in place
   of host data, eleven rows, and no `host_volumes`.
@@ -594,7 +600,8 @@ order - and compares each file with its golden. No server is needed.
   and `host_volumes` measures the directories `my_metadata_server` last named.
 - `my_m3_performance_schema_off.txt` - the cycle with `performance_schema`
   off: the six blocks that read a table its instruments fill say `status=OK
-  rows=0 reason=performance_schema_off` with no times and no read;
+  rows=0 reason=performance_schema_off` with no times and no read, and so
+  does the text block;
   `agent_instrumented`, the four consumers and the monitoring user's session
   count are empty, their statements not sent; `global_status`,
   `innodb_metrics` and `replica_status` are read.
@@ -602,7 +609,8 @@ order - and compares each file with its golden. No server is needed.
   cycles of one run as a user with no grants, refused as MySQL refuses one
   (1142, or 1227 for `PROCESS` and the replica's status). In the first, each
   refused read says `status=OK rows=0 reason=permission_denied` with the
-  statement's times and `error=`; `my_metadata_server` writes its variables
+  statement's times and `error=`, and the text block the digest list's
+  reason, with neither; `my_metadata_server` writes its variables
   and `reason=permission_denied` with the first refusal's `error=`, its two
   refused keys empty. In the later cycle the refused statements are not sent:
   the same blocks have no times and no `error=`, and the variables and
