@@ -175,6 +175,12 @@ func (b *m3LogBlock) readFields(r *logReadResult, size int) []dbcore.HeaderField
 // reasonFields returns the keys of a block that found no log to read. It has no matched=,
 // so that nothing reads it as a log without errors.
 func (b *m3LogBlock) reasonFields(e *logUnavailableError) []dbcore.HeaderField {
+	return append(unavailableLogFields(e, b.tail.path), kv("bytes", "0"))
+}
+
+// unavailableLogFields returns the keys that say why the log at path, if the settings give
+// one, cannot be read.
+func unavailableLogFields(e *logUnavailableError, path string) []dbcore.HeaderField {
 	access := LogAccessNone
 	if e.reason == logReasonSettingsUnread {
 		access = LogAccessUnknown
@@ -186,11 +192,11 @@ func (b *m3LogBlock) reasonFields(e *logUnavailableError) []dbcore.HeaderField {
 		fields = append(fields, kv("log_open_error", e.openError))
 	}
 
-	if b.tail.path != "" {
-		fields = append(fields, kv("log_path", b.tail.path))
+	if path != "" {
+		fields = append(fields, kv("log_path", path))
 	}
 
-	return append(fields, kv("bytes", "0"))
+	return fields
 }
 
 // errorLogTail reads the error log from one cycle to the next.
@@ -283,19 +289,12 @@ func (t *errorLogTail) open(s errorLogSettings) error {
 		return nil
 	}
 
-	file, err := os.Open(path)
-	if err != nil {
-		return &logUnavailableError{reason: logReasonUnreadable, openError: openErrorClass(err)}
+	file, size, unavailable := openLogFile(path)
+	if unavailable != nil {
+		return unavailable
 	}
 
-	info, err := file.Stat()
-	if err != nil {
-		file.Close()
-
-		return &logUnavailableError{reason: logReasonUnreadable, openError: openErrorClass(err)}
-	}
-
-	t.setFile(file, info.Size())
+	t.setFile(file, size)
 
 	return nil
 }

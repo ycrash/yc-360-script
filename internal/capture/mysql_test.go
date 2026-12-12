@@ -16,7 +16,9 @@ func TestEveryMySQLArtifactHasADataType(t *testing.T) {
 
 	seen := map[string]bool{}
 
-	for _, collector := range mysql.Collectors(metadata, "all", time.Second, time.Minute, 5*time.Minute) {
+	collectors := mysql.WithLogHistory(mysql.Collectors(metadata, "all", time.Second, time.Minute, 5*time.Minute), time.Now())
+
+	for _, collector := range collectors {
 		artifact := collector.Artifact()
 
 		dt := mySampledDataType(artifact)
@@ -27,7 +29,8 @@ func TestEveryMySQLArtifactHasADataType(t *testing.T) {
 		seen[dt] = true
 	}
 
-	assert.Len(t, seen, 16, "the sixteen files of spec §7")
+	assert.Len(t, seen, 17, "the sixteen sampled files and the log history")
+	assert.True(t, seen["myLogHistory"])
 }
 
 func TestMySQLFrequencyFloorIsTheStatementTimeout(t *testing.T) {

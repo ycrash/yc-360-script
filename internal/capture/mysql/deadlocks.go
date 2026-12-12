@@ -64,6 +64,10 @@ type Deadlocks struct {
 	// m3Settings are the error log's settings the M3 cycles last read, used only where
 	// the connection was refused.
 	m3Settings errorLogSettings
+
+	// start, where the log history runs first, is the file it read and where it ended: the
+	// tail reads on from there.
+	start *logStart
 }
 
 // SetLastKnown gives the tail the error log's settings the M3 cycles last read.
@@ -89,6 +93,8 @@ func (d *Deadlocks) Artifact() Artifact {
 }
 
 func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s SampleContext) error {
+	d.takeHistoryFile()
+
 	switch {
 	case q == nil:
 		// No connection: the path the cycles' settings give is tried at each sample
@@ -112,6 +118,8 @@ func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s Sample
 
 // WriteClosing drains the log, including any open report, and closes it.
 func (d *Deadlocks) WriteClosing(w io.Writer, s SampleContext) error {
+	d.takeHistoryFile()
+
 	if d.file == nil {
 		return nil
 	}
@@ -145,7 +153,21 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 	d.printAll = values["innodb_print_all_deadlocks"]
 	d.verbosity = values["log_error_verbosity"]
 
-	d.open(resolveErrorLog(values["log_error"], values["datadir"]))
+	if d.file == nil {
+		d.open(resolveErrorLog(values["log_error"], values["datadir"]))
+	}
+}
+
+// takeHistoryFile makes the file the log history read the tail's, read on from where the
+// history ended. The tail then follows a rotation from there.
+func (d *Deadlocks) takeHistoryFile() {
+	if d.start == nil || d.start.file == nil {
+		return
+	}
+
+	d.file, d.path, d.offset = d.start.file, d.start.path, d.start.offset
+	d.firstBytes, _ = readFirstBytes(d.file, d.offset)
+	d.start.file = nil
 }
 
 // open opens the log at path at its end, or records why it cannot: reason where the

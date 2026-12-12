@@ -126,8 +126,8 @@ var engineCases = []engineCase{
 
 		fullCaptureUploads: []string{
 			"meta", "myBufferPool", "myCapacity", "myDeadlocks", "myErrors", "myExplain", "myLockWaits",
-			"myMemory", "myMeta", "myPreparedStatements", "myReplication", "mySessions", "mySettings",
-			"mySlowQueries", "myStorage", "myTableStats", "myTimeouts",
+			"myLogHistory", "myMemory", "myMeta", "myPreparedStatements", "myReplication", "mySessions",
+			"mySettings", "mySlowQueries", "myStorage", "myTableStats", "myTimeouts",
 		},
 		fullCaptureFiles: []string{"meta-info.txt", "my_metadata.txt", "my_sessions.txt"},
 	},

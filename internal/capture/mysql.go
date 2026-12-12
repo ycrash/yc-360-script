@@ -59,6 +59,8 @@ func mySampledDataType(artifact mysql.Artifact) string {
 		return "myStorage"
 	case "my_nondefault_settings":
 		return "mySettings"
+	case "my_log_history":
+		return "myLogHistory"
 	}
 
 	return ""
@@ -76,6 +78,10 @@ type MySQLCapture struct {
 	// LastKnown is what the M3 cycles that started the capture last read of the
 	// database, used where the capture cannot read it itself; zero for any other capture.
 	LastKnown mysql.LastKnown
+
+	// Incident is when the server dated the incident a capture-db asked about; the
+	// capture then writes the log from 15 minutes before it. Zero writes none.
+	Incident time.Time
 
 	// mu guards cancel, set by Run and read by Kill from another goroutine.
 	mu     sync.Mutex
@@ -134,6 +140,10 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 		logConnectFailures("MySQL", results, func(err error) dbcore.ConnectFailure {
 			return mysql.DescribeConnectFailure(err, target)
 		})
+	}
+
+	if !c.Incident.IsZero() {
+		window.Collectors = mysql.WithLogHistory(window.Collectors, c.Incident)
 	}
 
 	mysql.SetLastKnown(window.Collectors, c.LastKnown)

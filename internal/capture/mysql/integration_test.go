@@ -496,3 +496,64 @@ WHERE schema_name = 'yc_app' AND query_sample_text LIKE '/* yCrash-DB-Agent */%'
 		})
 	}
 }
+
+func TestMatrixLogHistoryWritesTheLogBeforeTheIncidentAndTheTailReadsOnFromIt(t *testing.T) {
+	trxID := regexp.MustCompile(`TRANSACTION (\d+), ACTIVE`)
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			root := rootDB(t, server)
+
+			var name, printAll string
+			require.NoError(t, root.QueryRow("SHOW GLOBAL VARIABLES LIKE 'innodb_print_all_deadlocks'").Scan(&name, &printAll))
+
+			causeDuplicateKeyError(t, root)
+			forceDeadlock(t, root)
+			time.Sleep(time.Second)
+
+			t.Chdir(t.TempDir())
+
+			target := matrixTarget(server, matrixRoles[1])
+			collectors := WithLogHistory(Collectors(NewMetadata(target, "matrix", time.Now(), ""), "",
+				4*time.Second, 6*time.Second, 6*time.Second), time.Now())
+
+			var wg sync.WaitGroup
+
+			wg.Go(func() { forceDeadlock(t, root) })
+
+			results := NewWindow(target, 12*time.Second, collectors, "").Run(context.Background())
+			wg.Wait()
+
+			files := map[string]string{}
+
+			for _, result := range results {
+				result.File.Close()
+
+				content, err := os.ReadFile(result.Artifact.FileName)
+				require.NoError(t, err)
+
+				files[result.Artifact.FileName] = string(content)
+			}
+
+			history, tail := files["my_log_history.txt"], files["my_deadlocks.txt"]
+
+			assert.Contains(t, history, " log_access=direct window_start=")
+			assert.Regexp(t, `\[ERROR\] \[MY-010045\] \[Server\] Event Scheduler: \[root@%\]\[yc_logtest\.duplicate_insert\] `+
+				`Duplicate entry '<redacted>'`, history)
+			assert.NotContains(t, history, "774411")
+			assert.NotContains(t, history, "'dl'")
+
+			if printAll != "ON" {
+				return
+			}
+
+			before, during := trxID.FindAllStringSubmatch(history, -1), trxID.FindAllStringSubmatch(tail, -1)
+			require.NotEmpty(t, before, "the deadlock before the capture is in the history")
+			require.NotEmpty(t, during, "the deadlock during the capture is in my_deadlocks.txt")
+
+			for _, m := range before {
+				assert.NotContains(t, tail, "TRANSACTION "+m[1]+",", "a report is copied once")
+			}
+		})
+	}
+}

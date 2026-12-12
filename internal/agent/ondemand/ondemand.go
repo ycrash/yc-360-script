@@ -703,6 +703,7 @@ Ignored errors: %v
 			Target:    my,
 			RunCtx:    stopping,
 			LastKnown: opt.MySQLLastKnown,
+			Incident:  opt.Incident,
 		}))
 	}
 

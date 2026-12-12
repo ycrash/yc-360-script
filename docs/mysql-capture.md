@@ -381,7 +381,7 @@ As for PostgreSQL: the server can answer a cycle's closing call with
 `id`. A `capture-db` that arrives while one runs is ignored, with a console
 line. It opens three connections beside the held connection and the health
 check's, which the user's limit of six leaves room for. Every other action is
-ignored, with a console line. Unlike PostgreSQL's, it writes no log history.
+ignored, with a console line.
 
 **The full capture uses what the cycles last read.** It is started with what the
 cycles last read that it may not be able to read itself, since a full capture
@@ -403,6 +403,41 @@ a deadlock only where its own connection opened; the file closes
 (`stderr`), the capture ends once its connections are refused. A full capture whose connections
 open reads the database as a one-shot capture does: its own check and the log
 the server names decide.
+
+**The log before the incident.** The full capture also writes
+`my_log_history.txt`, uploaded under `dt=myLogHistory`: every entry the server
+logged from 15 minutes before the incident time to where `my_deadlocks.txt`
+begins, at every level, read once as the capture starts. It reads to the end of
+the log; only a line the server is still writing is left to the deadlock tail,
+which begins where the history ended, in the file the history read, and follows
+a rotation from there, so no deadlock report is in both files and none falls
+between them. The entries are placed by their own times. A line with no time
+belongs to the entry before it and is placed with it, a deadlock report logged
+below verbosity 3 included, so such a report that follows an entry older than
+the window is left out, though it may be newer. A crash report is an entry of its
+own, since up to 8.0.30 its first line has no date: one that follows the last
+entry before the window is kept, as a restarted server's first line would be
+older than the window if the crash were. Where the window starts before the
+current file, the file a rotation renamed the log to, `<log_error>.1`, is read
+too where it exists and is not compressed: Ubuntu's `mysql-server` package
+compresses it at once and Oracle's packages rotate nothing, so it is read where
+a site rotates by hand or with `delaycompress`. Each file is a block, oldest
+first, under the log keys and `window_start=` and `window_end=`, when it read
+the log's end. The file keeps the latest 10,000 entries and 16 MB, as written;
+once an entry does not fit, no older one is kept, and the block says
+`truncated=true` and counts the rest as `lines_dropped=`. It truncates an entry
+over 256 KB, such as a crash report with a long statement, to end with `...`
+(`events_truncated=`), and reads back through at most 256 MB of log
+(`scan_truncated=true` and `skipped_bytes=` where it stops short, `read_errors=`
+where a read fails). Where it did not find an entry older than the window, the
+oldest block says `window_start_reached=false` and why, in
+`window_start_reached_reason=`: `no_earlier_file`, `earlier_file_compressed`,
+`earlier_file_unreadable`, `file_limit` (the window starts before
+`<log_error>.1` too), `scan_limit` or `read_error`. An InnoDB monitor report
+(`innodb_status_output`) is left out and counted as `monitor_reports_omitted=`.
+Where the log cannot be read, the file says why as the cycles' log block does
+(`reason=`, `log_access=`). Without a connection it reads the file the cycles'
+settings name, as `my_deadlocks.txt` does. A one-shot capture writes no history.
 
 **`-onlyCapture` is ignored under `-m3`,** and one installation monitors each
 database, as for PostgreSQL.
@@ -520,6 +555,11 @@ Every 10s, whatever `frequency` is, on the normal-speed connection:
 
 - `my_deadlocks.txt` — the error log's tail: see *Deadlocks*.
 
+Read once, only in a full capture the server asks for under `-m3`:
+
+- `my_log_history.txt` — the error log from 15 minutes before the incident: see
+  *A full capture when the server asks for one*.
+
 At the expensive speed:
 
 - `my_nondefault_settings.txt` — every variable whose source is not
@@ -579,7 +619,9 @@ the window. On Amazon RDS and Aurora the log is not a file the agent can read.
 A rotation is followed as soon as another file is at the log's path, and a log
 truncated in place is read again from its start, whether it is now shorter than
 where the last read ended or has grown back past it (its first bytes changed);
-either says `rotated=true`.
+either says `rotated=true`. In a full capture that writes the log history, the
+file begins where the history ended, in the file the history read (see *A full
+capture when the server asks for one*).
 
 The statement a crash report quotes is never copied. When `mysqld` crashes it
 writes a report to the error log: a first line with the time and
@@ -658,6 +700,31 @@ adds is replaced until it is known to hold only names. When `EXPLAIN` fails on
 a sample, the server's message can quote the statement, so the block's `error=`
 is redacted as a replica's error is, from its first quote to its last. Each block counts its
 replacements as `redacted=`.
+
+**`my_log_history.txt` keeps every level,** where the other files take errors
+and reports, so it carries what the server logs below `[ERROR]` too. Each
+entry's line takes the cycles' log block's rule for an `[ERROR]` entry: from a
+message's first quote to its last is replaced (the user and host of `Access
+denied`, the database of `Aborted connection`), an InnoDB record to the line's
+end, and a statement after `Query:` is redacted as SQL. Three messages carry
+values that rule would miss:
+
+- an unsafe statement's warning (`[MY-010908]`) ends with the statement after
+  `Statement: `, which is redacted as SQL;
+- `mysqld --initialize` logs the temporary root password with no quotes
+  (`[MY-010454]`), which is replaced after `root@localhost: `;
+- a restarted server writes the report its crash left into the log again, one
+  `[System]` entry (`[MY-013951]`) for each of its lines, the crashed
+  statement's included, measured on 8.0.46, 8.4.13 and 9.7.4; each takes the
+  crash report's rules.
+
+A deadlock report is written as `my_deadlocks.txt` writes it, and a crash report
+as the cycles' log block writes it. Any other line with no time, such as a page
+dump's, which holds the page's rows as hex and as text, is replaced by
+`<redacted>` and counted as `untimed_lines_replaced=`; the few lines MySQL writes
+there with fixed text stay (`InnoDB: End of page dump`, an assertion's advice
+lines, `mbind: Operation not permitted`). An event's `SIGNAL` text is written
+as read, as in the cycles' log block.
 
 ## What each connection is allowed to do
 

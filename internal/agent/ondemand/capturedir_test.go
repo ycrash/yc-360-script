@@ -285,6 +285,21 @@ func TestADatabaseCaptureForAnIncidentUploadsTheLogBeforeIt(t *testing.T) {
 	assert.Empty(t, srv.Violations())
 }
 
+func TestAMySQLCaptureForAnIncidentUploadsTheLogBeforeIt(t *testing.T) {
+	srv := captureUnreachableMySQL(t, "s3cr3t-do-not-log")
+	chdirTo(t, t.TempDir())
+
+	FullCapture(0, "", false, "", "")
+	assert.Empty(t, uploadedBodies(t, srv, "myLogHistory"), "a capture with no incident time writes no log history")
+
+	ProcessDatabase(time.Date(2026, 12, 6, 9, 30, 0, 0, time.Local), false, "")
+
+	history := uploadedBodies(t, srv, "myLogHistory")
+	require.Len(t, history, 1)
+	assert.Contains(t, history[0], "source=my_log_history")
+	assert.Empty(t, srv.Violations())
+}
+
 func TestAnOnlyCaptureRunsInItsOwnDirectoryAndPacksIt(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{})
 	useFakeServer(t, srv)
