@@ -21,6 +21,9 @@ import (
 // -onlyCapture or -d=false.
 const MySQLMetadataFileName = "my_metadata.txt"
 
+// MySQLM3DataType is dt= on the upload of the M3 sample, mysql.M3FileName.
+const MySQLM3DataType = "myM3"
+
 // mySampledDataType returns "" for an artifact with no dt; the caller skips its upload.
 func mySampledDataType(artifact mysql.Artifact) string {
 	switch artifact.Name {

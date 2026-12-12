@@ -132,7 +132,7 @@ func TestFullCaptureAskedByAReplyWithNoActionsLogsNothing(t *testing.T) {
 
 func TestProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	monitorFullCaptureOfUnreachableDatabase(t, srv)
+	monitorFullCaptureOfUnreachablePostgres(t, srv)
 	logs := captureLogEntries(t)
 
 	d := testDatabase(&fakeSampler{})
@@ -148,7 +148,7 @@ func TestProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T) {
 
 func TestProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	monitorFullCaptureOfUnreachableDatabase(t, srv)
+	monitorFullCaptureOfUnreachablePostgres(t, srv)
 	config.GlobalConfig.Tags = "team-db"
 
 	d := testDatabase(&fakeSampler{})
@@ -279,7 +279,20 @@ func TestProcessFinResponseGivesTheFullCaptureWhatTheCyclesLastReadBeforeItRetur
 	assert.Equal(t, lastKnown, waitFor(t, held.started).PostgresLastKnown)
 }
 
-func TestProcessFinResponseStartsAMySQLFullCaptureWithoutPostgreSQLReadings(t *testing.T) {
+func TestAPostgreSQLInstallationGivesTheFullCaptureWhatItsSamplerLastRead(t *testing.T) {
+	d := newPostgresDatabase(&config.Postgres{DBTarget: config.DBTarget{ID: cycleTargetID}}, time.Minute)
+
+	sampler, ok := d.sampler.(*postgres.Sampler)
+	require.True(t, ok)
+	require.NotNil(t, d.setLastKnown)
+
+	var opts ondemand.CaptureOptions
+	d.setLastKnown(&opts)
+
+	assert.Equal(t, sampler.LastKnown(), opts.PostgresLastKnown)
+}
+
+func TestProcessFinResponseOfAMySQLInstallationSetsNoPostgreSQLReadings(t *testing.T) {
 	useStoragePath(t, t.TempDir())
 
 	d := newMySQLDatabase(&config.MySQL{DBTarget: config.DBTarget{ID: cycleTargetID}}, time.Minute)

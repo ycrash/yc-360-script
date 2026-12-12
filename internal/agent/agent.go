@@ -119,12 +119,18 @@ func runAPIMode() {
 	}
 }
 
-func runM3Mode() {
-	if config.GlobalConfig.Postgres.IsConfigured() {
-		logger.Log("Running M3 mode: database monitoring (db: engine postgres, no application target)")
-	} else {
-		logger.Log("Running M3 mode")
+// m3ModeLine returns the line M3 mode starts with, where engine is the configured
+// database's engine, or "" where there is none.
+func m3ModeLine(engine string) string {
+	if engine == "" {
+		return "Running M3 mode"
 	}
+
+	return "Running M3 mode: database monitoring (db: engine " + engine + ", no application target)"
+}
+
+func runM3Mode() {
+	logger.Log("%s", m3ModeLine(config.GlobalConfig.DBEngine()))
 
 	m3App := m3.NewM3App()
 	m3AppMu.Lock()

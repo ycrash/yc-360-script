@@ -254,6 +254,37 @@ func messagesContaining(entries []logEntry, text string) []string {
 	return messages
 }
 
+func TestEachEnginesDatabaseUsesItsOwnHostCaptureHints(t *testing.T) {
+	tests := []struct {
+		name     string
+		database *database
+		reason   string
+	}{
+		{
+			name:     "PostgreSQL",
+			database: newPostgresDatabase(&config.Postgres{DBTarget: config.DBTarget{ID: cycleTargetID}}, time.Minute),
+			reason:   "pid_absent",
+		},
+		{
+			name:     "MySQL",
+			database: newMySQLDatabase(&config.MySQL{DBTarget: config.DBTarget{ID: cycleTargetID}}, time.Minute),
+			reason:   "start_time_mismatch",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogEntries(t)
+
+			offHost := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: tt.reason}
+			tt.database.describeSameHost(sampleResult(dbcore.StatusComplete, offHost))
+
+			assert.Equal(t, []string{"info: Host capture: the database runs on another machine"},
+				messagesContaining(logs(), "Host capture:"))
+		})
+	}
+}
+
 func TestDatabaseSampleDescribesTheSameHostAnswerWhenItChanges(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
 	useFakeServer(t, srv)

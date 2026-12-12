@@ -8,9 +8,6 @@ import (
 	"yc-agent/internal/config"
 )
 
-// MySQLM3DataType is dt= on the upload of the M3 sample, mysql.M3FileName.
-const MySQLM3DataType = "myM3"
-
 // NewMySQLSampler returns the M3 sampler for my, whose cycles run every interval.
 // fullCaptureStarted returns when the full capture running concurrently with the
 // cycles started, zero while none runs.

@@ -944,7 +944,13 @@ func TestMatrixSamplerStoppedDuringAReadFinishesThatReadAndKeepsItsConnection(t 
 			stopping, stop := context.WithCancel(context.Background())
 			defer stop()
 
+			var sentAfterStop []string
+
 			beforeEachStatement(sampler, func(query string) {
+				if stopping.Err() != nil {
+					sentAfterStop = append(sentAfterStop, query)
+				}
+
 				if query == m3GlobalStatusSQL {
 					stop()
 				}
@@ -956,8 +962,10 @@ func TestMatrixSamplerStoppedDuringAReadFinishesThatReadAndKeepsItsConnection(t 
 			require.NoError(t, err)
 
 			assert.Equal(t, StatusCancelled, first.Status)
+			assert.Empty(t, sentAfterStop, "no read starts after the stop")
+			require.NotEmpty(t, first.BlocksNotRead)
 			assert.Equal(t, "events_statements_summary_global_by_event_name", first.BlocksNotRead[0],
-				"no read starts after the stop")
+				"the next read is the first listed as not read")
 			assert.Contains(t, blockOf(t, file.String(), "global_status").line, " status=OK rows=6 ",
 				"the read running at the stop runs to its end")
 

@@ -115,13 +115,18 @@ func runForEachEngine(t *testing.T, test func(t *testing.T, e cycleEngine)) {
 	}
 }
 
-// healthCheckBlock returns the health check among blocks; nil where there is none.
-func healthCheckBlock[Q, E any](blocks []dbcore.SampleBlock[Q, E]) *dbcore.HealthCheckBlock[Q, E] {
+// healthCheckBlock returns the health check among blocks, failing the test where there
+// is none.
+func healthCheckBlock[Q, E any](t *testing.T, blocks []dbcore.SampleBlock[Q, E]) *dbcore.HealthCheckBlock[Q, E] {
+	t.Helper()
+
 	for _, block := range blocks {
 		if check, ok := block.(*dbcore.HealthCheckBlock[Q, E]); ok {
 			return check
 		}
 	}
+
+	t.Fatal("no health check among the sampler's blocks")
 
 	return nil
 }
@@ -133,10 +138,10 @@ func setHealthCheckWait(t *testing.T, app *M3App, after func(time.Duration) <-ch
 
 	switch sampler := app.database.sampler.(type) {
 	case *postgres.Sampler:
-		healthCheckBlock(sampler.Blocks).After = after
+		healthCheckBlock(t, sampler.Blocks).After = after
 
 	case *mysql.Sampler:
-		healthCheckBlock(sampler.Blocks).After = after
+		healthCheckBlock(t, sampler.Blocks).After = after
 
 	default:
 		t.Fatalf("no health check in a %T", sampler)
@@ -232,7 +237,7 @@ func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testi
 		Secrets:  []string{cyclePassword},
 		TargetID: cycleTargetID,
 	})
-	monitorFullCaptureOfUnreachableDatabase(t, srv)
+	monitorFullCaptureOfUnreachablePostgres(t, srv)
 
 	t.Setenv("TZ", farFromUTC)
 	logs := captureLogEntries(t)
@@ -275,7 +280,7 @@ func TestAnM3DatabaseCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t
 		Secrets:    []string{cyclePassword},
 		TargetID:   cycleTargetID,
 	})
-	monitorFullCaptureOfUnreachableDatabase(t, srv)
+	monitorFullCaptureOfUnreachablePostgres(t, srv)
 
 	t.Setenv("TZ", farFromUTC)
 
@@ -308,7 +313,7 @@ func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t 
 				Secrets:    []string{cyclePassword},
 				TargetID:   cycleTargetID,
 			})
-			monitorFullCaptureOfUnreachableDatabase(t, srv)
+			monitorFullCaptureOfUnreachablePostgres(t, srv)
 			config.GlobalConfig.DeferDelete = deleteDirs
 
 			app := newDatabaseApp(t)
@@ -358,6 +363,10 @@ func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t 
 }
 
 func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
+	runForEachEngine(t, testSampleSaysWhetherAFullCaptureIsRunning)
+}
+
+func testSampleSaysWhetherAFullCaptureIsRunning(t *testing.T, e cycleEngine) {
 	askForFullCapture := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
 
 	srv := fakeserver.Start(t, fakeserver.Options{
@@ -365,7 +374,7 @@ func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
 		Secrets:    []string{cyclePassword},
 		TargetID:   cycleTargetID,
 	})
-	monitorUnreachablePostgres(t, srv)
+	e.monitor(t, srv)
 	config.GlobalConfig.DeferDelete = true
 
 	app := newDatabaseApp(t)
@@ -387,7 +396,7 @@ func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
 	var samples []string
 
 	for _, r := range srv.Requests() {
-		if r.DT == "pgM3" {
+		if r.DT == e.dataType {
 			body, err := r.Body()
 			require.NoError(t, err)
 			samples = append(samples, string(body))
@@ -443,9 +452,9 @@ func fileNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// monitorFullCaptureOfUnreachableDatabase calls monitorUnreachablePostgres, sets a full
+// monitorFullCaptureOfUnreachablePostgres calls monitorUnreachablePostgres, sets a full
 // capture of one second and turns off ping, which the full capture runs whatever its target.
-func monitorFullCaptureOfUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
+func monitorFullCaptureOfUnreachablePostgres(t *testing.T, srv *fakeserver.Server) {
 	t.Helper()
 
 	monitorUnreachablePostgres(t, srv)
