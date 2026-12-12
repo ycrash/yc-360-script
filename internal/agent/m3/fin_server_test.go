@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"yc-agent/internal/agent/common"
 	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/capture/mysql"
@@ -87,6 +88,11 @@ type engineCase struct {
 	// dataType and fileName are the sample's dt= and file name.
 	dataType string
 	fileName string
+
+	// fullCaptureUploads are the dt values a full capture of the unreachable target
+	// uploads, once each, and fullCaptureFiles some of the files it writes.
+	fullCaptureUploads []string
+	fullCaptureFiles   []string
 }
 
 var engineCases = []engineCase{
@@ -96,6 +102,15 @@ var engineCases = []engineCase{
 		target:   func() *config.DBTarget { return &config.GlobalConfig.Postgres.DBTarget },
 		dataType: "pgM3",
 		fileName: "pg_m3.txt",
+
+		// No pgErrors: pg_errors.txt holds only log entries, and with no connection none
+		// was read, so it is empty and not sent.
+		fullCaptureUploads: []string{
+			"meta", "pgBloat", "pgCapacity", "pgCatalogMap", "pgCheckpointLog", "pgDeadlocks", "pgExplain",
+			"pgHealth", "pgIndexUsage", "pgLogHistory", "pgMemory", "pgMeta", "pgReplication", "pgSessions",
+			"pgSettings", "pgSlowQueries", "pgTablespaces", "pgTimeouts", "pgXidAge",
+		},
+		fullCaptureFiles: []string{"meta-info.txt", "pg_metadata.txt", "pg_sessions.txt"},
 	},
 	{
 		name:     "MySQL",
@@ -103,6 +118,13 @@ var engineCases = []engineCase{
 		target:   func() *config.DBTarget { return &config.GlobalConfig.MySQL.DBTarget },
 		dataType: "myM3",
 		fileName: "my_m3.txt",
+
+		fullCaptureUploads: []string{
+			"meta", "myBufferPool", "myCapacity", "myDeadlocks", "myErrors", "myExplain", "myLockWaits",
+			"myMemory", "myMeta", "myPreparedStatements", "myReplication", "mySessions", "mySettings",
+			"mySlowQueries", "myStorage", "myTableStats", "myTimeouts",
+		},
+		fullCaptureFiles: []string{"meta-info.txt", "my_metadata.txt", "my_sessions.txt"},
 	},
 }
 
@@ -207,6 +229,10 @@ func TestAnM3CycleReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 }
 
 func TestAnM3DatabaseCycleStartsNothingForAnotherAction(t *testing.T) {
+	runForEachEngine(t, testCycleStartsNothingForAnotherAction)
+}
+
+func testCycleStartsNothingForAnotherAction(t *testing.T, e engineCase) {
 	for _, action := range []string{"capture 4242", "capture-db orders-replica", "capture db", "restart"} {
 		t.Run(action, func(t *testing.T) {
 			srv := fakeserver.Start(t, fakeserver.Options{
@@ -214,12 +240,12 @@ func TestAnM3DatabaseCycleStartsNothingForAnotherAction(t *testing.T) {
 				Secrets:    []string{cyclePassword},
 				TargetID:   cycleTargetID,
 			})
-			monitorUnreachablePostgres(t, srv)
+			e.monitor(t, srv)
 			logs := captureLogEntries(t)
 
 			require.NoError(t, newDatabaseApp(t).RunSingle())
 
-			assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
+			assert.Equal(t, map[string]int{e.dataType: 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 			assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
 			assert.Empty(t, uploadsTo(srv, fakeserver.Receiver), "no full capture runs")
 			assert.Empty(t, uploadsTo(srv, fakeserver.Fin))
@@ -230,6 +256,10 @@ func TestAnM3DatabaseCycleStartsNothingForAnotherAction(t *testing.T) {
 }
 
 func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testing.T) {
+	runForEachEngine(t, testCycleRunsTheRequestedFullCaptureDatedByItsIncident)
+}
+
+func testCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{
 		FinReplies: []fakeserver.FinReply{{
 			Actions:    []string{"capture 4242", "capture-db " + cycleTargetID},
@@ -238,7 +268,7 @@ func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testi
 		Secrets:  []string{cyclePassword},
 		TargetID: cycleTargetID,
 	})
-	monitorFullCaptureOfUnreachablePostgres(t, srv)
+	e.monitorFullCapture(t, srv)
 
 	t.Setenv("TZ", farFromUTC)
 	logs := captureLogEntries(t)
@@ -247,15 +277,9 @@ func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testi
 	require.NoError(t, app.RunSingle())
 	waitForFullCaptureToEnd(t, app.database)
 
-	assert.Equal(t, map[string]int{"pgM3": 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
+	assert.Equal(t, map[string]int{e.dataType: 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
-
-	fullCapture := uploadsTo(srv, fakeserver.Receiver)
-	for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks"} {
-		assert.Equal(t, 1, fullCapture[dt], "the full capture uploads %s once", dt)
-	}
-
-	assert.Zero(t, fullCapture["pgErrors"], "pg_errors.txt holds only log entries, and with no connection none was read")
+	e.assertFullCaptureUploads(t, srv)
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "one capture: the database's, not the process's")
 
 	incident := time.Date(2026, 12, 6, 15, 58, 0, 0, loadLocation(t, farFromUTC))
@@ -276,12 +300,16 @@ func TestAnM3DatabaseCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testi
 }
 
 func TestAnM3DatabaseCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t *testing.T) {
+	runForEachEngine(t, testCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived)
+}
+
+func testCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{
 		FinReplies: []fakeserver.FinReply{{Actions: []string{"capture-db " + cycleTargetID}}},
 		Secrets:    []string{cyclePassword},
 		TargetID:   cycleTargetID,
 	})
-	monitorFullCaptureOfUnreachablePostgres(t, srv)
+	e.monitorFullCapture(t, srv)
 
 	t.Setenv("TZ", farFromUTC)
 
@@ -306,6 +334,10 @@ func TestAnM3DatabaseCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t
 }
 
 func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t *testing.T) {
+	runForEachEngine(t, testFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn)
+}
+
+func testFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t *testing.T, e engineCase) {
 	for _, deleteDirs := range []bool{true, false} {
 		t.Run(fmt.Sprintf("-d %t", deleteDirs), func(t *testing.T) {
 			srv := fakeserver.Start(t, fakeserver.Options{
@@ -314,7 +346,7 @@ func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t 
 				Secrets:    []string{cyclePassword},
 				TargetID:   cycleTargetID,
 			})
-			monitorFullCaptureOfUnreachablePostgres(t, srv)
+			e.monitorFullCapture(t, srv)
 			config.GlobalConfig.DeferDelete = deleteDirs
 
 			app := newDatabaseApp(t)
@@ -327,18 +359,12 @@ func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t 
 				assert.Empty(t, cycleDirs, "the cycle's directory is removed when the cycle ends")
 			} else {
 				require.Len(t, cycleDirs, 1)
-				assert.Equal(t, []string{"pg_m3.txt"}, fileNames(t, cycleDirs[0]))
+				assert.Equal(t, []string{e.fileName}, fileNames(t, cycleDirs[0]))
 			}
 
 			waitForFullCaptureToEnd(t, app.database)
 
-			fullCapture := uploadsTo(srv, fakeserver.Receiver)
-			for _, dt := range []string{"meta", "pgMeta", "pgSessions", "pgHealth", "pgSlowQueries", "pgDeadlocks"} {
-				assert.Equal(t, 1, fullCapture[dt], "the full capture uploads %s once", dt)
-			}
-
-			assert.Zero(t, fullCapture["pgErrors"], "pg_errors.txt holds only log entries, and with no connection none was read")
-
+			e.assertFullCaptureUploads(t, srv)
 			assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin))
 
 			for _, r := range fullCaptureRequests(srv) {
@@ -357,10 +383,60 @@ func TestAFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t 
 
 			require.Len(t, fullCaptureDirs, 1)
 			assert.True(t, strings.HasSuffix(fullCaptureDirs[0], "-"+cycleTargetID), fullCaptureDirs[0])
-			assert.Subset(t, fileNames(t, fullCaptureDirs[0]), []string{"meta-info.txt", "pg_metadata.txt", "pg_sessions.txt"})
-			assert.Equal(t, []string{"pg_m3.txt"}, fileNames(t, cycleDirectories(t)[0]), "the full capture writes nothing into the cycle's directory")
+			assert.Subset(t, fileNames(t, fullCaptureDirs[0]), e.fullCaptureFiles)
+			assert.Equal(t, []string{e.fileName}, fileNames(t, cycleDirectories(t)[0]), "the full capture writes nothing into the cycle's directory")
 		})
 	}
+}
+
+func TestAnM3DatabaseCycleRunsBesideTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T) {
+	runForEachEngine(t, testCycleRunsBesideTheFullCaptureAndIgnoresAnotherCaptureDB)
+}
+
+func testCycleRunsBesideTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T, e engineCase) {
+	askForFullCapture := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
+
+	srv := fakeserver.Start(t, fakeserver.Options{
+		FinReplies: []fakeserver.FinReply{askForFullCapture, askForFullCapture},
+		// The full capture's yc-fin is answered late, so that it still runs during the second cycle.
+		Replies:  map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Fin: {{Delay: 3 * time.Second}}},
+		Secrets:  []string{cyclePassword},
+		TargetID: cycleTargetID,
+	})
+	e.monitorFullCapture(t, srv)
+	config.GlobalConfig.DeferDelete = true
+	logs := captureLogEntries(t)
+
+	app := newDatabaseApp(t)
+	require.NoError(t, app.RunSingle())
+
+	started := app.database.fullCaptureStartedAt()
+	require.False(t, started.IsZero())
+
+	require.NoError(t, app.RunSingle())
+	assert.Equal(t, started, app.database.fullCaptureStartedAt(), "the second cycle ran while the first full capture did")
+
+	waitForFullCaptureToEnd(t, app.database)
+
+	var samples []string
+
+	for _, r := range srv.Requests() {
+		if r.DT == e.dataType {
+			body, err := r.Body()
+			require.NoError(t, err)
+			samples = append(samples, string(body))
+		}
+	}
+
+	require.Len(t, samples, 2, "both cycles send their sample")
+	assert.Equal(t, "true", sampleRow(t, samples[1], "deep_capture_running"))
+	assert.Equal(t, map[string]int{"": 2}, uploadsTo(srv, fakeserver.M3Fin))
+
+	e.assertFullCaptureUploads(t, srv)
+	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "one full capture")
+	assert.Equal(t, []string{`warn: Ignored the server's action "capture-db orders-primary": a full capture of ` +
+		`this database has been running since ` + common.FormatAgentTimestamp(started) + `.`}, messagesContaining(logs(), "Ignored the server's action"))
+	assert.Empty(t, srv.Violations())
 }
 
 func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
@@ -453,19 +529,32 @@ func fileNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// monitorFullCaptureOfUnreachablePostgres calls monitorUnreachablePostgres, sets a full
-// capture of one second and turns off ping, which the full capture runs whatever its target.
-func monitorFullCaptureOfUnreachablePostgres(t *testing.T, srv *fakeserver.Server) {
+// monitorFullCapture calls e.monitor, sets a full capture of one second and turns off
+// ping, which the full capture runs whatever its target.
+func (e engineCase) monitorFullCapture(t *testing.T, srv *fakeserver.Server) {
 	t.Helper()
 
-	monitorUnreachablePostgres(t, srv)
+	e.monitor(t, srv)
 
 	window := config.Duration(time.Second)
-	config.GlobalConfig.Postgres.CaptureDuration = &window
+	e.target().CaptureDuration = &window
 
 	previous := executils.Ping
 	executils.Ping = nil
 	t.Cleanup(func() { executils.Ping = previous })
+}
+
+// assertFullCaptureUploads checks that srv received each of e.fullCaptureUploads once,
+// and no other file.
+func (e engineCase) assertFullCaptureUploads(t *testing.T, srv *fakeserver.Server) {
+	t.Helper()
+
+	want := map[string]int{}
+	for _, dt := range e.fullCaptureUploads {
+		want[dt] = 1
+	}
+
+	assert.Equal(t, want, uploadsTo(srv, fakeserver.Receiver), "the full capture uploads each of its files once")
 }
 
 // fullCaptureRequests are the requests of the full capture: its uploads and its yc-fin.

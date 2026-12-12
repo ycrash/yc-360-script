@@ -131,8 +131,12 @@ func TestFullCaptureAskedByAReplyWithNoActionsLogsNothing(t *testing.T) {
 }
 
 func TestProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T) {
+	runForEachEngine(t, testProcessFinResponseStartsNoFullCaptureOnceStopped)
+}
+
+func testProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	monitorFullCaptureOfUnreachablePostgres(t, srv)
+	e.monitorFullCapture(t, srv)
 	logs := captureLogEntries(t)
 
 	d := testDatabase(&fakeSampler{})
@@ -147,8 +151,12 @@ func TestProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T) {
 }
 
 func TestProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t *testing.T) {
+	runForEachEngine(t, testProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags)
+}
+
+func testProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	monitorFullCaptureOfUnreachablePostgres(t, srv)
+	e.monitorFullCapture(t, srv)
 	config.GlobalConfig.Tags = "team-db"
 
 	d := testDatabase(&fakeSampler{})
