@@ -461,7 +461,7 @@ func TestMatrixSamplerReadsEveryBlockAsTheDocumentedMonitoringUser(t *testing.T)
 	}
 }
 
-func TestMatrixSamplerCountsTheAgentsStatementsWithoutTheSetupActorsRow(t *testing.T) {
+func TestMatrixSamplerStatementsReachTheDigestTableWithoutTheSetupActorsRow(t *testing.T) {
 	monitor := matrixRoles[1]
 
 	for _, server := range selectedServers(t) {
@@ -475,7 +475,7 @@ func TestMatrixSamplerCountsTheAgentsStatementsWithoutTheSetupActorsRow(t *testi
 			before := digestCount(t, root, m3GlobalStatusSQL)
 			file := sampleMatrix(t, sampler)
 
-			assert.Equal(t, before+1, digestCount(t, root, m3GlobalStatusSQL))
+			assert.Equal(t, before+1, digestCount(t, root, m3GlobalStatusSQL), "one more count each cycle")
 			assert.Equal(t, "YES", blockOf(t, file, "my_metadata_server").values()["agent_instrumented"])
 			assert.NotContains(t, file, "reason=")
 			assertClosesComplete(t, file)
@@ -600,6 +600,9 @@ func openLockWaitAndPreparedTransaction(t *testing.T, server matrixServer) {
 
 	ctx := context.Background()
 	root := rootDB(t, server)
+
+	// A run killed before its cleanups leaves the transaction prepared, holding its row lock.
+	root.Exec("XA ROLLBACK '" + preparedTransaction + "'")
 
 	xa := rootDBOn(t, server, "yc_app")
 	for _, statement := range []string{

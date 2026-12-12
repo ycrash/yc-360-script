@@ -104,6 +104,10 @@ type SampleHeader struct {
 	Rows      int
 	Truncated bool
 
+	// Refused marks a status=OK block whose statements the database all refused: a
+	// cycle does not count it as a read that succeeded. It is not written.
+	Refused bool
+
 	// Fields are the block's own keys, written after the envelope's.
 	Fields []HeaderField
 }

@@ -901,3 +901,57 @@ func TestSamplerMeasuresNoBinaryLogDirectoryWhereBinaryLoggingIsOff(t *testing.T
 	assert.Contains(t, file, "rows=1 truncated=false scope=cluster ts=2026-11-16T09:12:00.000Z\n"+
 		"directory,path,used_bytes,total_bytes,error\ndatadir,/srv/mysql/data,402653184000,1099511627776,\n# engine=")
 }
+
+func TestSamplerCountsNoRefusedReadAsOneThatSucceededInAnyCycle(t *testing.T) {
+	failed := fakeResult{err: mysqlError(1105, "HY000", "Unknown error")}
+
+	for name, variables := range map[string]fakeResult{
+		"variables failed":  failed,
+		"variables refused": tableRefused("global_variables"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn := newM3HeldConn()
+			refuseUserWithNoGrants(conn)
+			conn.override("performance_schema.global_variables", variables)
+			conn.override("'Questions'", failed)
+
+			sampler := testSamplerWith(dialTo(conn), onAnotherMachine)
+
+			for i, start := range []time.Time{testCycleStart, testCycleStart.Add(time.Minute)} {
+				result, _ := sampleOnce(t, sampler, start)
+
+				assert.Equal(t, StatusPartial, result.Status, "cycle %d: every read was refused or failed", i+1)
+				assert.Equal(t, 0, result.SamplesWritten, "cycle %d", i+1)
+			}
+		})
+	}
+}
+
+func TestSamplerMeasuresNoVolumeWhereTheVariablesAreRefused(t *testing.T) {
+	refused := tableRefused("global_variables")
+
+	conn := newM3HeldConn()
+	conn.override("performance_schema.global_variables", refused)
+	conn.override("AS agent_instrumented", tableRefused("threads"))
+	conn.override("SELECT NAME, ENABLED", tableRefused("setup_consumers"))
+
+	sampler := testSamplerWith(dialTo(conn), onTheDatabasesHost)
+
+	_, first := sampleOnce(t, sampler, testCycleStart)
+
+	assert.Contains(t, first, "source=host_volumes start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false "+
+		"scope=cluster reason=permission_denied ts=")
+
+	later := testCycleStart.Add(time.Minute)
+	sampler.Now = func() time.Time { return later.Add(time.Minute - dbcore.DeadlineMargin(time.Minute)) }
+
+	result, next := sampleOnce(t, sampler, later)
+
+	assert.Equal(t, StatusDeadlineExceeded, result.Status)
+	assert.NotContains(t, result.BlocksNotRead, "my_metadata_server", "its three statements are known refused")
+	assert.Equal(t, 1, conn.count("performance_schema.global_variables"), "not sent again in the run")
+	assert.Contains(t, next, "source=my_metadata_server start_ts= end_ts= duration_ms= status=OK rows=14 truncated=false "+
+		"scope=cluster reason=permission_denied ts=")
+	assert.Contains(t, next, "source=host_volumes start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false "+
+		"scope=cluster reason=permission_denied ts=")
+}

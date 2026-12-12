@@ -387,7 +387,7 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E],
 
 		output.header = header
 
-		if needsConnection && header.Status == StatusOK {
+		if needsConnection && header.Status == StatusOK && !header.Refused {
 			read.readSucceeded = true
 		}
 

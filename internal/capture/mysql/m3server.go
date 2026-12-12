@@ -120,7 +120,7 @@ func (b m3ServerBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer)
 		b.directories.Set(nil)
 	}
 
-	header := dbcore.SampleHeader{Reads: r.reads, Status: readStatus(r.failure)}
+	header := dbcore.SampleHeader{Reads: r.reads, Status: readStatus(r.failure), Refused: r.refused && len(r.rows) == 0}
 
 	if r.refused {
 		header.Fields = append(header.Fields, kv("reason", reasonPermissionDenied))

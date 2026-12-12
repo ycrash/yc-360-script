@@ -60,7 +60,7 @@ func (b m3QueryBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) 
 	case err != nil && permissionDenied(err):
 		c.Run.MarkRefused(b.source)
 
-		header.Status = dbcore.StatusOK
+		header.Status, header.Refused = dbcore.StatusOK, true
 		header.Fields = append(header.Fields, kv("reason", reasonPermissionDenied), kv("error", c.Sample.ErrorText(err)))
 
 	case err != nil:
