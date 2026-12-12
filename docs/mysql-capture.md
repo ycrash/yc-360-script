@@ -219,10 +219,11 @@ it, no read starts after the cycle's deadline, and stopping the agent sends the
 sample in progress, all as for PostgreSQL (see `postgres-capture.md`,
 *Monitoring a database with `-m3`*). So do the connection held from cycle to
 cycle, the health check on a new connection every cycle, and the same-host
-answer that holds through an outage. A read is limited to 5 seconds on the
-server (`max_execution_time`) and 10 on the agent's side; a `SHOW` past the
-agent's 10 seconds closes the held connection, so `SHOW REPLICA STATUS` is the
-cycle's last read of the database.
+answer that holds through an outage. A `SELECT` is limited to 5 seconds on the
+server (`max_execution_time`, which MySQL applies to `SELECT` only) and every
+statement to 10 on the agent's side; a `SHOW` past the agent's 10 seconds closes
+the held connection, so `SHOW REPLICA STATUS` is the cycle's last read of the
+database.
 
 ### The monitoring user
 
@@ -329,23 +330,32 @@ the cycle before, where the agent can read it:
 The values an entry quotes are replaced with `<redacted>`, from its first quote
 to its last, as `my_replication.txt` replaces them in a replica's errors, and a
 statement after `Query:` and the statement on a crash report's `Query (` line
-are redacted as SQL. A message without quotes is sent as written: an event's
-`SIGNAL` text, which the server logs with each failure of the event, is the
-application's own.
+are redacted as SQL. An InnoDB entry that prints an index record or a tuple
+loses it from there to the line's end. Inside a crash report, a line in none of
+the report's own shapes is replaced whole: another thread's entry written into
+the statement's line leaves the rest of the statement on a line of its own. A
+message without quotes is sent as written: an event's `SIGNAL` text, which the
+server logs with each failure of the event, is the application's own.
 
-It reads the file `@@log_error` names, so it needs `log_access=direct` (see
-[Deadlocks](#deadlocks) for what that takes); where the agent cannot read the
-log, the block says why in `reason=` (`stderr`, `relative_path_no_datadir`,
-`unreadable` with `log_open_error=`, or `settings_unread`), with no lines and no
-`matched=`. A log it could not open is tried again in every cycle. The cycle
-that first opens the log starts at its end, so nothing logged before is sent. A
-cycle sends the first 200 lines and counts the rest in `lines_dropped=`; a line
-over 256 KB keeps its start and ends with `...`; and where more than 16 MB
-arrived since the cycle before, it skips to the end and says
+It reads the file `@@log_error` names, so it needs `log_access=direct`: the
+agent on the database's host, in the group that may read the file (`adm` with
+Ubuntu's and Oracle's Debian packages, `mysql` with Oracle's RPMs; see
+[Deadlocks](#deadlocks)). Where the agent cannot read the log, the block says
+why in `reason=` (`stderr`, `relative_path_no_datadir`, `unreadable` with
+`log_open_error=`, or `settings_unread`), with no lines and no `matched=`. A log
+it could not open is tried again in every cycle. The cycle that first opens the
+log starts at its end, so nothing logged before is sent. A cycle sends the
+first 200 lines and counts the rest in `lines_dropped=`; no line is longer than
+256 KB, and a longer one keeps its start and ends with `...`; and where more
+than 16 MB arrived since the cycle before, it skips to the end and says
 `scan_truncated=true`. The log is read on while the database is down, in the
-file the server last named, so the lines of a crash and a restart are sent; a
-rotation is followed when the server opens a new file at the same path
-(`FLUSH ERROR LOGS`), and says `rotated=true`. Where `log_error_services` names
+file the server last named, so the lines of a crash and a restart are sent; but
+the agent learns where the log is from the server, so until it has connected
+once the block says `settings_unread`. A rotation is followed as soon as another
+file is at the log's path, and says `rotated=true`: the renamed file is read to
+its end first, and what the server writes to it after that, until `FLUSH ERROR
+LOGS` opens the new one, is not sent. Where the new file cannot be opened, the
+block says `reason=unreadable` until it can. Where `log_error_services` names
 only the JSON or the system-log sink, no `[ERROR]` entry reaches the file and
 the block's `matched=0` says nothing, though a crash report, which the server
 writes to the file directly, is still sent.
@@ -510,9 +520,9 @@ a read. Two things must both hold for there to be any:
   official Docker image logs to `stderr`, which is no file at all. Where the
   open fails, `my_metadata.txt`'s `log_open_error` says how: `not_found`, a
   path the agent cannot see (the server's, in another container or machine),
-  or `permission_denied`, a file it may not read. MySQL creates its log 0640,
-  owned by its own account, so an agent on the database host is refused it
-  unless it runs in the server's group.
+  or `permission_denied`, a file it may not read. The log is 0640, so an agent
+  on the database host is refused it unless it runs in the file's group: `adm`
+  with Ubuntu's and Oracle's Debian packages, `mysql` with Oracle's RPMs.
 
 Telling one report from the next takes a third, `log_error_verbosity=3`.
 InnoDB opens each report with a `[Note]`, and the default verbosity of 2 drops

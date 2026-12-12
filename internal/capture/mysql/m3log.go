@@ -39,6 +39,35 @@ const logReadChunk = 1 << 20
 // it quotes, which is kept out of the statement's redaction.
 var errorCodeSuffix = regexp.MustCompile(`, Error_code: MY-\d+$`)
 
+// innodbRecordStart matches where InnoDB starts printing an index record or a tuple in an
+// entry: its fields, the row's values among them, run to the line's end, with no quotes.
+var innodbRecordStart = regexp.MustCompile(`TUPLE \(|RECORD\(|PHYSICAL RECORD|DATA TUPLE|\blen \d+; hex `)
+
+// crashReportLine matches the lines of a crash report other than its first and its
+// statement's, as MySQL 8.0, 8.4 and 9.7 write them. Any other line inside a report is
+// replaced whole: another thread's entry written into the statement's line leaves the rest of
+// the statement on a line of its own.
+var crashReportLine = regexp.MustCompile(`^(?:` + strings.Join([]string{
+	``,
+	`Signal SIG[A-Z]+ \([^()]*\) at address 0x[0-9a-f]+`,
+	`Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware\.`,
+	`BuildID\[sha1\]=[0-9a-f]+`,
+	`Thread pointer: 0x[0-9a-f]+`,
+	`Attempting backtrace\. You can use the following information to find out`,
+	`where mysqld died\. If you see no messages after this, something went`,
+	`terribly wrong\.\.\.`,
+	`stack_bottom = [0-9a-f]+ thread_stack 0x[0-9a-f]+`,
+	`\s*#\d+ 0x[0-9a-f]+ \S.*`,
+	`\S+\(.*\) \[0x[0-9a-f]+\]`,
+	`Trying to get some variables\.`,
+	`Some pointers may be invalid and cause the dump to abort\.`,
+	`Connection ID \(thread ID\): \d+`,
+	`Status: [A-Z_]+`,
+	`The manual page at https?://\S+ contains`,
+	`information that should help you find out what is causing the crash\.`,
+	`Writing a core file`,
+}, "|") + `)$`)
+
 // errorLogSettings are the variables that give the error log's path, as my_metadata_server
 // last read them in the process.
 type errorLogSettings struct {
@@ -72,9 +101,13 @@ func (*m3LogBlock) Info() dbcore.BlockInfo {
 // cycle: with the lines, or with why the log cannot be read. It runs no statement, so its
 // times are empty.
 func (b *m3LogBlock) Read(_ context.Context, _ MonitorCycle, body io.Writer) (dbcore.SampleHeader, error) {
-	reason, openError := b.tail.openLog(*b.settings)
-	if reason != "" {
-		return dbcore.SampleHeader{Status: dbcore.StatusOK, Fields: b.reasonFields(reason, openError)}, nil
+	if err := b.tail.open(*b.settings); err != nil {
+		var unavailable *logUnavailableError
+		if !errors.As(err, &unavailable) {
+			return dbcore.SampleHeader{}, err
+		}
+
+		return dbcore.SampleHeader{Status: dbcore.StatusOK, Fields: b.reasonFields(unavailable)}, nil
 	}
 
 	r := b.tail.read()
@@ -99,7 +132,7 @@ func (b *m3LogBlock) Read(_ context.Context, _ MonitorCycle, body io.Writer) (db
 }
 
 // readFields returns the keys of a block that read the log.
-func (b *m3LogBlock) readFields(r *errorLogRead, size int) []dbcore.HeaderField {
+func (b *m3LogBlock) readFields(r *logReadResult, size int) []dbcore.HeaderField {
 	fields := []dbcore.HeaderField{
 		kv("log_path", b.tail.path),
 		kv("log_access", LogAccessDirect),
@@ -145,16 +178,16 @@ func (b *m3LogBlock) readFields(r *errorLogRead, size int) []dbcore.HeaderField 
 
 // reasonFields returns the keys of a block that found no log to read. It has no matched=,
 // so that nothing reads it as a log without errors.
-func (b *m3LogBlock) reasonFields(reason, openError string) []dbcore.HeaderField {
+func (b *m3LogBlock) reasonFields(e *logUnavailableError) []dbcore.HeaderField {
 	access := LogAccessNone
-	if reason == logReasonSettingsUnread {
+	if e.reason == logReasonSettingsUnread {
 		access = LogAccessUnknown
 	}
 
-	fields := []dbcore.HeaderField{kv("reason", reason), kv("log_access", access)}
+	fields := []dbcore.HeaderField{kv("reason", e.reason), kv("log_access", access)}
 
-	if openError != "" {
-		fields = append(fields, kv("log_open_error", openError))
+	if e.openError != "" {
+		fields = append(fields, kv("log_open_error", e.openError))
 	}
 
 	if b.tail.path != "" {
@@ -173,8 +206,8 @@ type errorLogTail struct {
 	offset     int64
 	firstBytes []byte
 
-	// partialLine is the line read so far, without its line break: at most m3MaxLineBytes,
-	// lineCut marking that the rest up to the line break was dropped.
+	// partialLine is the line read so far, without its line break: at most m3MaxLineBytes
+	// and a carriage return, lineCut marking that the rest up to the line break was dropped.
 	partialLine []byte
 	lineCut     bool
 
@@ -186,8 +219,23 @@ type errorLogTail struct {
 	inCrashReport bool
 }
 
-// errorLogRead is what one cycle read of the log.
-type errorLogRead struct {
+// logUnavailableError says why the log block read no log: its reason= and, beside
+// unreadable, how opening the file failed.
+type logUnavailableError struct {
+	reason    string
+	openError string
+}
+
+func (e *logUnavailableError) Error() string {
+	if e.openError != "" {
+		return "error log " + e.reason + ": " + e.openError
+	}
+
+	return "error log not read: " + e.reason
+}
+
+// logReadResult holds what one cycle's read of the log found and the lines it writes.
+type logReadResult struct {
 	from, to int64
 
 	// rotated and fileTruncated say the read went on in a new file, or in the same file
@@ -200,7 +248,7 @@ type errorLogRead struct {
 	scanTruncated bool
 	skipped       int64
 
-	// partial says a crash report or a line the block writes was dropped before its end.
+	// partial says a crash report or a line the block would write was dropped before its end.
 	partial bool
 
 	readErrors int
@@ -216,12 +264,12 @@ type errorLogRead struct {
 	lines []string
 }
 
-// openLog finds the log at the path the settings give and opens it at its end where the
-// tail has no file open, in every cycle until it opens. It returns why the log cannot be
-// read, and beside unreadable how the open failed; both empty where the log is open.
-func (t *errorLogTail) openLog(s errorLogSettings) (reason, openError string) {
+// open finds the log at the path the settings give and opens it at its end where the tail
+// has no file open, in every cycle until it opens. Its error, a *logUnavailableError, says
+// why the log cannot be read.
+func (t *errorLogTail) open(s errorLogSettings) error {
 	if !s.read {
-		return logReasonSettingsUnread, ""
+		return &logUnavailableError{reason: logReasonSettingsUnread}
 	}
 
 	path, reason := resolveErrorLog(s.logError, s.datadir)
@@ -232,35 +280,36 @@ func (t *errorLogTail) openLog(s errorLogSettings) (reason, openError string) {
 	}
 
 	if path == "" {
-		return reason, ""
+		return &logUnavailableError{reason: reason}
 	}
 
 	if t.file != nil {
-		return "", ""
+		return nil
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
-		return logReasonUnreadable, openErrorClass(err)
+		return &logUnavailableError{reason: logReasonUnreadable, openError: openErrorClass(err)}
 	}
 
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
 
-		return logReasonUnreadable, openErrorClass(err)
+		return &logUnavailableError{reason: logReasonUnreadable, openError: openErrorClass(err)}
 	}
 
 	t.setFile(file, info.Size())
 
-	return "", ""
+	return nil
 }
 
 // setFile makes file the one the tail reads, from offset. A position inside a line drops
-// that line's rest.
+// that line's rest. A failed read of the first bytes keeps fewer, and the next read of the
+// file counts the failure.
 func (t *errorLogTail) setFile(file *os.File, offset int64) {
 	t.file, t.offset = file, offset
-	t.firstBytes = t.readFirstBytes(offset)
+	t.firstBytes, _ = t.currentFirstBytes(offset)
 	t.partialLine, t.lineCut, t.inCrashReport = t.partialLine[:0], false, false
 	t.skipRestOfLine = !t.atLineStart()
 }
@@ -277,12 +326,12 @@ func (t *errorLogTail) close() {
 // rotation the new file from its start. Where the new file cannot be opened, the block
 // writes the old file's read and the tail closes it, so that the next cycle says why it
 // cannot read the log rather than read a file the server no longer writes.
-func (t *errorLogTail) read() *errorLogRead {
-	r := &errorLogRead{from: t.offset}
+func (t *errorLogTail) read() *logReadResult {
+	r := &logReadResult{from: t.offset}
 
 	if t.replaced() {
 		t.readFile(r)
-		t.dropUnfinished(r)
+		t.dropUnfinished(r, true)
 
 		previousTo := t.offset
 		t.close()
@@ -304,8 +353,9 @@ func (t *errorLogTail) read() *errorLogRead {
 	return r
 }
 
-// replaced reports whether the file at the log's path is not the one the tail holds. A path that cannot be read leaves the held file, which the server may still
-// write: MySQL renames a log and opens a new one only at FLUSH ERROR LOGS.
+// replaced reports whether the file at the log's path is not the one the tail holds. A
+// path that cannot be read leaves the held file, which the server may still write: MySQL
+// renames a log and opens a new one only at FLUSH ERROR LOGS.
 func (t *errorLogTail) replaced() bool {
 	current, err := os.Stat(t.path)
 	if err != nil {
@@ -320,18 +370,25 @@ func (t *errorLogTail) replaced() bool {
 // readFile reads what the held file gained, up to its size now: from its start where it
 // was truncated, and none of it where more than MaxScanBytes arrived, which the tail
 // skips.
-func (t *errorLogTail) readFile(r *errorLogRead) {
+func (t *errorLogTail) readFile(r *logReadResult) {
 	info, err := t.file.Stat()
 	if err != nil {
-		r.readErrors++
+		t.closeAfterReadError(r)
 
 		return
 	}
 
 	size := info.Size()
 
-	if first := t.readFirstBytes(size); size < t.offset || !bytes.HasPrefix(first, t.firstBytes) {
-		t.dropUnfinished(r)
+	first, err := t.currentFirstBytes(size)
+	if err != nil {
+		t.closeAfterReadError(r)
+
+		return
+	}
+
+	if size < t.offset || !bytes.HasPrefix(first, t.firstBytes) {
+		t.dropUnfinished(r, false)
 
 		r.fileTruncated, r.previousTo, r.from = true, t.offset, 0
 		t.offset, t.firstBytes = 0, first
@@ -340,7 +397,7 @@ func (t *errorLogTail) readFile(r *errorLogRead) {
 	}
 
 	if size-t.offset > MaxScanBytes {
-		t.dropUnfinished(r)
+		t.dropUnfinished(r, false)
 
 		r.scanTruncated = true
 		r.skipped += size - t.offset
@@ -359,7 +416,7 @@ func (t *errorLogTail) readFile(r *errorLogRead) {
 
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				r.readErrors++
+				t.closeAfterReadError(r)
 			}
 
 			return
@@ -367,13 +424,25 @@ func (t *errorLogTail) readFile(r *errorLogRead) {
 	}
 }
 
-// readFirstBytes returns the file's first bytes, at most logFirstBytes and none past size.
-func (t *errorLogTail) readFirstBytes(size int64) []byte {
+// closeAfterReadError counts a failed read of the held file and closes the file, so that
+// the next cycle opens the file at the log's path again, at its end.
+func (t *errorLogTail) closeAfterReadError(r *logReadResult) {
+	r.readErrors++
+	t.dropUnfinished(r, false)
+	t.close()
+}
+
+// currentFirstBytes returns the file's first bytes, at most logFirstBytes and none past
+// size, and those it read before an error.
+func (t *errorLogTail) currentFirstBytes(size int64) ([]byte, error) {
 	first := make([]byte, min(size, logFirstBytes))
 
-	n, _ := t.file.ReadAt(first, 0)
+	n, err := t.file.ReadAt(first, 0)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
 
-	return first[:n]
+	return first[:n], err
 }
 
 // atLineStart reports whether the tail's position follows a line break or opens the file.
@@ -389,11 +458,15 @@ func (t *errorLogTail) atLineStart() bool {
 	return n == 1 && before[0] == '\n'
 }
 
-// dropUnfinished drops what the tail had not finished before a rotation, a truncation or
-// a skip: the line read so far, and a crash report whose end was not read. Either is
-// partial_event=true where it would have been written.
-func (t *errorLogTail) dropUnfinished(r *errorLogRead) {
-	if t.inCrashReport || (!t.skipRestOfLine && opensEntryToWrite(string(t.partialLine))) {
+// dropUnfinished drops what the tail had not finished before a rotation, a truncation, a
+// skip or a failed read: the line read so far, and a crash report whose end was not read.
+// Either is partial_event=true where the block would have written it, a crash report only
+// where the file's rest was not read: a rotation reads the old file to its end.
+func (t *errorLogTail) dropUnfinished(r *logReadResult, readToEnd bool) {
+	line := string(t.partialLine)
+	unfinishedLine := !t.skipRestOfLine && (opensEntryToWrite(line) || (t.inCrashReport && line != "" && !hasLogPrefix(line)))
+
+	if len(r.lines) < m3MaxLogLines && (unfinishedLine || (t.inCrashReport && !readToEnd)) {
 		r.partial = true
 	}
 
@@ -402,7 +475,7 @@ func (t *errorLogTail) dropUnfinished(r *errorLogRead) {
 
 // splitLines splits what a read returned into lines. A line is matched only once its line
 // break has been read; what the read ended inside waits for the next read.
-func (t *errorLogTail) splitLines(r *errorLogRead, chunk []byte) {
+func (t *errorLogTail) splitLines(r *logReadResult, chunk []byte) {
 	for len(chunk) > 0 {
 		end := bytes.IndexByte(chunk, '\n')
 		if end < 0 {
@@ -418,13 +491,14 @@ func (t *errorLogTail) splitLines(r *errorLogRead, chunk []byte) {
 	}
 }
 
-// appendToLine adds part of a line to the line read so far, keeping at most m3MaxLineBytes.
+// appendToLine adds part of a line to the line read so far, keeping at most m3MaxLineBytes
+// and one more byte for the carriage return a line may end with.
 func (t *errorLogTail) appendToLine(part []byte) {
 	if t.skipRestOfLine || t.lineCut {
 		return
 	}
 
-	room := m3MaxLineBytes - len(t.partialLine)
+	room := m3MaxLineBytes + 1 - len(t.partialLine)
 	if len(part) > room {
 		part, t.lineCut = part[:room], true
 	}
@@ -433,43 +507,41 @@ func (t *errorLogTail) appendToLine(part []byte) {
 }
 
 // finishLine passes on the line read so far, its line break just read.
-func (t *errorLogTail) finishLine(r *errorLogRead) {
-	line, cut, skip := string(t.partialLine), t.lineCut, t.skipRestOfLine
+func (t *errorLogTail) finishLine(r *logReadResult) {
+	line, restDropped, skip := string(t.partialLine), t.lineCut, t.skipRestOfLine
 	t.partialLine, t.lineCut, t.skipRestOfLine = t.partialLine[:0], false, false
 
 	if skip {
 		return
 	}
 
-	if !cut {
+	if !restDropped {
 		line = strings.TrimSuffix(line, "\r")
 	}
 
-	t.matchLine(r, line, cut)
+	t.matchLine(r, line, len(line) > m3MaxLineBytes)
 }
 
 // matchLine writes line where the block takes it: an [ERROR] entry, or a line of a crash
 // report, from its first line up to the next line in the error log's time form.
-func (t *errorLogTail) matchLine(r *errorLogRead, line string, cut bool) {
+func (t *errorLogTail) matchLine(r *logReadResult, line string, cut bool) {
 	switch {
 	case isCrashReportStart(line):
 		t.inCrashReport = true
 		r.matched++
+		r.write(line, cut, redactCrashReportLine)
 
 	case hasLogPrefix(line):
 		t.inCrashReport = false
 
-		if _, priority := entryCode(line); priority != "ERROR" {
-			return
+		if _, priority := entryCode(line); priority == "ERROR" {
+			r.matched++
+			r.write(line, cut, redactEntry)
 		}
 
-		r.matched++
-
-	case !t.inCrashReport:
-		return
+	case t.inCrashReport:
+		r.write(line, cut, redactCrashReportLine)
 	}
-
-	r.write(line, cut)
 }
 
 // opensEntryToWrite reports whether line, whole or its start, opens an entry the block
@@ -480,9 +552,10 @@ func opensEntryToWrite(line string) bool {
 	return priority == "ERROR" || isCrashReportStart(line)
 }
 
-// write adds a matched line to the block, up to m3MaxLogLines. A line cut at m3MaxLineBytes
-// is cut, then redacted, then marked, so that no replacement takes the mark.
-func (r *errorLogRead) write(line string, cut bool) {
+// write adds a matched line to the block, up to m3MaxLogLines, its values replaced by
+// redact. A line over m3MaxLineBytes is cut, then redacted, then marked, so that no
+// replacement takes the mark; a line the replacements made longer is cut again.
+func (r *logReadResult) write(line string, cut bool, redact func(string) (string, int)) {
 	if len(r.lines) == m3MaxLogLines {
 		r.dropped++
 
@@ -491,14 +564,14 @@ func (r *errorLogRead) write(line string, cut bool) {
 
 	if cut {
 		line = cutBytes(line, m3MaxLineBytes-len(lineCutMark))
-		r.linesCut++
 	}
 
-	text, n := redactLogLine(line)
+	text, n := redact(line)
 	r.redacted += n
 
-	if cut {
-		text += lineCutMark
+	if cut || len(text) > m3MaxLineBytes {
+		text = cutBytes(text, m3MaxLineBytes-len(lineCutMark)) + lineCutMark
+		r.linesCut++
 	}
 
 	r.lines = append(r.lines, text)
@@ -517,14 +590,12 @@ func cutBytes(s string, n int) string {
 	return s[:n]
 }
 
-// redactLogLine replaces the values in a line the block writes: a crash report's statement as SQL,
-// and any other line by the rule for a server's message, a replica's trailing error code
-// kept.
-func redactLogLine(line string) (string, int) {
-	if at := crashReportQuery.FindStringIndex(line); at != nil {
-		statement, n := redactStatement(line[at[1]:])
-
-		return line[:at[1]] + statement, n
+// redactEntry replaces the values in an [ERROR] entry: an InnoDB record or tuple whole, and
+// the rest by the rule for a server's message, a replica's trailing error code kept.
+func redactEntry(line string) (string, int) {
+	record, n := "", 0
+	if at := innodbRecordStart.FindStringIndex(line); at != nil {
+		line, record, n = line[:at[0]], redactedValue, 1
 	}
 
 	suffix := ""
@@ -532,7 +603,23 @@ func redactLogLine(line string) (string, int) {
 		line, suffix = line[:at[0]], line[at[0]:]
 	}
 
-	text, n := redactServerMessage(line)
+	text, m := redactServerMessage(line)
 
-	return text + suffix, n
+	return text + suffix + record, n + m
+}
+
+// redactCrashReportLine replaces the values in a line of a crash report: the statement as
+// SQL, and a line in none of the report's own shapes whole.
+func redactCrashReportLine(line string) (string, int) {
+	if at := crashReportQuery.FindStringIndex(line); at != nil {
+		statement, n := redactStatement(line[at[1]:])
+
+		return line[:at[1]] + statement, n
+	}
+
+	if (isCrashReportStart(line) && strings.HasSuffix(line, " ;")) || crashReportLine.MatchString(line) {
+		return line, 0
+	}
+
+	return redactedValue, 1
 }

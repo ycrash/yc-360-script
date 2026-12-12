@@ -551,8 +551,16 @@ for the run that made them.
   of 49,175 bytes with no time, and the assertion's `InnoDB:` lines before the
   crash report.
 
-The last six were measured on 2026-12-11 for the M3 plan's second review, in
-throwaway containers.
+- `8.4.13-crash-statement-split.log` - a crash during a statement of 12.6 MB
+  while an event failed every second: the server writes the statement a byte at
+  a time, so two of the event's `[ERROR]` entries land inside the `Query (`
+  line, each followed by a line break, and the rest of the statement runs on in
+  two lines of its own that start with its numbers. Each of the three lines is
+  shortened here to at most its first and last 300 bytes, joined after a `, `
+  of the statement's list; nothing else is changed.
+
+The last seven were measured in throwaway containers, the first six on
+2026-12-11, the last on 2026-12-12.
 
 ## Goldens
 

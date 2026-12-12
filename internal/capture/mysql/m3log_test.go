@@ -323,14 +323,16 @@ func TestLogBlockWritesNoStatementLineOutsideACrashReport(t *testing.T) {
 func TestLogBlockOpenedInsideACrashReportWritesNoneOfItsRest(t *testing.T) {
 	l := newTestLog(t)
 	l.append(datelessCrashLine, "Thread pointer: 0x7fff80012a40")
-	l.appendText("Query (7fff800057d8): SELECT 'rev-line2-quoted' AS a,")
+	l.appendText("Query (7fff800057d8): SELECT 'rev-line2-quoted' AS a, '")
 	l.read()
 
-	l.append(" 4532015112830366 AS card_no FROM DUAL", "Connection ID (thread ID): 11", pageCorruptionLine)
+	l.append(pageCorruptionLine[:60]+" rev-line4' AS b FROM DUAL", "Connection ID (thread ID): 11", pageCorruptionLine)
 
 	_, text := l.read()
 
-	assert.Equal(t, pageCorruptionLine+"\n", text, "the line the log ended inside, and the report's rest, are dropped")
+	assert.Equal(t, pageCorruptionLine+"\n", text,
+		"the rest of the line the log ended inside is dropped though it looks like an entry, and no report is open")
+	assertNoPlantedValue(t, text)
 }
 
 func TestLogBlockWaitsForTheLineBreakOfALineTheReadEndsInside(t *testing.T) {
@@ -396,11 +398,13 @@ func TestLogBlockDropsTheRestOfALineLongerThanTheScanCap(t *testing.T) {
 	assert.Empty(t, headerValue(header, "partial_event"), "no report was open: its first line was skipped too")
 	assert.Equal(t, "0", headerValue(header, "matched"))
 
-	l.append("778899 FROM DUAL", "Connection ID (thread ID): 11", pageCorruptionLine)
+	l.append(pageCorruptionLine[:60]+" 778899 FROM DUAL", "Connection ID (thread ID): 11", pageCorruptionLine)
 
 	_, second := l.read()
 
-	assert.Equal(t, pageCorruptionLine+"\n", second, "the skip ended inside the statement's line, whose rest is dropped")
+	assert.Equal(t, pageCorruptionLine+"\n", second,
+		"the skip ended inside the statement's line, whose rest is dropped though it looks like an entry")
+	assertNoPlantedValue(t, second)
 }
 
 func TestLogBlockSaysACrashReportASkipCutIsPartial(t *testing.T) {
@@ -416,6 +420,149 @@ func TestLogBlockSaysACrashReportASkipCutIsPartial(t *testing.T) {
 	assert.Empty(t, text)
 	assert.Equal(t, "true", headerValue(header, "scan_truncated"))
 	assert.Equal(t, "true", headerValue(header, "partial_event"))
+}
+
+func TestLogBlockReplacesTheRestOfAStatementAnotherEntrySplit(t *testing.T) {
+	report := crashReport(t, measuredLog(t, "8.4.13-crash-statement-split.log"))
+
+	l := openTestLog(t)
+	l.append(report...)
+	l.append(serverStartLine)
+
+	header, text := l.read()
+
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	require.Len(t, lines, len(report))
+	assert.NotContains(t, text, "91000000", "no value of the statement")
+	assert.NotContains(t, text, "rev-il")
+
+	for i, line := range report {
+		switch {
+		case strings.HasPrefix(line, "Query ("):
+			assert.True(t, strings.HasPrefix(lines[i], "Query (ffff4164f160): SELECT SLEEP(<redacted>) "), lines[i])
+		case strings.HasPrefix(line, "97, "), strings.HasPrefix(line, "00468137, "):
+			assert.Equal(t, "<redacted>", lines[i], "the rest of the statement, on a line of its own, is replaced whole")
+		default:
+			assert.Equal(t, line, lines[i], "a line in the report's own shapes is written as read")
+		}
+	}
+
+	assert.Equal(t, "1", headerValue(header, "matched"), "the entries written inside the statement's line open no line")
+}
+
+func TestLogBlockReplacesALineOfACrashReportInNoneOfItsShapes(t *testing.T) {
+	l := openTestLog(t)
+	l.append(datelessCrashLine, "Thread pointer: 0x7fff80012a40 rev-line4", deadlockDumpLine, "Status: NOT_KILLED", serverStartLine)
+
+	header, text := l.read()
+
+	assert.Equal(t, datelessCrashLine+"\n<redacted>\n<redacted>\nStatus: NOT_KILLED\n", text)
+	assert.Equal(t, "2", headerValue(header, "redacted"))
+}
+
+func TestLogBlockReplacesTheRecordAnInnoDBEntryPrints(t *testing.T) {
+	prefix := "2026-12-11T12:50:00.000000Z 9 [ERROR] [MY-011825] [InnoDB] Record in index `idx_email` of table " +
+		"`shop`.`users` was not found on update: "
+	cases := map[string]string{
+		"a tuple and a record": "TUPLE (info_bits=0, 2 fields): {[22]bob.secret@example.com(0x626f622e736563726574)," +
+			"[4]    (0x800BD7BB)} at: COMPACT RECORD(info_bits=0, 2 fields): {[22]bob.secret@example.com(0x626f62)," +
+			"[4]    (0x800BD7BB)}",
+		"a physical record": "PHYSICAL RECORD: n_fields 2; compact format; info bits 0  0: len 22; hex 626f622e; " +
+			"asc bob.secret@example.com;; 1: len 4; hex 800bd7bb; asc     ;;",
+		"a data tuple": "DATA TUPLE: 2 fields;  0: len 22; hex 626f622e; asc bob.secret@example.com;;",
+	}
+
+	for name, record := range cases {
+		t.Run(name, func(t *testing.T) {
+			l := openTestLog(t)
+			l.append(prefix + record)
+
+			header, text := l.read()
+
+			assert.Equal(t, prefix+"<redacted>\n", text, "the record's fields replaced to the line's end")
+			assert.Equal(t, "1", headerValue(header, "redacted"))
+		})
+	}
+}
+
+func TestLogBlockCutsALineTheReplacementsMadeLongerThanTheLimit(t *testing.T) {
+	query := "Query (7fff800057d8): SELECT " + strings.Repeat("1,", 100000) + "1 FROM DUAL"
+	require.Less(t, len(query), m3MaxLineBytes)
+
+	l := openTestLog(t)
+	l.append(datelessCrashLine, query, serverStartLine)
+
+	header, text := l.read()
+
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	require.Len(t, lines, 2)
+	assert.Len(t, lines[1], m3MaxLineBytes, "no line the block writes is longer than the limit")
+	assert.True(t, strings.HasSuffix(lines[1], lineCutMark))
+	assert.Equal(t, "1", headerValue(header, "events_truncated"))
+}
+
+func TestLogBlockReadsLinesThatEndWithACarriageReturn(t *testing.T) {
+	longest := pageCorruptionLine + " " + strings.Repeat("x", m3MaxLineBytes-len(pageCorruptionLine)-1)
+	require.Len(t, longest, m3MaxLineBytes)
+
+	l := openTestLog(t)
+	l.appendText(pageCorruptionLine + "\r\n" + longest + "\r\n")
+
+	header, text := l.read()
+
+	assert.Equal(t, pageCorruptionLine+"\n"+longest+"\n", text, "the carriage return is not part of the line")
+	assert.Empty(t, headerValue(header, "events_truncated"), "a line of the limit's length is not cut for its carriage return")
+}
+
+func TestLogBlockSaysPartialEventForAnUnfinishedErrorLineItDrops(t *testing.T) {
+	drops := map[string]func(l *testLog){
+		"a rotation": func(l *testLog) {
+			require.NoError(t, os.Rename(l.path, l.path+".1"))
+			require.NoError(t, os.WriteFile(l.path, []byte(serverStartLine+"\n"), 0o600))
+		},
+		"a truncation": func(l *testLog) {
+			require.NoError(t, os.Truncate(l.path, 0))
+			l.append(serverStartLine, selfSignedWarning, serverStartLine)
+		},
+		"a skip": func(l *testLog) {
+			l.appendText("\n" + strings.Repeat(selfSignedWarning+"\n", MaxScanBytes/len(selfSignedWarning)+1))
+		},
+	}
+
+	unfinished := []struct{ name, line, want string }{
+		{"an error entry", pageCorruptionLine[:60], "true"},
+		{"a warning", selfSignedWarning[:60], ""},
+	}
+
+	for name, drop := range drops {
+		for _, u := range unfinished {
+			t.Run(name+" after "+u.name, func(t *testing.T) {
+				l := openTestLog(t)
+				l.appendText(u.line)
+				l.read()
+
+				drop(l)
+
+				header, _ := l.read()
+
+				assert.Equal(t, u.want, headerValue(header, "partial_event"), "only a line the block would write is partial")
+			})
+		}
+	}
+}
+
+func TestLogBlockSaysNoPartialEventForACrashReportARotationReadToItsEnd(t *testing.T) {
+	l := openTestLog(t)
+	l.append(datelessCrashLine, "Thread pointer: 0x7fff80012a40", "Status: NOT_KILLED")
+	l.read()
+
+	require.NoError(t, os.Rename(l.path, l.path+".1"))
+	require.NoError(t, os.WriteFile(l.path, []byte(serverStartLine+"\n"), 0o600))
+
+	header, _ := l.read()
+
+	assert.Equal(t, "true", headerValue(header, "rotated"))
+	assert.Empty(t, headerValue(header, "partial_event"), "the old file was read to its end, so none of the report was lost")
 }
 
 func TestLogBlockWritesTheFirst200LinesOfACycle(t *testing.T) {
@@ -534,6 +681,39 @@ func TestLogBlockReadsALogThatShrank(t *testing.T) {
 	assert.Equal(t, "0", headerValue(header, "from_offset"))
 }
 
+func TestLogBlockReadsALogCutShorterWithItsFirstBytesKept(t *testing.T) {
+	l := newTestLog(t)
+	l.append(eventFailedNote, selfSignedWarning, eventFailedNote)
+	l.read()
+
+	position := l.size()
+	require.NoError(t, os.Truncate(l.path, int64(len(eventFailedNote)+1)))
+	l.append(pageCorruptionLine)
+	require.Less(t, l.size(), position)
+
+	header, text := l.read()
+
+	assert.Equal(t, pageCorruptionLine+"\n", text, "read from the file's start")
+	assert.Equal(t, "true", headerValue(header, "file_truncated"))
+	assert.Equal(t, strconv.FormatInt(position, 10), headerValue(header, "previous_to_offset"))
+}
+
+func TestLogBlockFindsATruncationOfALogFirstOpenedEmpty(t *testing.T) {
+	l := openTestLog(t)
+	l.append(eventFailedNote)
+	l.read()
+
+	position := l.size()
+	require.NoError(t, os.Truncate(l.path, 0))
+	l.append(serverStartLine, pageCorruptionLine)
+	require.Greater(t, l.size(), position)
+
+	header, text := l.read()
+
+	assert.Equal(t, pageCorruptionLine+"\n", text, "the first bytes it keeps grew as the file did")
+	assert.Equal(t, "true", headerValue(header, "file_truncated"))
+}
+
 func TestLogBlockSaysWhyItCannotReadTheLog(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.log")
@@ -621,7 +801,24 @@ func TestLogBlockOpensTheLogTheSettingsNameWhenTheyChange(t *testing.T) {
 	assert.Equal(t, strconv.Itoa(len(pageCorruptionLine)+1), headerValue(header, "from_offset"), "at its end")
 }
 
-func TestLogBlockCountsAReadThatFailed(t *testing.T) {
+func TestLogBlockOpensTheLogAtANewPathWithNoCrashReportOpen(t *testing.T) {
+	l := openTestLog(t)
+	l.append(datelessCrashLine, "Thread pointer: 0x7fff80012a40")
+	l.read()
+
+	moved := &testLog{t: t, path: filepath.Join(filepath.Dir(l.path), "moved.log")}
+	require.NoError(t, os.WriteFile(moved.path, nil, 0o600))
+	l.block.settings.set(moved.path, filepath.Dir(moved.path))
+	l.read()
+
+	moved.append("Thread pointer: 0x7fff80012a40", pageCorruptionLine)
+
+	_, text := l.read()
+
+	assert.Equal(t, pageCorruptionLine+"\n", text, "the report open in the old file does not go on in the new one")
+}
+
+func TestLogBlockReopensTheLogAtItsEndAfterAFailedRead(t *testing.T) {
 	l := openTestLog(t)
 	l.append(pageCorruptionLine)
 	require.NoError(t, l.block.tail.file.Close())
@@ -631,6 +828,17 @@ func TestLogBlockCountsAReadThatFailed(t *testing.T) {
 	assert.Empty(t, text)
 	assert.Equal(t, "1", headerValue(header, "read_errors"))
 	assert.Equal(t, "0", headerValue(header, "matched"))
+
+	header, _ = l.read()
+
+	assert.Equal(t, strconv.FormatInt(l.size(), 10), headerValue(header, "from_offset"), "opened again, at its end")
+	assert.Empty(t, headerValue(header, "read_errors"))
+
+	l.append(pageCorruptionLine)
+
+	_, text = l.read()
+
+	assert.Equal(t, pageCorruptionLine+"\n", text)
 }
 
 func TestSamplerReadsTheLogOnInACycleWithoutAConnection(t *testing.T) {
