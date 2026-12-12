@@ -18,10 +18,6 @@ import (
 	"yc-agent/test/e2e/harness"
 )
 
-// logStartMargin is how long a test waits, after a full capture has started, for its
-// log history to have read the log, before logging what its deadlock tail must copy.
-const logStartMargin = 10 * time.Second
-
 // logPaths finds the log_path= of each block of my_log_history.txt, one per log file.
 var logPaths = regexp.MustCompile(`(?m)^# engine=mysql source=my_log_history .* log_path=\S+`)
 
@@ -48,11 +44,15 @@ func hostUploads() map[string]int {
 var deadlockReport = regexp.MustCompile(`(?m)^TRANSACTION \d+, ACTIVE .*\n(?:.*\n){3}` +
 	regexp.QuoteMeta(`UPDATE yc_faults.items SET note = '<redacted>' WHERE id = <redacted>`) + `$`)
 
+// measuredOnTheHost is how the agent finds that it shares the host of a server the image's
+// entrypoint started: mysqld's process starts before the server, whose start its threads match.
+const measuredOnTheHost = "thread_start_time"
+
 // dataDirectory finds the data directory's row in a sample's host_volumes block.
 var dataDirectory = regexp.MustCompile(`(?m)^datadir,/var/lib/mysql,\d+,\d+,$`)
 
-// logged is the log_error_lines of every sample in sent.
-func logged(t *testing.T, sent []fakeserver.Request) string {
+// logErrorLines returns the log_error_lines blocks of every sample in sent.
+func logErrorLines(t *testing.T, sent []fakeserver.Request) string {
 	t.Helper()
 
 	var b strings.Builder
@@ -70,12 +70,10 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}})
 	faults := db.faults(t, dir)
 
-	// Before the agent starts, the server logs errors that carry values on each side of a
-	// log rotation, and a deadlock report.
+	// Before the agent starts, the server logs an error that carries a value, and a
+	// deadlock report.
 	ctx := t.Context()
-	require.NoError(t, faults.EventError(ctx, "before_rotation"))
-	db.rotateLog(t)
-	require.NoError(t, faults.EventError(ctx, "after_rotation"))
+	require.NoError(t, faults.EventError(ctx, "before_monitoring"))
 	require.NoError(t, faults.Deadlock(ctx))
 
 	opts := withPlantedValues(serverOptions(), faults)
@@ -85,15 +83,21 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 
 	agent := startAgentOnTheHost(t, dir, db, monitorArgs(config, server, srv.APIKey()))
 
-	// The samples read the log from where it ended when monitoring started.
+	// The samples read the log from where it ended when monitoring started, and follow it
+	// across a rotation.
 	harness.WaitUntil(t, 2*time.Minute, "the first sample", func() bool { return len(samples(srv)) >= 1 })
-	require.NoError(t, faults.EventError(ctx, "while_monitoring"))
+	db.rotateLog(t)
+	require.NoError(t, faults.EventError(ctx, "after_rotation"))
 
 	agent.WaitForConsole(t, "The server asked for a full capture of the database "+targetID+", for the incident at",
 		4*time.Minute)
 
-	// A deadlock while the full capture runs is its deadlock tail's to copy.
-	time.Sleep(logStartMargin)
+	// A deadlock after the log history has read the log is the deadlock tail's to copy.
+	harness.WaitUntil(t, time.Minute, "the log history's read", func() bool {
+		out, err := db.container.TryExec("sh", "-c", "cat "+harness.ContainerRunDir+"/yc-db-*/my_log_history.txt")
+
+		return err == nil && strings.Contains(out, " sample=1 ")
+	})
 	require.NoError(t, faults.Deadlock(ctx))
 
 	agent.WaitForConsole(t, "The full capture of the database "+targetID+" has ended.", 5*time.Minute)
@@ -102,7 +106,9 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	assert.Contains(t, res.Console, "the samples continue while it runs", "the console")
 	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
 	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
-	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "myMeta")), "agent_on_db_host,yes\n",
+	meta := string(harness.Body(t, srv, fakeserver.Receiver, "myMeta"))
+	assert.Contains(t, meta, "agent_on_db_host,yes\n", "the full capture's my_metadata.txt as the server received it")
+	assert.Contains(t, meta, "agent_on_db_host_by,"+measuredOnTheHost+"\n",
 		"the full capture's my_metadata.txt as the server received it")
 
 	// The samples go on beside the full capture, and say it is running. Each measures
@@ -118,6 +124,7 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 		}
 
 		assert.Contains(t, body, "agent_on_db_host,yes\n", "sample %d", sample.Seq)
+		assert.Contains(t, body, "agent_on_db_host_by,"+measuredOnTheHost+"\n", "sample %d", sample.Seq)
 
 		if harness.SampleStatus(body) == "complete" {
 			assert.Regexp(t, dataDirectory, harness.Block(body, "host_volumes"), "sample %d", sample.Seq)
@@ -132,14 +139,14 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 
 	// The samples carry the errors logged while monitoring, their values replaced, and
 	// none logged before it started.
-	lines := logged(t, samples(srv))
-	assert.Contains(t, lines, eventError("while_monitoring"), "the samples' log_error_lines")
-	assert.NotContains(t, lines, "before_rotation", "the samples' log_error_lines")
+	lines := logErrorLines(t, samples(srv))
+	assert.Contains(t, lines, eventError("after_rotation"), "the samples' log_error_lines")
+	assert.NotContains(t, lines, "before_monitoring", "the samples' log_error_lines")
 
 	// The full capture's history holds what was logged before the incident, from both
 	// files of the rotation, with its values replaced.
 	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
-	for _, name := range []string{"before_rotation", "after_rotation", "while_monitoring"} {
+	for _, name := range []string{"before_monitoring", "after_rotation"} {
 		assert.Contains(t, history, eventError(name), "my_log_history.txt as the server received it")
 	}
 
@@ -160,7 +167,10 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
-	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}, OutlivesServer: true})
+	db := startDatabase(t, dir, databaseOptions{
+		DockerOptions:               []string{harness.ContainerHostOption},
+		KeepRunningAfterServerStops: true,
+	})
 	faults := db.faults(t, dir)
 
 	// Before the agent starts, the server logs an error that carries a value, and a
@@ -198,7 +208,7 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	require.NoError(t, faults.EventError(ctx, "after_restart"))
 
 	harness.WaitUntil(t, 3*hostPeriod, "a sample with what was logged after the restart", func() bool {
-		return strings.Contains(logged(t, samples(srv)), "after_restart")
+		return strings.Contains(logErrorLines(t, samples(srv)), "after_restart")
 	})
 	res := agent.Stop(t, syscall.SIGTERM)
 
@@ -214,6 +224,11 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 
 	back := down + slices.Index(statuses[down:], "complete")
 	require.Greater(t, back, down+1, "samples sent while the database was down: %v", statuses)
+
+	for _, sample := range sent[:down] {
+		assert.Contains(t, harness.BodyOf(t, sample), "agent_on_db_host_by,"+measuredOnTheHost+"\n",
+			"sample %d, before the outage", sample.Seq)
+	}
 
 	// The outage's first cycle finds its connection ended by the shutdown, and each one
 	// after it is refused.
@@ -279,9 +294,9 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	backRun, backID := harness.RunOf(harness.BodyOf(t, sent[back]))
 	assert.NotEqual(t, firstRun, backRun, "the capture_id of the first sample after the restart")
 	assert.Equal(t, "1", backID, "the sample_id of the first sample after the restart")
-	assert.NotContains(t, harness.BodyOf(t, sent[back]), "agent_on_db_host_by,carried\n",
-		"the first sample after the restart")
-	assert.Contains(t, logged(t, sent[back:]), eventError("after_restart"),
+	assert.Contains(t, harness.BodyOf(t, sent[back]), "agent_on_db_host_by,process_start_time\n",
+		"the first sample after the restart, whose server's process started with it")
+	assert.Contains(t, logErrorLines(t, sent[back:]), eventError("after_restart"),
 		"the log_error_lines of the samples after the restart")
 
 	// Every cycle starts on the period's clock, and none is skipped.

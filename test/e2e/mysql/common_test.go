@@ -106,10 +106,10 @@ type databaseOptions struct {
 	DockerOptions []string
 	// ServerOptions are added to the server's command line.
 	ServerOptions []string
-	// OutlivesServer keeps the container running once MySQL stops, as the database's
-	// machine does, so that stopServer and startServer stop and start the database while
-	// an agent runs beside it in there.
-	OutlivesServer bool
+	// KeepRunningAfterServerStops keeps the container running once MySQL stops, as the
+	// database's machine does, so that stopServer and startServer stop and start the
+	// database while an agent runs beside it in there.
+	KeepRunningAfterServerStops bool
 }
 
 // startDatabase starts MySQL in a container with the documentation's settings, its error
@@ -122,9 +122,10 @@ func startDatabase(t *testing.T, dir string, opts databaseOptions) *database {
 	d.serverArgs = append(append([]string(nil), serverSettings...), opts.ServerOptions...)
 
 	// bash makes the log's directory, then runs the image's entrypoint, which starts the
-	// server as the mysql user; with OutlivesServer it goes on once the server has stopped.
+	// server as the mysql user; with KeepRunningAfterServerStops it goes on once the server
+	// has stopped.
 	script := `mkdir -p "$(dirname "$0")" && chown mysql:mysql "$(dirname "$0")" && exec docker-entrypoint.sh mysqld "$@"`
-	if opts.OutlivesServer {
+	if opts.KeepRunningAfterServerStops {
 		script = `mkdir -p "$(dirname "$0")" && chown mysql:mysql "$(dirname "$0")"; docker-entrypoint.sh mysqld "$@"; ` +
 			`exec sleep infinity`
 	}
@@ -198,7 +199,7 @@ func (d *database) exec(t *testing.T, statement string) {
 }
 
 // stopServer shuts MySQL down, as its service manager does, in a container started with
-// OutlivesServer, and waits until it no longer accepts connections.
+// KeepRunningAfterServerStops, and waits until it no longer accepts connections.
 func (d *database) stopServer(t *testing.T) {
 	t.Helper()
 
@@ -252,20 +253,20 @@ func (d *database) faults(t *testing.T, dir string) *dbfaults.MySQLInjector {
 	return f
 }
 
-// place is where the agent runs: where the config's host and port must lead.
-type place int
+// location is where the agent runs: where the config's host and port must lead.
+type location int
 
 const (
 	// fromAnotherMachine is a container of its own (startAgentElsewhere), which reaches
 	// the database through its published port.
-	fromAnotherMachine place = iota
+	fromAnotherMachine location = iota
 	// onTheHost is inside the database's container.
 	onTheHost
 )
 
 // config writes db.yaml into dir naming d as seen from where, with m3Frequency and a
 // full capture of captureDuration, and returns its name.
-func (d *database) config(t *testing.T, dir string, where place, m3Frequency, captureDuration time.Duration) string {
+func (d *database) config(t *testing.T, dir string, where location, m3Frequency, captureDuration time.Duration) string {
 	t.Helper()
 
 	host, port := "host.docker.internal", d.port

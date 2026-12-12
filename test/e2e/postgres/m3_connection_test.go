@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -86,9 +87,9 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	for _, sample := range samples(srv)[full : full+2] {
 		body := harness.BodyOf(t, sample)
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
-		assert.True(t, hasLine(harness.Block(body, "health_check"), "1,", ",too_many_connections,",
-			"FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)"),
-			"sample %d's health check records the refusal:\n%s", sample.Seq, harness.Block(body, "health_check"))
+		assert.Regexp(t, `(?m)^1,.*,too_many_connections,`+regexp.QuoteMeta("FATAL: remaining connection slots are "+
+			"reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)"), harness.Block(body, "health_check"),
+			"sample %d's health check records the refusal", sample.Seq)
 	}
 
 	harness.RequireEveryRequest(t, srv, 200)

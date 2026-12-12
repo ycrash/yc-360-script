@@ -60,10 +60,10 @@ type databaseOptions struct {
 	DockerOptions []string
 	// ServerOptions are added to the server's command line.
 	ServerOptions []string
-	// OutlivesServer keeps the container running once PostgreSQL stops, as the database's
-	// machine does, so that stopServer and startServer stop and start the database while
-	// an agent runs beside it in there.
-	OutlivesServer bool
+	// KeepRunningAfterServerStops keeps the container running once PostgreSQL stops, as the
+	// database's machine does, so that stopServer and startServer stop and start the
+	// database while an agent runs beside it in there.
+	KeepRunningAfterServerStops bool
 }
 
 // startDatabase starts PostgreSQL in a container, with pg_stat_statements loaded and its
@@ -84,7 +84,7 @@ func startDatabase(t *testing.T, dir string, opts databaseOptions) *database {
 	}, opts.ServerOptions...)
 	d.serverArgs = command
 
-	if opts.OutlivesServer {
+	if opts.KeepRunningAfterServerStops {
 		// bash runs the image's entrypoint as its child rather than becoming it, and
 		// goes on once the server has stopped.
 		dockerOptions = append(dockerOptions, "--entrypoint", "bash")
@@ -112,7 +112,7 @@ func (d *database) waitReady(t *testing.T) {
 }
 
 // stopServer stops PostgreSQL with a fast shutdown, as its service manager does, in a
-// container started with OutlivesServer.
+// container started with KeepRunningAfterServerStops.
 func (d *database) stopServer(t *testing.T) {
 	t.Helper()
 
@@ -159,13 +159,13 @@ func (d *database) exec(t *testing.T, statement string) string {
 		"-Atq", "-c", statement)
 }
 
-// place is where the agent runs: where the config's host and port must lead.
-type place int
+// location is where the agent runs: where the config's host and port must lead.
+type location int
 
 const (
 	// fromAnotherMachine is a container of its own (startAgentElsewhere), which reaches
 	// the database through its published port.
-	fromAnotherMachine place = iota
+	fromAnotherMachine location = iota
 	// onTheHost is inside the database's container.
 	onTheHost
 )
@@ -173,7 +173,7 @@ const (
 // target is what a config says about the database: where the agent runs, and the
 // settings a test changes.
 type target struct {
-	where place
+	where location
 	configFile
 }
 

@@ -4,7 +4,6 @@ package mysql
 
 import (
 	"fmt"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -78,6 +77,7 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	// Another application takes every connection the server has for users like the agent's.
 	release, _, err := faults.FillConnections(t.Context())
 	require.NoError(t, err)
+	t.Cleanup(release)
 
 	full := len(samples(srv))
 	harness.WaitUntil(t, 3*period, "two samples while the server has no free connection", func() bool {
@@ -93,26 +93,10 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 		body := harness.BodyOf(t, sample)
 		check := harness.Block(body, "health_check")
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
-		assert.True(t, hasLine(check, "1,", ",too_many_connections,Error 1040 (08004): Too many connections,"),
-			"sample %d's health check records the refusal:\n%s", sample.Seq, check)
+		assert.Regexp(t, `(?m)^1,[^,]*,[^,]*,,too_many_connections,Error 1040 \(08004\): Too many connections,$`, check,
+			"sample %d's health check records the refusal", sample.Seq)
 	}
 
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
-}
-
-// hasLine says whether one line of text holds every one of parts.
-func hasLine(text string, parts ...string) bool {
-	for line := range strings.Lines(text) {
-		all := true
-		for _, part := range parts {
-			all = all && strings.Contains(line, part)
-		}
-
-		if all {
-			return true
-		}
-	}
-
-	return false
 }

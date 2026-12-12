@@ -120,7 +120,7 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 		assert.Contains(t, logged.String(), entry, "the samples' log_error_lines")
 	}
 
-	assert.NotContains(t, logged.String(), "yc_marker_before_rotation", "the samples' log_error_lines")
+	assert.NotContains(t, logged.String(), "yc_marker_after_rotation", "the samples' log_error_lines")
 
 	// The full capture's history holds what was logged before the incident, from both
 	// sides of the rotation, with its values replaced.
@@ -250,7 +250,10 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	const hostPeriod = time.Minute
 
 	dir := harness.TestDir(t)
-	db := startDatabase(t, dir, databaseOptions{DockerOptions: []string{harness.ContainerHostOption}, OutlivesServer: true})
+	db := startDatabase(t, dir, databaseOptions{
+		DockerOptions:               []string{harness.ContainerHostOption},
+		KeepRunningAfterServerStops: true,
+	})
 	faults := db.faults(t, dir)
 
 	// Before the agent starts, the server logs errors that carry values.

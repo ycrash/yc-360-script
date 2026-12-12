@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	gomysql "github.com/go-sql-driver/mysql"
@@ -287,7 +288,8 @@ func (f *MySQLInjector) LockWait(ctx context.Context, d time.Duration) (wait fun
 
 // FillConnections opens connections as a user without CONNECTION_ADMIN until the server
 // refuses one for want of a slot (1040), and once a second takes any slot that has freed,
-// until release is called. It returns how many it opened at first.
+// until release is called; release may be called more than once. It returns how many it
+// opened at first.
 func (f *MySQLInjector) FillConnections(ctx context.Context) (release func(), opened int, err error) {
 	password := f.plant("filler")
 
@@ -371,12 +373,16 @@ func (f *MySQLInjector) FillConnections(ctx context.Context) (release func(), op
 
 	f.logf("connections: %d opened as %s, and the next refused for want of a slot", opened, fillerRole)
 
-	return func() {
-		close(stop)
-		<-stopped
-		closeAll()
+	var once sync.Once
 
-		f.logf("connections: %d released", len(held))
+	return func() {
+		once.Do(func() {
+			close(stop)
+			<-stopped
+			closeAll()
+
+			f.logf("connections: %d released", len(held))
+		})
 	}, opened, nil
 }
 

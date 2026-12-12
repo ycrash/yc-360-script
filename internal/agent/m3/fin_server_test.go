@@ -658,6 +658,29 @@ func testCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T, e engineCase)
 	assert.Empty(t, srv.Violations(), "the password reaches the server nowhere, and every request is as the server expects")
 }
 
+func TestAnM3DatabaseCycleListsNoProcesses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("processes are listed without a command on Windows")
+	}
+
+	runForEachEngine(t, testCycleListsNoProcesses)
+}
+
+func testCycleListsNoProcesses(t *testing.T, e engineCase) {
+	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
+	e.monitor(t, srv)
+	logs := captureLogEntries(t)
+
+	previous := executils.PSGetProcessIds
+	executils.PSGetProcessIds = executils.Command{filepath.Join(t.TempDir(), "missing-ps")}
+	t.Cleanup(func() { executils.PSGetProcessIds = previous })
+
+	require.NoError(t, newDatabaseApp(t).RunSingle())
+
+	assert.Empty(t, messagesContaining(logs(), "processes"), "a host without ps gives a database cycle no warning")
+	assert.Empty(t, srv.Violations())
+}
+
 // farFromUTC is 14 hours from UTC, so a ts= written in a zone other than the one the
 // agent names fails on any machine, including one set to UTC.
 const farFromUTC = "Pacific/Kiritimati"

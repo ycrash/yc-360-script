@@ -48,11 +48,13 @@ const (
 var errNotDisposable = errors.New("dbfaults: refusing to run against a server not marked disposable: " +
 	"the injector logs errors, can fill every connection slot and creates objects of its own")
 
-// Target is the server, and a superuser to connect as.
+// Target is the server, and a user with every privilege to connect as: a superuser on
+// PostgreSQL, root on MySQL.
 type Target struct {
 	Host string
 	Port int
-	// Database is where the injector's objects go; postgres when empty.
+	// Database is the one the injector connects to: postgres when empty on PostgreSQL,
+	// none on MySQL.
 	Database string
 	User     string
 	Password string
@@ -666,7 +668,8 @@ func (f *Injector) LoggedPlans(ctx context.Context, n int) error {
 
 // FillConnections opens connections as a role that is not a superuser until the server
 // refuses one for want of a slot (53300), and once a second takes any slot that has freed,
-// until release is called. Each refusal logs a FATAL. It returns how many it opened at first.
+// until release is called; release may be called more than once. Each refusal logs a FATAL.
+// It returns how many it opened at first.
 func (f *Injector) FillConnections(ctx context.Context) (release func(), opened int, err error) {
 	password := f.plant("filler")
 
@@ -734,15 +737,19 @@ func (f *Injector) FillConnections(ctx context.Context) (release func(), opened 
 
 	f.logf("connections: %d opened as %s, and the next refused for want of a slot", opened, fillerRole)
 
+	var once sync.Once
+
 	return func() {
-		close(stop)
-		<-stopped
+		once.Do(func() {
+			close(stop)
+			<-stopped
 
-		for _, conn := range held {
-			_ = conn.Close(context.Background())
-		}
+			for _, conn := range held {
+				_ = conn.Close(context.Background())
+			}
 
-		f.logf("connections: %d released", len(held))
+			f.logf("connections: %d released", len(held))
+		})
 	}, opened, nil
 }
 
