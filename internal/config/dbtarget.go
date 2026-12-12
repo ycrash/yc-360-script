@@ -80,7 +80,7 @@ const (
 	// test in internal/capture), so a maxed-out sample cannot outrun the next tick.
 	MinFrequency = 5 * time.Second
 
-	// MinDatabaseM3Frequency is the shortest m3Frequency under -m3 with a postgres target, so that
+	// MinDatabaseM3Frequency is the shortest m3Frequency under -m3 with a db: target, so that
 	// a read still running late in a cycle, which may take 10s, ends before the next cycle starts.
 	MinDatabaseM3Frequency = 40 * time.Second
 

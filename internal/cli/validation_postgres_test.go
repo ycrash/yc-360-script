@@ -365,15 +365,29 @@ func TestValidateMySQL(t *testing.T) {
 }
 
 func TestValidateRefusesAShortOrFractionalM3FrequencyForDatabaseMonitoring(t *testing.T) {
+	target := config.DBTarget{
+		ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor", CaptureDuration: twoMinutes(),
+	}
+
+	t.Run("PostgreSQL", func(t *testing.T) {
+		testShortOrFractionalM3Frequency(t, func(cfg *config.Config) { cfg.Postgres = &config.Postgres{DBTarget: target} })
+	})
+	t.Run("MySQL", func(t *testing.T) {
+		testShortOrFractionalM3Frequency(t, func(cfg *config.Config) { cfg.MySQL = &config.MySQL{DBTarget: target} })
+	})
+}
+
+// testShortOrFractionalM3Frequency checks the two m3Frequency rules for an -m3 run whose
+// target setTarget configures.
+func testShortOrFractionalM3Frequency(t *testing.T, setTarget func(cfg *config.Config)) {
 	saved := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = saved })
 
 	logger.Init("", 0, 0, "info")
 
 	monitoring := func(frequency time.Duration) config.Config {
-		cfg := postgresValidateFixture(&config.Postgres{DBTarget: config.DBTarget{
-			ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor", CaptureDuration: twoMinutes(),
-		}})
+		cfg := postgresValidateFixture(nil)
+		setTarget(&cfg)
 		cfg.OnlyCapture = false
 		cfg.M3 = true
 		cfg.M3Frequency = config.Duration(frequency)
@@ -402,7 +416,7 @@ func TestValidateRefusesAShortOrFractionalM3FrequencyForDatabaseMonitoring(t *te
 	assert.Contains(t, invalidArgReason, "m3Frequency: 1m")
 
 	app := monitoring(20 * time.Second)
-	app.Postgres = nil
+	app.Postgres, app.MySQL = nil, nil
 	app.ProcessTokens = config.ProcessTokens{"java"}
 	config.GlobalConfig = app
 	assert.NoError(t, validate(), "application M3 accepts any period above zero")
