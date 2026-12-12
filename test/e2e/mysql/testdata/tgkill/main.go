@@ -1,3 +1,5 @@
+//go:build linux
+
 // tgkill sends a signal to one thread of a process, which kill cannot: a signal to a
 // process goes to whichever of its threads takes it.
 //

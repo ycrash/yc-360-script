@@ -5,6 +5,7 @@ package mysql
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,31 +47,44 @@ const deadlockStatement = "UPDATE yc_faults.items SET note = '<redacted>' WHERE 
 // host, as measured.
 var sameHostMeasured = regexp.MustCompile(`(?m)^agent_on_db_host,yes\nagent_on_db_host_by,(process_start_time|thread_start_time)$`)
 
+// completeSamples returns the samples the server received whose cycle read everything,
+// oldest first: a stop can end the last one before its reads.
+func completeSamples(t *testing.T, srv *fakeserver.Server) []string {
+	t.Helper()
+
+	var complete []string
+
+	for _, sample := range samples(srv) {
+		if body := harness.RequestBody(t, sample); harness.SampleStatus(body) == "complete" {
+			complete = append(complete, body)
+		}
+	}
+
+	return complete
+}
+
 // assertSamplesComplete checks that at least n samples arrived, each complete but a last
-// one a stop ended, and each with every block read on the database's host.
+// one a stop ended, and each complete one with every block read on the database's host.
 func assertSamplesComplete(t *testing.T, srv *fakeserver.Server, n int) {
 	t.Helper()
 
 	sent := samples(srv)
-	complete := 0
 
 	for i, sample := range sent {
-		body := harness.RequestBody(t, sample)
-
-		switch status := harness.SampleStatus(body); {
-		case status == "complete":
-			complete++
-		case status == "cancelled" && i == len(sent)-1:
-		default:
+		if status := harness.SampleStatus(harness.RequestBody(t, sample)); status != "complete" &&
+			(status != "cancelled" || i != len(sent)-1) {
 			t.Errorf("sample %d's status is %s", sample.Seq, status)
-		}
-
-		for _, source := range onHostBlocks {
-			assert.NotEmpty(t, harness.Block(body, source), "sample %d's %s block", sample.Seq, source)
 		}
 	}
 
-	assert.GreaterOrEqual(t, complete, n, "complete samples")
+	complete := completeSamples(t, srv)
+	for i, body := range complete {
+		for _, source := range onHostBlocks {
+			assert.NotEmpty(t, harness.Block(body, source), "complete sample %d's %s block", i+1, source)
+		}
+	}
+
+	assert.GreaterOrEqual(t, len(complete), n, "complete samples")
 }
 
 // assertOnTheHost checks that the samples measured that the agent runs on the database's
@@ -78,17 +92,17 @@ func assertSamplesComplete(t *testing.T, srv *fakeserver.Server, n int) {
 func assertOnTheHost(t *testing.T, srv *fakeserver.Server) {
 	t.Helper()
 
-	sent := samples(srv)
-	if len(sent) == 0 {
-		t.Error("no sample arrived")
+	complete := completeSamples(t, srv)
+	if len(complete) == 0 {
+		t.Error("no complete sample arrived")
 
 		return
 	}
 
-	first, last := harness.RequestBody(t, sent[0]), harness.RequestBody(t, sent[len(sent)-1])
-	assert.Regexp(t, sameHostMeasured, harness.Block(first, "agent"), "the first sample's agent block")
-	assert.Regexp(t, sameHostMeasured, harness.Block(last, "agent"), "the last sample's agent block")
-	assert.Regexp(t, dataDirectoryRow, harness.Block(first, "host_volumes"), "the first sample's host_volumes")
+	first, last := complete[0], complete[len(complete)-1]
+	assert.Regexp(t, sameHostMeasured, harness.Block(first, "agent"), "the first complete sample's agent block")
+	assert.Regexp(t, sameHostMeasured, harness.Block(last, "agent"), "the last complete sample's agent block")
+	assert.Regexp(t, dataDirectoryRow, harness.Block(first, "host_volumes"), "the first complete sample's host_volumes")
 
 	monitoring := harness.Uploads(srv, fakeserver.M3Receiver)
 	assert.Positive(t, monitoring["top"], "top sent with the samples")
@@ -143,14 +157,18 @@ func assertBlockedCounted(t *testing.T, srv *fakeserver.Server) {
 
 	assert.True(t, slices.ContainsFunc(samples(srv), func(sample fakeserver.Request) bool {
 		blocked := columnValues(harness.Block(harness.RequestBody(t, sample), "threads_counts"), "blocked")
+		if len(blocked) != 1 {
+			return false
+		}
 
-		return len(blocked) == 1 && blocked[0] != "0"
+		n, err := strconv.Atoi(blocked[0])
+
+		return err == nil && n > 0
 	}), "a sample counts the waiting session as blocked")
 }
 
-// assertFullCapture checks that the console says the full capture the server asked for
-// started and ended, and that it sent want, the data types to /ycrash-receiver, and one
-// /yc-fin.
+// assertFullCapture checks that the console says the full capture started and ended, and
+// that it sent want to /ycrash-receiver and one /yc-fin.
 func assertFullCapture(t *testing.T, srv *fakeserver.Server, console string, want map[string]int) {
 	t.Helper()
 
@@ -160,14 +178,23 @@ func assertFullCapture(t *testing.T, srv *fakeserver.Server, console string, wan
 	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
 }
 
-// assertConsoleClean checks that the console has no error, and no warning about listing
-// processes.
-func assertConsoleClean(t *testing.T, console string) {
+// assertConsoleClean checks that the console has no error but those holding one of
+// allowed, and no warning about listing processes.
+func assertConsoleClean(t *testing.T, console string, allowed ...string) {
 	t.Helper()
 
-	assert.Empty(t, consoleLines(console, " ERR "), "the console's errors")
+	for _, line := range consoleLines(console, " ERR ") {
+		if !slices.ContainsFunc(allowed, func(text string) bool { return strings.Contains(line, text) }) {
+			t.Errorf("an error on the console: %s", line)
+		}
+	}
+
 	assert.NotContains(t, console, "Couldn't list the running processes", "the console")
 }
+
+// refusedWhileRestarting is the console's error for a cycle that found the server down
+// while it started again.
+const refusedWhileRestarting = "MySQL connection failed"
 
 // consoleLines returns the console's lines that hold text.
 func consoleLines(console, text string) []string {

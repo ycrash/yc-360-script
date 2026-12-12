@@ -57,9 +57,8 @@ func serverOptions() fakeserver.Options {
 	return fakeserver.Options{TargetID: targetID, Secrets: []string{monitorPassword, rootPassword}}
 }
 
-// withPlantedValues adds the injector's prefix, and any other value the test plants, to
-// what the fake must never receive, as written and as the hexadecimal an InnoDB record
-// dump writes them in.
+// withPlantedValues adds the injector's prefix and more to what the fake must never
+// receive, as written and in the hexadecimal an InnoDB page dump writes.
 func withPlantedValues(opts fakeserver.Options, faults *dbfaults.MySQLInjector, more ...string) fakeserver.Options {
 	for _, value := range append([]string{faults.Prefix()}, more...) {
 		opts.Secrets = append(opts.Secrets, value, hex.EncodeToString([]byte(value)))
@@ -155,19 +154,16 @@ type databaseOptions struct {
 	KeepRunningAfterServerStops bool
 }
 
-// startScript makes the error log's directory, the server's where the script runs as
-// root, then runs the image's entrypoint, which starts the server as the mysql user. Its
-// arguments are the error log, the server's program and the server's options.
+// startScript makes the error log's directory, the server's, and runs the image's
+// entrypoint; its arguments are the error log, the server's program and its options.
 const startScript = `log_dir=$(dirname "$0"); server=$1; shift
 mkdir -p "$log_dir"
 if [ "$(id -u)" = 0 ]; then chown mysql:mysql "$log_dir"; fi
 entrypoint=$(command -v docker-entrypoint.sh || echo /docker-entrypoint.sh)
 `
 
-// startDatabase starts a server in a container, MySQL unless opts.Image names another,
-// with the documentation's settings, its error log in errorLog, waits until it accepts
-// connections, and creates the monitoring user. Once the data directory exists, an
-// init_file adds the setup_actors row at each start.
+// startDatabase starts a server in a container as opts says, waits until it accepts
+// connections, and creates the monitoring user and its setup_actors row.
 func startDatabase(t *testing.T, dir string, opts databaseOptions) *database {
 	t.Helper()
 
@@ -221,7 +217,7 @@ func startDatabase(t *testing.T, dir string, opts databaseOptions) *database {
 	d.root = d.open(t, "root", rootPassword)
 
 	if opts.InitializeWithTemporaryPassword {
-		d.temporaryPassword = d.takeOverRoot(t)
+		d.temporaryPassword = d.replaceTemporaryRootPassword(t)
 	}
 
 	d.waitReady(t)
@@ -253,10 +249,9 @@ func (d *database) runAtEachStart(t *testing.T, statement string) {
 		"sh", statement)
 }
 
-// takeOverRoot reads the temporary password mysqld --initialize logged for root, and
-// replaces it with rootPassword, for root's connections from other machines too. It
-// returns the temporary password.
-func (d *database) takeOverRoot(t *testing.T) string {
+// replaceTemporaryRootPassword replaces the password mysqld --initialize logged for root
+// with rootPassword, for connections from other machines too, and returns it.
+func (d *database) replaceTemporaryRootPassword(t *testing.T) string {
 	t.Helper()
 
 	var temporary string
@@ -391,10 +386,8 @@ func (d *database) waitForLog(t *testing.T, text string, timeout time.Duration) 
 	})
 }
 
-// eventErrorInLog makes the event scheduler run an event named name that inserts a value
-// the injector's table already holds, as faults.EventError does, and waits for its entry
-// in the error log's file. EventError waits for it in performance_schema's copy of the
-// log, which is empty with performance_schema off and does not exist in MariaDB.
+// eventErrorInLog is faults.EventError waiting for the entry in the error log's file, for
+// servers whose performance_schema copy of the log is empty or missing.
 func (d *database) eventErrorInLog(t *testing.T, faults *dbfaults.MySQLInjector, name string) {
 	t.Helper()
 
@@ -407,11 +400,8 @@ func (d *database) eventErrorInLog(t *testing.T, faults *dbfaults.MySQLInjector,
 	d.waitForLog(t, "["+dbfaults.Schema+"."+name+"]", time.Minute)
 }
 
-// crashWhileRunning runs statement in a session of its own and, once the server runs it,
-// sends SIGSEGV to the thread running it, so that the crash report carries the statement
-// on its Query line: a signal sent to the process goes to its main thread, which runs no
-// statement. It waits for the server to exit, then starts it again as its service
-// manager would.
+// crashWhileRunning sends SIGSEGV to the thread running statement, so that the crash
+// report's Query line carries it, waits for the server to exit, and starts it again.
 func (d *database) crashWhileRunning(t *testing.T, statement string) {
 	t.Helper()
 
@@ -440,8 +430,14 @@ func (d *database) crashWhileRunning(t *testing.T, statement string) {
 
 	pid := d.serverPID(t)
 
-	arch := strings.NewReplacer("x86_64", "amd64", "aarch64", "arm64").Replace(strings.TrimSpace(d.container.Exec(t, "uname", "-m")))
-	d.container.CopyTo(t, tgkill[arch], "/tmp/yc-tgkill")
+	machine := strings.TrimSpace(d.container.Exec(t, "uname", "-m"))
+
+	program, ok := tgkill[strings.NewReplacer("x86_64", "amd64", "aarch64", "arm64").Replace(machine)]
+	if !ok {
+		t.Fatalf("no tgkill built for the container's machine %s", machine)
+	}
+
+	d.container.CopyTo(t, program, "/tmp/yc-tgkill")
 	d.container.ExecAs(t, "0", "/tmp/yc-tgkill", pid, thread, strconv.Itoa(int(syscall.SIGSEGV)))
 
 	d.waitForExit(t, pid)
@@ -557,10 +553,8 @@ func monitorArgs(config, server, key string) []string {
 	return []string{"-c", config, "-k", key, "-s", server, "-m3"}
 }
 
-// anotherMachine starts a container of its own for an agent, as a machine other than the
-// database's: it sees none of the database's processes, and reaches the database through
-// its published port and a fake started with StartServerForContainers. It runs the
-// database's image with no server in it; options are added to docker run.
+// anotherMachine starts a container for an agent on a machine other than the database's,
+// which reaches it by its published port; options are added to docker run.
 func anotherMachine(t *testing.T, dir string, options ...string) *harness.Container {
 	t.Helper()
 

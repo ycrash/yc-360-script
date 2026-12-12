@@ -53,8 +53,8 @@ func run(m *testing.M) int {
 		return 1
 	}
 
-	for _, arch := range []string{"amd64", "arm64"} {
-		if tgkill[arch], err = buildTgkill(dir, arch); err != nil {
+	for _, machine := range []string{"amd64", "arm64"} {
+		if tgkill[machine], err = buildTgkill(dir, machine); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 
 			return 1

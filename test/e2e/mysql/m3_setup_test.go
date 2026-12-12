@@ -3,7 +3,6 @@
 package mysql
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,21 +110,18 @@ func TestM3WithoutTheSetupActorsRowListsTheAgentsOwnStatements(t *testing.T) {
 
 	// Each sample lists the digests of the agent's own statements, which the statement
 	// list then holds, so that the server can tell them apart.
-	sent := samples(srv)
-
-	for _, sample := range sent {
-		body := harness.RequestBody(t, sample)
-		if harness.SampleStatus(body) == "complete" {
-			assert.NotEmpty(t, columnValues(harness.Block(body, "agent_statement_digests"), "digest"),
-				"sample %d's agent_statement_digests", sample.Seq)
-		}
+	complete := completeSamples(t, srv)
+	for i, body := range complete {
+		assert.NotEmpty(t, columnValues(harness.Block(body, "agent_statement_digests"), "digest"),
+			"complete sample %d's agent_statement_digests", i+1)
 	}
 
-	own := columnValues(harness.Block(harness.RequestBody(t, sent[0]), "agent_statement_digests"), "digest")
-	listed := columnValues(harness.Block(harness.RequestBody(t, sent[len(sent)-1]), "events_statements_summary_by_digest"),
-		"digest")
+	require.NotEmpty(t, complete, "complete samples")
+
+	own := columnValues(harness.Block(complete[0], "agent_statement_digests"), "digest")
+	listed := columnValues(harness.Block(complete[len(complete)-1], "events_statements_summary_by_digest"), "digest")
 	assert.True(t, slices.ContainsFunc(own, func(digest string) bool { return slices.Contains(listed, digest) }),
-		"the last sample's statement list holds a digest of the agent's own statements")
+		"the last complete sample's statement list holds a digest of the agent's own statements")
 	assertConsoleClean(t, res.Console)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
@@ -139,10 +135,8 @@ func docsBlocks(t *testing.T) map[string][]string {
 	root, err := harness.ModuleRoot()
 	require.NoError(t, err)
 
-	file, err := os.Open(filepath.Join(root, "docs", "mysql-capture.md"))
+	docs, err := os.ReadFile(filepath.Join(root, "docs", "mysql-capture.md"))
 	require.NoError(t, err)
-
-	defer file.Close()
 
 	blocks := map[string][]string{}
 	inSection := false
@@ -150,8 +144,8 @@ func docsBlocks(t *testing.T) map[string][]string {
 
 	var block strings.Builder
 
-	for scanner := bufio.NewScanner(file); scanner.Scan(); {
-		line := scanner.Text()
+	for line := range strings.Lines(string(docs)) {
+		line = strings.TrimSuffix(line, "\n")
 
 		switch {
 		case strings.HasPrefix(line, "## "):
@@ -330,7 +324,8 @@ func TestM3TwoInstallationsCountEachOthersSessions(t *testing.T) {
 	assert.Zero(t, hostResult.ExitCode, "the exit code of yc on the database's host")
 	assert.Zero(t, otherResult.ExitCode, "the exit code of yc on another machine")
 
-	onHostSamples, elsewhereSamples, most := 0, 0, 0
+	sessions := regexp.MustCompile(` monitoring_user_sessions=(\d+) `)
+	onHostSamples, elsewhereSamples, bothRunning := 0, 0, 0
 
 	for _, sample := range samples(srv) {
 		body := harness.RequestBody(t, sample)
@@ -343,15 +338,22 @@ func TestM3TwoInstallationsCountEachOthersSessions(t *testing.T) {
 		check := harness.Block(body, "health_check")
 		assert.Contains(t, check, " monitoring_user_limit=6 ", "sample %d's health check", sample.Seq)
 
-		if m := regexp.MustCompile(` monitoring_user_sessions=(\d+) `).FindStringSubmatch(check); m != nil {
+		// From the second installation's second sample on, both have long held a connection.
+		if elsewhereSamples < 2 {
+			continue
+		}
+
+		bothRunning++
+
+		if m := sessions.FindStringSubmatch(check); assert.NotNil(t, m, "sample %d's monitoring_user_sessions", sample.Seq) {
 			n, _ := strconv.Atoi(m[1])
-			most = max(most, n)
+			assert.GreaterOrEqual(t, n, 2, "the monitoring user's sessions sample %d counted", sample.Seq)
 		}
 	}
 
 	assert.GreaterOrEqual(t, onHostSamples, 3, "samples from the database's host")
 	assert.GreaterOrEqual(t, elsewhereSamples, 2, "samples from another machine")
-	assert.GreaterOrEqual(t, most, 2, "the most sessions of the monitoring user a health check counted")
+	assert.GreaterOrEqual(t, bothRunning, 2, "samples taken while both installations ran")
 	assertConsoleClean(t, hostResult.Console)
 	assertConsoleClean(t, otherResult.Console)
 	harness.RequireEveryRequest(t, srv, 200)

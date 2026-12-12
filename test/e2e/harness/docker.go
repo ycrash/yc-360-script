@@ -124,9 +124,8 @@ func (c *Container) CopyTo(t *testing.T, file, path string) {
 	c.docker(t, "cp", file, c.Name+":"+path)
 }
 
-// CreateNetwork creates a Docker network for the test's containers, which reach each
-// other on it by their names. It is removed at cleanup, after the containers started
-// once it was created.
+// CreateNetwork creates a Docker network on which the test's containers reach each other
+// by name, removed at cleanup after them.
 func CreateNetwork(t *testing.T) string {
 	t.Helper()
 

@@ -49,10 +49,8 @@ func TestM3SendsACorruptPageReportWithoutItsRows(t *testing.T) {
 	agent := startAgentOnTheHost(t, dir, db, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*hostPeriod, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
-	// A slow shutdown writes every change into the table's file, so that the page read
-	// back is the one overwritten. InnoDB then logs the page's bytes, rows included, in
-	// lines of tens of kilobytes with no time. A read of the table stops the server, which
-	// is started again, as its service manager would.
+	// A slow shutdown writes the rows into the file, so the page read back is the one
+	// overwritten; InnoDB logs its bytes, and a read of the table stops the server.
 	db.exec(t, "SET GLOBAL innodb_fast_shutdown = 0")
 	db.stopServer(t)
 	db.container.ExecAs(t, "0", "sh", "-c", "printf XXXXXXXX | dd of=/var/lib/mysql/"+dbfaults.Schema+
@@ -115,9 +113,8 @@ func TestM3SendsAnEventsSignalTextAsItsQuotesAllow(t *testing.T) {
 	agent := startAgentOnTheHost(t, dir, db, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*hostPeriod, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
-	// Two events fail every 5 seconds with an application's SIGNAL text, which the server
-	// logs as an [ERROR]: one quotes planted values, one after a newline, and one quotes
-	// nothing. What is outside the quotes is sent as written.
+	// Two events fail every 5 seconds with an application's SIGNAL text, logged as an
+	// [ERROR] on one line: one quotes planted values twice, the other quotes nothing.
 	const unquoted = "e2e-signal-unquoted-text 4111"
 
 	prefix := faults.Prefix()
@@ -271,10 +268,10 @@ func TestM3OnAReplicaSendsItsApplierError(t *testing.T) {
 	assert.Contains(t, lines, "Replica SQL for channel", "the samples' log_error_lines")
 	assert.Contains(t, lines, "Error_code: MY-001062", "the samples' log_error_lines")
 
-	sent := samples(srv)
-	assert.Equal(t, []string{"1062"},
-		columnValues(harness.Block(harness.RequestBody(t, sent[len(sent)-1]), "replica_status"), "Last_SQL_Errno"),
-		"the last sample's replica_status")
+	complete := completeSamples(t, srv)
+	require.NotEmpty(t, complete, "complete samples")
+	assert.Equal(t, []string{"1062"}, columnValues(harness.Block(complete[len(complete)-1], "replica_status"), "Last_SQL_Errno"),
+		"the last complete sample's replica_status")
 
 	assertFullCapture(t, srv, res.Console, hostUploads())
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "myReplication")), "1062",

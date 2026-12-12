@@ -26,9 +26,9 @@ func TestM3MonitorsEachServerOnItsHost(t *testing.T) {
 		{"mysql:8.0", hostUploads()},
 		{"mysql:9.7", hostUploads()},
 		{"mysql:26", hostUploads()},
-		{"percona/percona-server:8.0", hostUploads(processListUploads...)},
-		{"percona/percona-server:8.4", hostUploads(processListUploads...)},
-		{"percona/percona-server:9.7", hostUploads(processListUploads...)},
+		{"percona/percona-server:8.0", hostUploads(psAndSysctlUploads...)},
+		{"percona/percona-server:8.4", hostUploads(psAndSysctlUploads...)},
+		{"percona/percona-server:9.7", hostUploads(psAndSysctlUploads...)},
 	} {
 		t.Run(tc.image, func(t *testing.T) {
 			t.Parallel()
@@ -124,7 +124,7 @@ func TestM3MonitorsMariaDBThoughItIsNotSupported(t *testing.T) {
 	assert.Contains(t, res.Console, "which the MySQL capture does not support", "the console")
 
 	// MariaDB writes its entries in a shape of its own, which the history replaces whole.
-	assertFullCapture(t, srv, res.Console, hostUploads(processListUploads...))
+	assertFullCapture(t, srv, res.Console, hostUploads(psAndSysctlUploads...))
 
 	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
 	assert.NotContains(t, history, "["+dbfaults.Schema+".on_mariadb] Duplicate", "my_log_history.txt")

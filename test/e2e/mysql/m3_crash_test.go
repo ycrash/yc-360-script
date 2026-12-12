@@ -38,9 +38,7 @@ var (
 )
 
 // uploadsAfterRestart returns what a full capture of a server restarted while monitored
-// sends: the host's files only where the capture's own my_metadata.txt answered yes. The
-// process start the agent works out from /proc follows the machine's clock, which can
-// move it away from a restarted server's own start while the server runs.
+// sends: the host's files only where its my_metadata.txt placed it on the database's host.
 func uploadsAfterRestart(t *testing.T, srv *fakeserver.Server) map[string]int {
 	t.Helper()
 
@@ -126,7 +124,7 @@ func TestM3SendsACrashReportWithoutTheStatementsValues(t *testing.T) {
 			assert.Contains(t, history, crashReportMarker, "my_log_history.txt as the server received it")
 			assert.Regexp(t, queryLine, history, "my_log_history.txt as the server received it")
 			assert.Contains(t, history, eventErrorLine("after_crash"), "my_log_history.txt as the server received it")
-			assertConsoleClean(t, res.Console)
+			assertConsoleClean(t, res.Console, refusedWhileRestarting)
 			harness.RequireEveryRequest(t, srv, 200)
 			harness.RequireNoViolations(t, srv)
 		})
@@ -186,7 +184,7 @@ func TestM3SendsTheUndatedCrashReportsOfMySQL8027(t *testing.T) {
 	assert.Len(t, undatedCrashStart.FindAllString(history, -1), 2, "crash reports in my_log_history.txt")
 	assert.Len(t, queryLine.FindAllString(history, -1), 2, "Query lines in my_log_history.txt")
 	assert.Contains(t, history, deadlockStatement, "my_log_history.txt as the server received it")
-	assertConsoleClean(t, res.Console)
+	assertConsoleClean(t, res.Console, refusedWhileRestarting)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }
@@ -241,7 +239,7 @@ func TestM3CutsTheCrashReportOfAStatementOfSeveralMegabytes(t *testing.T) {
 	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
 	assert.Regexp(t, `events_truncated=[1-9]`, history, "my_log_history.txt as the server received it")
 	assert.LessOrEqual(t, longestLine(history), longest, "the longest line of my_log_history.txt")
-	assertConsoleClean(t, res.Console)
+	assertConsoleClean(t, res.Console, refusedWhileRestarting)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }

@@ -82,11 +82,8 @@ const (
 	containerBin    = "/tmp/yc"
 )
 
-// StartInContainer starts the Linux build of yc inside a running container, as the
-// account the container runs as unless c.User names another, as an agent on the
-// database's host runs. The files in c.Dir are copied into the run's directory there
-// first, so c.Args can name them; once yc has exited, the run's directory is copied back
-// into c.Dir. The console streams to c.Dir/console.log.
+// StartInContainer runs the Linux build of yc in a container, as its account unless c.User
+// names another, in a copy of c.Dir that is copied back once yc exits; see console.log.
 func StartInContainer(t *testing.T, container string, c Command) *Agent {
 	t.Helper()
 

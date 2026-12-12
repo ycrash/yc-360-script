@@ -28,10 +28,8 @@ func eventErrorLine(name string) string {
 	return "[ERROR] [MY-010045] [Server] Event Scheduler: [root@%][yc_faults." + name + "] Duplicate entry '<redacted>'"
 }
 
-// hostUploads is what a full capture on the database's host sends to /ycrash-receiver
-// besides fullCaptureUploads: the host's files, and the data types in more. MySQL's
-// images have no ps and no sysctl, so neither the process list nor the kernel's settings
-// is sent.
+// hostUploads is what a full capture on the database's host sends: fullCaptureUploads,
+// the host's files and more. MySQL's images have no ps or sysctl to send.
 func hostUploads(more ...string) map[string]int {
 	want := fullCaptureUploads()
 	for _, dt := range append([]string{"top", "vmstat", "ns", "df", "dmesg"}, more...) {
@@ -41,9 +39,9 @@ func hostUploads(more ...string) map[string]int {
 	return want
 }
 
-// processListUploads are the data types a full capture on the database's host adds where
+// psAndSysctlUploads are the data types a full capture on the database's host adds where
 // the image has ps and sysctl, as Percona Server's and MariaDB's do.
-var processListUploads = []string{"ps", "kernel"}
+var psAndSysctlUploads = []string{"ps", "kernel"}
 
 // deadlockTransaction finds each transaction of a deadlock report as the server logs it at
 // the default verbosity, its statement with its values replaced.
