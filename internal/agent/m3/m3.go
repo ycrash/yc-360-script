@@ -132,18 +132,23 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 	at, timezone := common.InAgentTimeZone(at)
 	timestamp := at.Format(common.TimestampLayout)
 
-	// Database monitoring: no application target, so no process found is expected.
-	dbMonitoring := config.GlobalConfig.DBTargetConfigured()
+	// A database installation has no application target, so it lists no processes.
+	var (
+		pids map[int]string
+		err  error
+	)
 
-	pids, err := capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)
-	logger.Debug().Msgf("M3App.runCycle: got process IDs: %v", pids)
+	if m3.database == nil {
+		pids, err = capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)
+		logger.Debug().Msgf("M3App.runCycle: got process IDs: %v", pids)
 
-	if err != nil {
-		logger.Warn().Msgf("Couldn't list the running processes to match processTokens: %v. Checking again in %s.",
-			err, config.GlobalConfig.M3Frequency.Duration())
-	} else if len(pids) == 0 && !dbMonitoring {
-		logger.Warn().Msg(noMatchingProcessMessage(config.GlobalConfig.ProcessTokens,
-			config.GlobalConfig.ExcludeProcessTokens, config.GlobalConfig.M3Frequency.Duration()))
+		if err != nil {
+			logger.Warn().Msgf("Couldn't list the running processes to match processTokens: %v. Checking again in %s.",
+				err, config.GlobalConfig.M3Frequency.Duration())
+		} else if len(pids) == 0 {
+			logger.Warn().Msg(noMatchingProcessMessage(config.GlobalConfig.ProcessTokens,
+				config.GlobalConfig.ExcludeProcessTokens, config.GlobalConfig.M3Frequency.Duration()))
+		}
 	}
 
 	// Init directory
