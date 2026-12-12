@@ -453,8 +453,10 @@ func (m *MetadataCollector) ResolveHostDecision() Metadata {
 	if m.declaredOnDBHost {
 		switch m.collected.AgentOnDBHost {
 		case dbcore.OnDBHostUnknown:
+			// The declaration answers: why the check reached no answer is no reason for a yes.
 			m.collected.AgentOnDBHost = dbcore.OnDBHostYes
 			m.collected.AgentOnDBHostBy = hostConfirmedByConfigured
+			m.collected.AgentOnDBHostReason = ""
 
 		case dbcore.OnDBHostNo:
 			// A carried no is no disagreement: this run measured nothing.

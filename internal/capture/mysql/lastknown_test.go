@@ -323,7 +323,7 @@ func TestMetadataWritesTheCyclesAnswerOnlyWhereItsOwnCheckReachedNone(t *testing
 			declared: true,
 			want: Metadata{
 				AgentOnDBHost: dbcore.OnDBHostYes, AgentOnDBHostBy: hostConfirmedByConfigured,
-				AgentOnDBHostReason: hostReasonNoConnection, HostArtifacts: dbcore.HostArtifactsCaptured,
+				HostArtifacts: dbcore.HostArtifactsCaptured,
 			},
 		},
 		{

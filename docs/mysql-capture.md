@@ -189,8 +189,10 @@ closes with `status=connect_failed`. In place of the server block, `my_metadata.
 without the server, the error log's and the same-host verdict's, which in a
 one-shot capture say there was nothing to go on (`log_access=unknown`,
 `agent_on_db_host=unknown` with `agent_on_db_host_reason=no_connection`). Host
-capture is skipped, unless `agentOnDbHost: true` allows it; it then starts once
-the connections are refused, after the error line, and runs over the window.
+capture is skipped, unless `agentOnDbHost: true` allows it; the block then says
+`agent_on_db_host=yes` and `agent_on_db_host_by=configured`, with no reason, and
+host capture starts once the connections are refused, after the error line, and
+runs over the window.
 
 ## A database capture is its own run
 

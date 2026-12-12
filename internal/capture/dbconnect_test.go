@@ -284,8 +284,23 @@ func TestPostgresCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, *started)
-	assert.Less(t, strings.Index(logs.String(), "connection failed"),
-		strings.Index(logs.String(), "Confirmed this machine runs the database (configured)"))
+	assert.Contains(t, readSampledArtifact(t, PostgresMetadataFileName),
+		"agent_on_db_host,yes\nagent_on_db_host_by,configured\nagent_on_db_host_evidence,\nagent_on_db_host_reason,\n"+
+			"host_artifacts,captured\n")
+	assertDeclaredHostCaptureLine(t, logs)
+}
+
+// assertDeclaredHostCaptureLine checks that the console states the refusal and then the host
+// capture the declaration allows, with no reason beside it.
+func assertDeclaredHostCaptureLine(t *testing.T, logs *bytes.Buffer) {
+	t.Helper()
+
+	declared := entriesContaining(logEntries(t, logs), "Confirmed this machine runs the database")
+	require.Len(t, declared, 1)
+	assert.Equal(t, "Confirmed this machine runs the database (configured); capturing host data over the 1s window.",
+		declared[0].Message)
+	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "Confirmed"),
+		"the cause comes before what follows from it")
 }
 
 func TestMySQLHostHintAfterAPartialConnectDoesNotSayTheDatabaseIsDown(t *testing.T) {
@@ -427,6 +442,8 @@ func TestMySQLCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows(t 
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, *started)
-	assert.Less(t, strings.Index(logs.String(), "connection failed"),
-		strings.Index(logs.String(), "Confirmed this machine runs the database (configured)"))
+	assert.Contains(t, readSampledArtifact(t, MySQLMetadataFileName),
+		"agent_on_db_host,yes\nagent_on_db_host_by,configured\nagent_on_db_host_evidence,\nagent_on_db_host_reason,\n"+
+			"host_artifacts,captured\n")
+	assertDeclaredHostCaptureLine(t, logs)
 }

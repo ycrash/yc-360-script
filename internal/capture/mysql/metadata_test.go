@@ -266,10 +266,12 @@ func TestTheFirstThreadsStartIsReadFromProc(t *testing.T) {
 func TestADeclarationRaisesOnlyAnUnknown(t *testing.T) {
 	collector := NewMetadata(Target{}, "test", testAt, "")
 	collector.DeclareOnDBHost(true)
+	collector.collected.AgentOnDBHost, collector.collected.AgentOnDBHostReason = "unknown", hostReasonContainer
 
 	m := collector.ResolveHostDecision()
 	assert.Equal(t, "yes", m.AgentOnDBHost)
 	assert.Equal(t, hostConfirmedByConfigured, m.AgentOnDBHostBy)
+	assert.Empty(t, m.AgentOnDBHostReason, "a yes the declaration gives has no reason")
 	assert.Equal(t, "captured", m.HostArtifacts)
 
 	collector.collected.AgentOnDBHost = "no"
