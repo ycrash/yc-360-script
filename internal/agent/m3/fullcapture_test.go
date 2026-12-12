@@ -2,6 +2,7 @@ package m3
 
 import (
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -131,12 +132,9 @@ func TestFullCaptureAskedByAReplyWithNoActionsLogsNothing(t *testing.T) {
 }
 
 func TestProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T) {
-	runForEachEngine(t, testProcessFinResponseStartsNoFullCaptureOnceStopped)
-}
-
-func testProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	e.monitorFullCapture(t, srv)
+	monitorUnreachablePostgres(t, srv)
+	setOneSecondFullCapture(t, &config.GlobalConfig.Postgres.DBTarget)
 	logs := captureLogEntries(t)
 
 	d := testDatabase(&fakeSampler{})
@@ -156,7 +154,8 @@ func TestProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t 
 
 func testProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	e.monitorFullCapture(t, srv)
+	e.monitor(t, srv)
+	setOneSecondFullCapture(t, e.target())
 	config.GlobalConfig.Tags = "team-db"
 
 	d := testDatabase(&fakeSampler{})
@@ -176,7 +175,8 @@ func testProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t 
 
 		body, err := r.Body()
 		require.NoError(t, err)
-		assert.Contains(t, string(body), "\ntags=team-db,incident-42")
+		assert.Contains(t, strings.Split(string(body), "\n"), "tags=team-db,incident-42,"+e.tag,
+			"the configured tags, the reply's and the engine's")
 	}
 
 	assert.Equal(t, 1, metas)

@@ -366,9 +366,11 @@ As for PostgreSQL: the server can answer a cycle's closing call with
 `capture-db <id>`, and the agent then runs the one-shot capture
 `./yc -c db.yaml` would, beside the cycles and one at a time, in a directory
 `yc-db-<timestamp>-<id>` under `storagePath`, every upload naming the target's
-`id`. It opens three connections beside the held connection and the health
+`id`. A `capture-db` that arrives while one runs is ignored, with a console
+line. It opens three connections beside the held connection and the health
 check's, which the user's limit of six leaves room for. Every other action is
-ignored, with a console line.
+ignored, with a console line. Unlike PostgreSQL's, it takes nothing the cycles
+read, and writes no log history.
 
 **`-onlyCapture` is ignored under `-m3`,** and one installation monitors each
 database, as for PostgreSQL.

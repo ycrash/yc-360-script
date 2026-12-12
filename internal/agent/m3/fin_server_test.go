@@ -89,6 +89,9 @@ type engineCase struct {
 	dataType string
 	fileName string
 
+	// tag is the engine's tag in meta-info.txt.
+	tag string
+
 	// fullCaptureUploads are the dt values a full capture of the unreachable target
 	// uploads, once each, and fullCaptureFiles some of the files it writes.
 	fullCaptureUploads []string
@@ -102,6 +105,7 @@ var engineCases = []engineCase{
 		target:   func() *config.DBTarget { return &config.GlobalConfig.Postgres.DBTarget },
 		dataType: "pgM3",
 		fileName: "pg_m3.txt",
+		tag:      "postgres",
 
 		// No pgErrors: pg_errors.txt holds only log entries, and with no connection none
 		// was read, so it is empty and not sent.
@@ -118,6 +122,7 @@ var engineCases = []engineCase{
 		target:   func() *config.DBTarget { return &config.GlobalConfig.MySQL.DBTarget },
 		dataType: "myM3",
 		fileName: "my_m3.txt",
+		tag:      "mysql",
 
 		fullCaptureUploads: []string{
 			"meta", "myBufferPool", "myCapacity", "myDeadlocks", "myErrors", "myExplain", "myLockWaits",
@@ -241,10 +246,13 @@ func testCycleStartsNothingForAnotherAction(t *testing.T, e engineCase) {
 				TargetID:   cycleTargetID,
 			})
 			e.monitor(t, srv)
+			setOneSecondFullCapture(t, e.target())
 			logs := captureLogEntries(t)
 
-			require.NoError(t, newDatabaseApp(t).RunSingle())
+			app := newDatabaseApp(t)
+			require.NoError(t, app.RunSingle())
 
+			assert.Zero(t, app.database.fullCaptureStartedAt(), "no full capture starts")
 			assert.Equal(t, map[string]int{e.dataType: 1}, uploadsTo(srv, fakeserver.M3Receiver), "the cycle's own sample")
 			assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.M3Fin))
 			assert.Empty(t, uploadsTo(srv, fakeserver.Receiver), "no full capture runs")
@@ -268,7 +276,8 @@ func testCycleRunsTheRequestedFullCaptureDatedByItsIncident(t *testing.T, e engi
 		Secrets:  []string{cyclePassword},
 		TargetID: cycleTargetID,
 	})
-	e.monitorFullCapture(t, srv)
+	e.monitor(t, srv)
+	setOneSecondFullCapture(t, e.target())
 
 	t.Setenv("TZ", farFromUTC)
 	logs := captureLogEntries(t)
@@ -309,7 +318,8 @@ func testCycleDatesAFullCaptureWithNoTimestampWhenItsActionArrived(t *testing.T,
 		Secrets:    []string{cyclePassword},
 		TargetID:   cycleTargetID,
 	})
-	e.monitorFullCapture(t, srv)
+	e.monitor(t, srv)
+	setOneSecondFullCapture(t, e.target())
 
 	t.Setenv("TZ", farFromUTC)
 
@@ -346,7 +356,8 @@ func testFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t *
 				Secrets:    []string{cyclePassword},
 				TargetID:   cycleTargetID,
 			})
-			e.monitorFullCapture(t, srv)
+			e.monitor(t, srv)
+			setOneSecondFullCapture(t, e.target())
 			config.GlobalConfig.DeferDelete = deleteDirs
 
 			app := newDatabaseApp(t)
@@ -376,7 +387,7 @@ func testFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t *
 			fullCaptureDirs := fullCaptureDirectories(t)
 			if deleteDirs {
 				assert.Empty(t, fullCaptureDirs, "the full capture removes its directory after its last upload")
-				assert.Empty(t, cycleDirectories(t))
+				assert.Empty(t, fileNames(t, "."), "nothing is written outside the two directories")
 
 				return
 			}
@@ -389,21 +400,25 @@ func testFullCaptureContinuesAfterTheCycleThatAskedForItInADirectoryOfItsOwn(t *
 	}
 }
 
-func TestAnM3DatabaseCycleRunsBesideTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T) {
-	runForEachEngine(t, testCycleRunsBesideTheFullCaptureAndIgnoresAnotherCaptureDB)
+func TestAnM3DatabaseCycleRunsDuringTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T) {
+	runForEachEngine(t, testCycleRunsDuringTheFullCaptureAndIgnoresAnotherCaptureDB)
 }
 
-func testCycleRunsBesideTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T, e engineCase) {
-	askForFullCapture := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
+func testCycleRunsDuringTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T, e engineCase) {
+	captureDBReply := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
 
 	srv := fakeserver.Start(t, fakeserver.Options{
-		FinReplies: []fakeserver.FinReply{askForFullCapture, askForFullCapture},
-		// The full capture's yc-fin is answered late, so that it still runs during the second cycle.
-		Replies:  map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Fin: {{Delay: 3 * time.Second}}},
+		FinReplies: []fakeserver.FinReply{captureDBReply, captureDBReply},
+		// Each of the full capture's uploads is answered late, so that it is still uploading
+		// during the second cycle.
+		Replies:  map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.Receiver: {{Delay: 200 * time.Millisecond}}},
 		Secrets:  []string{cyclePassword},
 		TargetID: cycleTargetID,
 	})
-	e.monitorFullCapture(t, srv)
+	e.monitor(t, srv)
+	setOneSecondFullCapture(t, e.target())
+	// -d removes the first cycle's directory; the second cycle, started within the same
+	// second, would otherwise create a directory of the same name.
 	config.GlobalConfig.DeferDelete = true
 	logs := captureLogEntries(t)
 
@@ -444,10 +459,10 @@ func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
 }
 
 func testSampleSaysWhetherAFullCaptureIsRunning(t *testing.T, e engineCase) {
-	askForFullCapture := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
+	captureDBReply := fakeserver.FinReply{Actions: []string{"capture-db " + cycleTargetID}}
 
 	srv := fakeserver.Start(t, fakeserver.Options{
-		FinReplies: []fakeserver.FinReply{askForFullCapture, askForFullCapture, {}},
+		FinReplies: []fakeserver.FinReply{captureDBReply, captureDBReply, {}},
 		Secrets:    []string{cyclePassword},
 		TargetID:   cycleTargetID,
 	})
@@ -529,15 +544,13 @@ func fileNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// monitorFullCapture calls e.monitor, sets a full capture of one second and turns off
-// ping, which the full capture runs whatever its target.
-func (e engineCase) monitorFullCapture(t *testing.T, srv *fakeserver.Server) {
+// setOneSecondFullCapture sets target's full capture to one second and turns off ping,
+// which the full capture runs whatever its target.
+func setOneSecondFullCapture(t *testing.T, target *config.DBTarget) {
 	t.Helper()
 
-	e.monitor(t, srv)
-
 	window := config.Duration(time.Second)
-	e.target().CaptureDuration = &window
+	target.CaptureDuration = &window
 
 	previous := executils.Ping
 	executils.Ping = nil
