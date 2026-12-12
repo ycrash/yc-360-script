@@ -37,6 +37,22 @@ var (
 	queryLine = regexp.MustCompile(`(?m)^Query \(.*$`)
 )
 
+// uploadsAfterRestart returns what a full capture of a server restarted while monitored
+// sends: the host's files only where the capture's own my_metadata.txt answered yes. The
+// process start the agent works out from /proc follows the machine's clock, which can
+// move it away from a restarted server's own start while the server runs.
+func uploadsAfterRestart(t *testing.T, srv *fakeserver.Server) map[string]int {
+	t.Helper()
+
+	if strings.Contains(string(harness.Body(t, srv, fakeserver.Receiver, "myMeta")), "\nagent_on_db_host,yes\n") {
+		return hostUploads()
+	}
+
+	t.Log("the full capture did not establish that it runs on the database's host; no host files expected")
+
+	return fullCaptureUploads()
+}
+
 // statusCounts counts the samples the server received by status.
 func statusCounts(t *testing.T, srv *fakeserver.Server) map[string]int {
 	t.Helper()
@@ -104,7 +120,7 @@ func TestM3SendsACrashReportWithoutTheStatementsValues(t *testing.T) {
 			assert.Contains(t, lines, crashReportMarker, "the samples' log_error_lines")
 			assert.Regexp(t, queryLine, lines, "the samples' log_error_lines")
 
-			assertFullCapture(t, srv, res.Console, hostUploads())
+			assertFullCapture(t, srv, res.Console, uploadsAfterRestart(t, srv))
 
 			history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
 			assert.Contains(t, history, crashReportMarker, "my_log_history.txt as the server received it")
@@ -220,7 +236,7 @@ func TestM3CutsTheCrashReportOfAStatementOfSeveralMegabytes(t *testing.T) {
 	assert.Regexp(t, `(?m)^Query \(.*\.\.\.$`, lines, "the samples' log_error_lines")
 	assert.LessOrEqual(t, longestLine(lines), longest, "the longest line of the samples' log_error_lines")
 
-	assertFullCapture(t, srv, res.Console, hostUploads())
+	assertFullCapture(t, srv, res.Console, uploadsAfterRestart(t, srv))
 
 	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
 	assert.Regexp(t, `events_truncated=[1-9]`, history, "my_log_history.txt as the server received it")

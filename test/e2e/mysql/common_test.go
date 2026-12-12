@@ -431,13 +431,14 @@ func (d *database) crashWhileRunning(t *testing.T, statement string) {
 
 	opening := statement[:min(len(statement), 40)]
 
-	var pid, thread string
+	var thread string
 
 	harness.WaitUntil(t, time.Minute, "the server to run the statement", func() bool {
-		return d.root.QueryRowContext(ctx, "SELECT m.THREAD_OS_ID, s.THREAD_OS_ID FROM performance_schema.threads m, "+
-			"performance_schema.threads s WHERE m.NAME = 'thread/sql/main' AND LEFT(s.PROCESSLIST_INFO, ?) = ?",
-			len(opening), opening).Scan(&pid, &thread) == nil
+		return d.root.QueryRowContext(ctx, "SELECT THREAD_OS_ID FROM performance_schema.threads "+
+			"WHERE LEFT(PROCESSLIST_INFO, ?) = ?", len(opening), opening).Scan(&thread) == nil
 	})
+
+	pid := d.serverPID(t)
 
 	arch := strings.NewReplacer("x86_64", "amd64", "aarch64", "arm64").Replace(strings.TrimSpace(d.container.Exec(t, "uname", "-m")))
 	d.container.CopyTo(t, tgkill[arch], "/tmp/yc-tgkill")
@@ -447,14 +448,16 @@ func (d *database) crashWhileRunning(t *testing.T, statement string) {
 	d.startServer(t)
 }
 
-// serverPID returns the id, in its container, of the server's process: its main thread's.
+// serverPID returns the id, in its container, of the server's process, found by its
+// program's name: an emulated server's performance_schema may not give it.
 func (d *database) serverPID(t *testing.T) string {
 	t.Helper()
 
-	var pid string
-	if err := d.root.QueryRowContext(t.Context(),
-		"SELECT THREAD_OS_ID FROM performance_schema.threads WHERE NAME = 'thread/sql/main'").Scan(&pid); err != nil {
-		t.Fatal(err)
+	pid := strings.TrimSpace(d.container.Exec(t, "sh", "-c",
+		`for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = "$1" ] && basename "$p"; done | head -1`,
+		"sh", d.server))
+	if pid == "" {
+		t.Fatalf("no %s process in the container", d.server)
 	}
 
 	return pid
