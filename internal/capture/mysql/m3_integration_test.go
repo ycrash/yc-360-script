@@ -830,8 +830,8 @@ func TestMatrixSamplerSendsEachDigestTextUntilAnUploadOfItIsAnswered200(t *testi
 	}
 }
 
-// digestsSince returns the digests the server counted under schema since since, a
-// UNIX_TIMESTAMP(NOW(6)) root read.
+// digestsSince returns the digests of the statements the server counted under schema at or
+// after since, a time serverTime returned.
 func digestsSince(t *testing.T, root *sql.DB, schema, since string) []string {
 	t.Helper()
 
@@ -855,6 +855,7 @@ func digestsSince(t *testing.T, root *sql.DB, schema, since string) []string {
 	return digests
 }
 
+// serverTime returns the server's clock as UNIX_TIMESTAMP(NOW(6)) gives it.
 func serverTime(t *testing.T, root *sql.DB) string {
 	t.Helper()
 

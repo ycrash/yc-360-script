@@ -1,7 +1,6 @@
 package mysql
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -25,7 +24,7 @@ func newInstrumentedHeldConn() *fakeHeldConn {
 	return conn
 }
 
-// heldConnStatements are the statements a cycle sends to newFakeHeldConn's server.
+// heldConnStatements returns the statements a cycle sends to newFakeHeldConn's server.
 func heldConnStatements(conn *fakeHeldConn) []string {
 	return ownStatements(Facts{Version: parseVersion(conn.version)})
 }
@@ -144,14 +143,7 @@ func TestSamplerListsItsOwnDigestsWhereTheHeldConnectionsThreadIsInstrumentedOrU
 
 func TestSamplerReadsItsOwnDigestsInOneCycleOfARun(t *testing.T) {
 	first, second := newInstrumentedHeldConn(), newInstrumentedHeldConn()
-	dials := []dialFunc{dialTo(first), dialTo(second)}
-
-	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
-		dial := dials[0]
-		dials = dials[1:]
-
-		return dial(ctx)
-	}, onAnotherMachine)
+	sampler := testSamplerWith(dialInTurn(dialTo(first), dialTo(second)), onAnotherMachine)
 
 	_, read := sampleAtMinute(t, sampler, 0)
 	_, later := sampleAtMinute(t, sampler, 1)
@@ -222,7 +214,7 @@ func TestSamplerReadsItsOwnDigestsAgainAfterACycleThatCouldNotIdentifyTheServer(
 	_, file := sampleAtMinute(t, sampler, 0)
 
 	statements := len(heldConnStatements(conn))
-	assert.Len(t, blockOf(t, file, m3OwnDigestsSource).rows(), statements, "the list read is written")
+	assert.Len(t, blockOf(t, file, m3OwnDigestsSource).rows(), statements, "the cycle writes the list it read")
 
 	conn.identifyErr = nil
 
@@ -257,14 +249,7 @@ func TestSamplerWritesItsOwnDigestsWithoutAReadAfterTheDeadlinePassed(t *testing
 
 func TestSamplerWritesNoOwnDigestsInACycleThatCouldNotConnect(t *testing.T) {
 	conn := newInstrumentedHeldConn()
-	dials := []dialFunc{dialTo(conn), refuseWith(errors.New("connection refused"))}
-
-	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
-		dial := dials[0]
-		dials = dials[1:]
-
-		return dial(ctx)
-	}, onAnotherMachine)
+	sampler := testSamplerWith(dialInTurn(dialTo(conn), refuseWith(errors.New("connection refused"))), onAnotherMachine)
 
 	sampleAtMinute(t, sampler, 0)
 
@@ -303,14 +288,7 @@ func TestSamplerListsNoOwnDigestsAsUnreadWhereTheRunsThreadIsNotInstrumented(t *
 
 func TestSamplerTakesAnUnreadThreadInstrumentationAsYesInANewRun(t *testing.T) {
 	first, second := newM3HeldConn(), newInstrumentedHeldConn()
-	dials := []dialFunc{dialTo(first), dialTo(second)}
-
-	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
-		dial := dials[0]
-		dials = dials[1:]
-
-		return dial(ctx)
-	}, onAnotherMachine)
+	sampler := testSamplerWith(dialInTurn(dialTo(first), dialTo(second)), onAnotherMachine)
 
 	sampleAtMinute(t, sampler, 0)
 

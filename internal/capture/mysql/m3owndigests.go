@@ -14,13 +14,14 @@ const m3OwnDigestsSource = "agent_statement_digests"
 // m3OwnDigestColumns are the block's column names.
 var m3OwnDigestColumns = []string{"schema_name", "digest"}
 
-// ownDigestSQL reads the digest of statement, passed as a string literal. A doubled quote
-// reads as one under every sql_mode; no statement the list holds has a backslash.
+// ownDigestSQL returns the statement that reads statement's digest, passing it as a string
+// literal. A doubled quote reads as one under every sql_mode; no statement on the list has a
+// backslash.
 func ownDigestSQL(statement string) string {
 	return "SELECT STATEMENT_DIGEST('" + strings.ReplaceAll(statement, "'", "''") + "') AS digest"
 }
 
-// ownStatements are the statements a cycle sends to a server of f's variant and
+// ownStatements returns the statements a cycle sends to a server of f's variant and
 // version: the session SET of each connection, every read, the health check's, and the
 // digest read itself, whose digest is the same whatever statement it quotes.
 func ownStatements(f Facts) []string {
@@ -62,7 +63,7 @@ func ownStatements(f Facts) []string {
 type m3OwnDigestsBlock struct {
 	instrumented *cycleValue[string]
 
-	// run is the run whose list rows hold; nil before a read succeeded.
+	// rows is the list kept for run; run is nil until a list is kept.
 	run  *dbcore.RunState
 	rows [][]string
 }

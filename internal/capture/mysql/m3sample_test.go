@@ -423,13 +423,7 @@ func TestSamplerOnAnotherMachine(t *testing.T) {
 
 func TestSamplerCarriesTheAnswerThroughAnOutage(t *testing.T) {
 	conn := newM3HeldConn()
-	dials := []dialFunc{dialTo(conn), refuseWith(tooManyConnections())}
-	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
-		dial := dials[0]
-		dials = dials[1:]
-
-		return dial(ctx)
-	}, onTheDatabasesHost)
+	sampler := testSamplerWith(dialInTurn(dialTo(conn), refuseWith(tooManyConnections())), onTheDatabasesHost)
 
 	_, measured := sampleOnce(t, sampler, testCycleStart)
 	require.Contains(t, measured, "agent_on_db_host_by,process_start_time\n")

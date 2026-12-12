@@ -128,8 +128,8 @@ type cycleValue[T any] struct {
 	value T
 }
 
-// get returns the value set in c, or the zero value where c set none.
-func (v *cycleValue[T]) get(c MonitorCycle) T {
+// inCycle returns the value set in c, or the zero value where c set none.
+func (v *cycleValue[T]) inCycle(c MonitorCycle) T {
 	if v.run != c.Run || v.sampleID != c.Sample.Index {
 		var zero T
 
@@ -151,7 +151,7 @@ func (v *cycleValue[T]) lastInRun(c MonitorCycle) T {
 	return v.value
 }
 
-// set records value for the rest of c.
+// set records value as the one set in c.
 func (v *cycleValue[T]) set(c MonitorCycle, value T) {
 	v.run, v.sampleID, v.value = c.Run, c.Sample.Index, value
 }

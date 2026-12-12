@@ -53,7 +53,7 @@ const (
 )
 
 // m3ServerBlock is the sample's my_metadata_server block, one key a row, from three
-// statements. It names the directories host_volumes measures, and passes
+// statements. It sets the directories host_volumes measures, and passes
 // agent_instrumented to the agent_statement_digests block.
 type m3ServerBlock struct {
 	directories  *dbcore.VolumeDirectories
@@ -211,8 +211,8 @@ func m3ServerFields(rows map[string][][]string) []dbcore.Field {
 	return fields
 }
 
-// ownThreadInstrumented is agent_instrumented, the server's word; empty where the
-// statement was not read or returned no row.
+// ownThreadInstrumented returns agent_instrumented as the server writes it, YES or NO;
+// empty where the statement was not read or returned no row.
 func ownThreadInstrumented(rows map[string][][]string) string {
 	if thread := rows[ownThreadStatement]; len(thread) > 0 && len(thread[0]) > 0 {
 		return thread[0][0]

@@ -88,7 +88,7 @@ func (c *fakeHeldConn) Query(ctx context.Context, query string) (Rows, error) {
 	}, nil
 }
 
-// fakeDigest is the fake's digest of statement: a different value for each statement.
+// fakeDigest returns the fake's digest of statement, a different value for each statement.
 func fakeDigest(statement string) string {
 	sum := sha256.Sum256([]byte(statement))
 
@@ -119,6 +119,16 @@ func (c *fakeHeldConn) LossError() error { return c.lossErr }
 
 func dialTo(conn *fakeHeldConn) dialFunc {
 	return func(context.Context) (Querier, dbcore.Closer, error) { return conn, conn, nil }
+}
+
+// dialInTurn returns a dial that uses each of dials once, in order.
+func dialInTurn(dials ...dialFunc) dialFunc {
+	return func(ctx context.Context) (Querier, dbcore.Closer, error) {
+		dial := dials[0]
+		dials = dials[1:]
+
+		return dial(ctx)
+	}
 }
 
 func refuseWith(err error) dialFunc {

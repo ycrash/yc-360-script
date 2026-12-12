@@ -151,14 +151,7 @@ func TestSamplerSendsNoDigestTextInACycleWhoseDigestReadFailed(t *testing.T) {
 
 func TestSamplerSendsEveryDigestTextAgainInANewRun(t *testing.T) {
 	first, second := newM3HeldConn(), newM3HeldConn()
-	dials := []dialFunc{dialTo(first), dialTo(second)}
-
-	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
-		dial := dials[0]
-		dials = dials[1:]
-
-		return dial(ctx)
-	}, onAnotherMachine)
+	sampler := testSamplerWith(dialInTurn(dialTo(first), dialTo(second)), onAnotherMachine)
 
 	runs := 0
 	sampler.Monitor.NewCaptureID = func() string {
@@ -180,14 +173,7 @@ func TestSamplerSendsEveryDigestTextAgainInANewRun(t *testing.T) {
 
 func TestSamplerWritesNoDigestTextOfAnEarlierRun(t *testing.T) {
 	first, second := newM3HeldConn(), newM3HeldConn()
-	dials := []dialFunc{dialTo(first), dialTo(second)}
-
-	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
-		dial := dials[0]
-		dials = dials[1:]
-
-		return dial(ctx)
-	}, onAnotherMachine)
+	sampler := testSamplerWith(dialInTurn(dialTo(first), dialTo(second)), onAnotherMachine)
 
 	_, file := sampleAtMinute(t, sampler, 0)
 	assert.Equal(t, []string{selectDigest, updateDigest}, textDigests(t, file))
@@ -205,19 +191,11 @@ func TestSamplerWritesNoDigestTextOfAnEarlierRun(t *testing.T) {
 
 func TestSamplerAcknowledgesNothingWhenTheUploadIsAnsweredAfterItsRunEnded(t *testing.T) {
 	first, second := newM3HeldConn(), newM3HeldConn()
-	dials := []dialFunc{
-		func(context.Context) (Querier, dbcore.Closer, error) {
-			return connectionClosingQuerier{fakeHeldConn: first, at: "REPLICA STATUS"}, first, nil
-		},
-		dialTo(second),
+	dialFirst := func(context.Context) (Querier, dbcore.Closer, error) {
+		return connectionClosingQuerier{fakeHeldConn: first, at: "REPLICA STATUS"}, first, nil
 	}
 
-	sampler := testSamplerWith(func(ctx context.Context) (Querier, dbcore.Closer, error) {
-		dial := dials[0]
-		dials = dials[1:]
-
-		return dial(ctx)
-	}, onAnotherMachine)
+	sampler := testSamplerWith(dialInTurn(dialFirst, dialTo(second)), onAnotherMachine)
 
 	result, file := sampleAtMinute(t, sampler, 0)
 	assert.Equal(t, StatusConnectionLost, result.Status)

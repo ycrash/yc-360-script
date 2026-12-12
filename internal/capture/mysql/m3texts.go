@@ -88,7 +88,7 @@ func (b *m3DigestTextsBlock) Applies(c MonitorCycle) bool {
 func (b *m3DigestTextsBlock) pending(c MonitorCycle) []m3DigestText {
 	var pending []m3DigestText
 
-	for _, text := range b.list.texts.get(c) {
+	for _, text := range b.list.texts.inCycle(c) {
 		if !c.Run.TextsAcknowledged[text.key()] {
 			pending = append(pending, text)
 		}
