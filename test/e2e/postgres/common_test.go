@@ -163,8 +163,8 @@ func (d *database) exec(t *testing.T, statement string) string {
 type location int
 
 const (
-	// fromAnotherMachine is a container of its own (startAgentElsewhere), which reaches
-	// the database through its published port.
+	// fromAnotherMachine is a container of its own (startAgentOnAnotherMachine), which
+	// reaches the database through its published port.
 	fromAnotherMachine location = iota
 	// onTheHost is inside the database's container.
 	onTheHost
@@ -358,12 +358,12 @@ func requireSummaries(t *testing.T, console string) {
 	}
 }
 
-// startAgentElsewhere starts yc with args in a container of its own, as on another
-// machine than the database's: it sees none of the database's processes, as it would on
-// any Linux machine that runs the database's container, and reaches the database through
-// its published port and a fake started with StartServerForContainers. The container
-// runs the database's image with no server in it.
-func startAgentElsewhere(t *testing.T, dir string, env string, args []string) *harness.Agent {
+// startAgentOnAnotherMachine starts yc with args in a container of its own, as on a machine
+// other than the database's: it sees none of the database's processes, as it would on any
+// Linux machine that runs the database's container, and reaches the database through its
+// published port and a fake started with StartServerForContainers. The container runs the
+// database's image with no server in it.
+func startAgentOnAnotherMachine(t *testing.T, dir string, env string, args []string) *harness.Agent {
 	t.Helper()
 
 	return harness.StartInContainer(t, anotherMachine(t, dir).Name, harness.Command{
@@ -371,7 +371,7 @@ func startAgentElsewhere(t *testing.T, dir string, env string, args []string) *h
 	})
 }
 
-// anotherMachine starts the container startAgentElsewhere runs yc in, for a test that
+// anotherMachine starts the container startAgentOnAnotherMachine runs yc in, for a test that
 // changes it before yc starts.
 func anotherMachine(t *testing.T, dir string) *harness.Container {
 	t.Helper()

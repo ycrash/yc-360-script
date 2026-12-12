@@ -21,15 +21,15 @@ func TestM3StartsANewRunWhenItsConnectionIsKilled(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, fromAnotherMachine, period, period)
 
-	agent := startAgentElsewhere(t, dir, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
 	// A DBA kills the connection the agent holds from cycle to cycle: the monitoring
 	// user's oldest, since a cycle's health check closes its own once answered.
-	var held int64
+	var heldID int64
 	require.NoError(t, db.root.QueryRowContext(t.Context(), "SELECT MIN(PROCESSLIST_ID) FROM performance_schema.threads "+
-		"WHERE PROCESSLIST_USER = '"+monitorUser+"'").Scan(&held))
-	db.exec(t, fmt.Sprintf("KILL %d", held))
+		"WHERE PROCESSLIST_USER = '"+monitorUser+"'").Scan(&heldID))
+	db.exec(t, fmt.Sprintf("KILL %d", heldID))
 
 	harness.WaitUntil(t, 3*period, "two samples after the connection was killed", func() bool {
 		return len(samples(srv)) >= 3
@@ -37,7 +37,7 @@ func TestM3StartsANewRunWhenItsConnectionIsKilled(t *testing.T) {
 	res := agent.Stop(t, syscall.SIGTERM)
 
 	sent := samples(srv)
-	first, lost, next := harness.BodyOf(t, sent[0]), harness.BodyOf(t, sent[1]), harness.BodyOf(t, sent[2])
+	first, lost, next := harness.RequestBody(t, sent[0]), harness.RequestBody(t, sent[1]), harness.RequestBody(t, sent[2])
 
 	// The next cycle finds the connection gone and says why; the one after opens another,
 	// which starts a new run and sends the statement texts again.
@@ -48,14 +48,14 @@ func TestM3StartsANewRunWhenItsConnectionIsKilled(t *testing.T) {
 	assert.Contains(t, res.Console, "MySQL connection lost: invalid connection: unexpected EOF. The next cycle opens a "+
 		"new connection.", "the console")
 
-	firstRun, _ := harness.RunOf(first)
-	lostRun, lostID := harness.RunOf(lost)
-	nextRun, nextID := harness.RunOf(next)
-	assert.Equal(t, firstRun, lostRun, "the capture_id of the sample that found the connection gone")
-	assert.Equal(t, "2", lostID, "the sample_id of the sample that found the connection gone")
+	firstCaptureID, _ := harness.SampleIDs(first)
+	lostCaptureID, lostSampleID := harness.SampleIDs(lost)
+	nextCaptureID, nextSampleID := harness.SampleIDs(next)
+	assert.Equal(t, firstCaptureID, lostCaptureID, "the capture_id of the sample that found the connection gone")
+	assert.Equal(t, "2", lostSampleID, "the sample_id of the sample that found the connection gone")
 	assert.Equal(t, "complete", harness.SampleStatus(next), "the status of the sample on a new connection")
-	assert.NotEqual(t, firstRun, nextRun, "the capture_id of the sample on a new connection")
-	assert.Equal(t, "1", nextID, "the sample_id of the sample on a new connection")
+	assert.NotEqual(t, firstCaptureID, nextCaptureID, "the capture_id of the sample on a new connection")
+	assert.Equal(t, "1", nextSampleID, "the sample_id of the sample on a new connection")
 	assert.NotEmpty(t, digestTexts(first), "statement texts in the first sample")
 	assert.Subset(t, digestTexts(next), digestTexts(first), "statement texts in the sample on a new connection")
 	harness.RequireEveryRequest(t, srv, 200)
@@ -71,7 +71,7 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, withPlantedValues(serverOptions(), faults))
 	config := db.config(t, dir, fromAnotherMachine, period, period)
 
-	agent := startAgentElsewhere(t, dir, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
 	// Another application takes every connection the server has for users like the agent's.
@@ -79,9 +79,9 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(release)
 
-	full := len(samples(srv))
+	firstWhileFull := len(samples(srv))
 	harness.WaitUntil(t, 3*period, "two samples while the server has no free connection", func() bool {
-		return len(samples(srv)) >= full+2
+		return len(samples(srv)) >= firstWhileFull+2
 	})
 	release()
 
@@ -89,8 +89,8 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 
 	// The held connection goes on reading; each new connection the health check opens
 	// is refused, and the sample records why with the server's message.
-	for _, sample := range samples(srv)[full : full+2] {
-		body := harness.BodyOf(t, sample)
+	for _, sample := range samples(srv)[firstWhileFull : firstWhileFull+2] {
+		body := harness.RequestBody(t, sample)
 		check := harness.Block(body, "health_check")
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
 		assert.Regexp(t, `(?m)^1,[^,]*,[^,]*,,too_many_connections,Error 1040 \(08004\): Too many connections,$`, check,

@@ -28,7 +28,7 @@ func TestM3SendsASampleEachMinuteForTenMinutes(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, withPlantedValues(serverOptions(), faults))
 	config := db.config(t, dir, fromAnotherMachine, time.Minute, period)
 
-	agent := startAgentElsewhere(t, dir, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, monitorArgs(config, server, srv.APIKey()))
 
 	// From the third cycle on, an application's session waits for a row another holds, until
 	// past the next cycle's start.
@@ -42,8 +42,8 @@ func TestM3SendsASampleEachMinuteForTenMinutes(t *testing.T) {
 	res := agent.Stop(t, syscall.SIGTERM)
 
 	sent := samples(srv)
-	first := harness.BodyOf(t, sent[0])
-	run, _ := harness.RunOf(first)
+	first := harness.RequestBody(t, sent[0])
+	firstCaptureID, _ := harness.SampleIDs(first)
 	blocked := 0
 	textsSent := map[string]int{}
 
@@ -51,18 +51,19 @@ func TestM3SendsASampleEachMinuteForTenMinutes(t *testing.T) {
 	// each started on the minute's clock; a statement's text goes in the first sample
 	// that has it, and in no later one.
 	for i, sample := range sent {
-		body := harness.BodyOf(t, sample)
-		captureID, sampleID := harness.RunOf(body)
+		body := harness.RequestBody(t, sample)
+		captureID, sampleID := harness.SampleIDs(body)
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
 		assert.Equal(t, targetID, sample.Query.Get("target_id"), "sample %d's target_id", sample.Seq)
-		assert.Equal(t, run, captureID, "sample %d's capture_id", sample.Seq)
+		assert.Equal(t, firstCaptureID, captureID, "sample %d's capture_id", sample.Seq)
 		assert.Equal(t, strconv.Itoa(i+1), sampleID, "sample %d's sample_id", sample.Seq)
-		assert.Equal(t, harness.OpenedAt(t, body).Truncate(time.Second), harness.OpenedAt(t, body),
+		assert.Equal(t, harness.ScheduledStart(t, body).Truncate(time.Second), harness.ScheduledStart(t, body),
 			"sample %d's start", sample.Seq)
-		assert.Regexp(t, harness.NoneSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
+		assert.Regexp(t, harness.NoCyclesSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
 
 		if i > 0 {
-			assert.Equal(t, time.Minute, harness.OpenedAt(t, body).Sub(harness.OpenedAt(t, harness.BodyOf(t, sent[i-1]))),
+			previous := harness.ScheduledStart(t, harness.RequestBody(t, sent[i-1]))
+			assert.Equal(t, time.Minute, harness.ScheduledStart(t, body).Sub(previous),
 				"time between the starts of samples %d and %d", sent[i-1].Seq, sample.Seq)
 		}
 
@@ -71,9 +72,9 @@ func TestM3SendsASampleEachMinuteForTenMinutes(t *testing.T) {
 		}
 
 		// The setup_actors row keeps the agent's own statements out of the statement tables.
-		server := harness.Block(body, "my_metadata_server")
-		assert.Contains(t, server, "\nagent_instrumented,NO\n", "sample %d's server block", sample.Seq)
-		assert.Contains(t, server, "\nevents_waits_current_consumer,yes\n", "sample %d's server block", sample.Seq)
+		serverBlock := harness.Block(body, "my_metadata_server")
+		assert.Contains(t, serverBlock, "\nagent_instrumented,NO\n", "sample %d's server block", sample.Seq)
+		assert.Contains(t, serverBlock, "\nevents_waits_current_consumer,yes\n", "sample %d's server block", sample.Seq)
 		assert.Empty(t, harness.Block(body, "agent_statement_digests"), "sample %d's own digests", sample.Seq)
 
 		// From another machine the agent sends no host data, and the sample says why.
@@ -121,7 +122,7 @@ func TestM3ContinuesWhileTheServerIsDown(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, opts)
 	config := db.config(t, dir, fromAnotherMachine, period, period)
 
-	agent := startAgentElsewhere(t, dir, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 5*period, "four samples", func() bool { return len(samples(srv)) >= 4 })
 	res := agent.Stop(t, syscall.SIGTERM)
 
@@ -140,10 +141,10 @@ func TestM3ContinuesWhileTheServerIsDown(t *testing.T) {
 		"the end of the console's line for each of the first four samples")
 
 	// Statement texts go with each sample until the server has one; none is lost.
-	first := digestTexts(harness.BodyOf(t, sent[0]))
+	first := digestTexts(harness.RequestBody(t, sent[0]))
 	assert.NotEmpty(t, first, "statement texts in the first sample")
-	assert.Equal(t, first, digestTexts(harness.BodyOf(t, sent[1])), "statement texts in the second sample, also refused")
-	assert.Subset(t, digestTexts(harness.BodyOf(t, sent[2])), first, "statement texts in the first sample the server took")
-	assert.Empty(t, digestTexts(harness.BodyOf(t, sent[3])), "statement texts after the server took them")
+	assert.Equal(t, first, digestTexts(harness.RequestBody(t, sent[1])), "statement texts in the second sample, also refused")
+	assert.Subset(t, digestTexts(harness.RequestBody(t, sent[2])), first, "statement texts in the first sample the server took")
+	assert.Empty(t, digestTexts(harness.RequestBody(t, sent[3])), "statement texts after the server took them")
 	harness.RequireNoViolations(t, srv)
 }

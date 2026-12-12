@@ -32,7 +32,7 @@ func TestOnDemandLoginOnlyRoleCapturesWhatItMaySee(t *testing.T) {
 	sessionEnded, err := faults.HoldSession(t.Context(), 40*time.Second)
 	require.NoError(t, err)
 
-	res := startAgentElsewhere(t, dir, "YC_PG_PASSWORD="+restrictedPassword,
+	res := startAgentOnAnotherMachine(t, dir, "YC_PG_PASSWORD="+restrictedPassword,
 		captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 	sessionEnded()
 

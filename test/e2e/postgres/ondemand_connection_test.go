@@ -73,7 +73,7 @@ func TestOnDemandWrongPasswordIsExplainedAndTheCaptureStillSent(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, opts)
 	config := db.config(t, dir, target{where: fromAnotherMachine})
 
-	res := startAgentElsewhere(t, dir, "YC_PG_PASSWORD=not-the-password",
+	res := startAgentOnAnotherMachine(t, dir, "YC_PG_PASSWORD=not-the-password",
 		captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
@@ -155,7 +155,8 @@ func TestOnDemandConnectionMistakesAreExplained(t *testing.T) {
 				var server string
 				srv, server = harness.StartServerForContainers(t, dir, serverOptions())
 				config := db.config(t, dir, target{where: fromAnotherMachine, configFile: tt.config})
-				res = startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+				res = startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).
+					Wait(t, harness.RunTimeout)
 			}
 
 			assert.Equal(t, 0, res.ExitCode, "exit code")
@@ -180,7 +181,8 @@ func TestOnDemandServerWithNoFreeConnectionIsExplained(t *testing.T) {
 	release, _, err := db.faults(t, dir).FillConnections(t.Context())
 	require.NoError(t, err)
 
-	res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+	res := startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).
+		Wait(t, harness.RunTimeout)
 	release()
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")

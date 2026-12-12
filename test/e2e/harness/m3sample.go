@@ -29,21 +29,14 @@ func Samples(srv *fakeserver.Server, dt string) []fakeserver.Request {
 	return out
 }
 
-// BodyOf returns what the server received in a request.
-func BodyOf(t *testing.T, r fakeserver.Request) string {
+// RequestBody returns what the server received in a request.
+func RequestBody(t *testing.T, r fakeserver.Request) string {
 	t.Helper()
 
 	body, err := r.Body()
 	require.NoError(t, err)
 
 	return string(body)
-}
-
-// StatusOf returns the status the cycle that sent sample closed it with.
-func StatusOf(t *testing.T, sample fakeserver.Request) string {
-	t.Helper()
-
-	return SampleStatus(BodyOf(t, sample))
 }
 
 // SampleStatus returns the status= on an M3 sample's closing line.
@@ -70,9 +63,9 @@ func ClosingLine(sample string) string {
 	return closing
 }
 
-// OpenedAt returns when the cycle that sent an M3 sample was scheduled to start: the ts=
-// of the sample's opening line.
-func OpenedAt(t *testing.T, sample string) time.Time {
+// ScheduledStart returns when the cycle that sent an M3 sample was scheduled to start: the
+// ts= of the sample's opening line.
+func ScheduledStart(t *testing.T, sample string) time.Time {
 	t.Helper()
 
 	for line := range strings.Lines(sample) {
@@ -89,9 +82,9 @@ func OpenedAt(t *testing.T, sample string) time.Time {
 	return time.Time{}
 }
 
-// RunOf returns the capture_id and sample_id an M3 sample's blocks carry: the run, one
-// per connection, and the sample's place in it.
-func RunOf(sample string) (captureID, sampleID string) {
+// SampleIDs returns the capture_id and sample_id an M3 sample's blocks carry: one
+// capture_id per connection, and the sample's number on it, counted from 1.
+func SampleIDs(sample string) (captureID, sampleID string) {
 	for line := range strings.Lines(sample) {
 		if captureID == "" && strings.HasPrefix(line, "# capture_id=") {
 			captureID = HeaderValue(line, "capture_id")
@@ -116,8 +109,8 @@ func HeaderValue(line, key string) string {
 	return ""
 }
 
-// NoneSkipped finds cycles_skipped=0 on a closing line.
-var NoneSkipped = regexp.MustCompile(`\bcycles_skipped=0\b`)
+// NoCyclesSkipped finds cycles_skipped=0 on a closing line.
+var NoCyclesSkipped = regexp.MustCompile(`\bcycles_skipped=0\b`)
 
 // Block returns an M3 sample's block read from source: its sample line and its rows.
 func Block(sample, source string) string {

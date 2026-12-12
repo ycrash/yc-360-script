@@ -30,7 +30,8 @@ func TestOnDemandFromAnotherMachineUploadsEveryFile(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine})
 
-	res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+	res := startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).
+		Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	assert.Contains(t, res.Console, "Running database-only capture (no PID; db: engine postgres)", "the console")
@@ -98,7 +99,7 @@ func TestOnDemandOnlyCaptureKeepsTheCaptureInABundleAndSendsNothing(t *testing.T
 	require.NoError(t, os.Mkdir(run, 0o700))
 	config := db.config(t, run, target{where: fromAnotherMachine})
 
-	res := startAgentElsewhere(t, run, passwordEnv,
+	res := startAgentOnAnotherMachine(t, run, passwordEnv,
 		append(captureArgs(config, server, srv.APIKey()), "-onlyCapture")).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
@@ -131,7 +132,7 @@ func TestOnDemandStoppedEarlySendsWhatItHas(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine, configFile: configFile{captureDuration: "5m"}})
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey()))
 	agent.WaitForConsole(t, "Host capture skipped", time.Minute)
 
 	res := agent.Stop(t, syscall.SIGINT)

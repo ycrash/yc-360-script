@@ -231,7 +231,7 @@ func (f *MySQLInjector) LockWait(ctx context.Context, d time.Duration) (wait fun
 		return nil, err
 	}
 
-	end := func() {
+	closeSessions := func() {
 		_, _ = holder.ExecContext(ctx, "ROLLBACK")
 		holder.Close()
 		waiter.Close()
@@ -248,7 +248,7 @@ func (f *MySQLInjector) LockWait(ctx context.Context, d time.Duration) (wait fun
 		{waiter, fmt.Sprintf("SET SESSION innodb_lock_wait_timeout = %d", seconds)},
 	} {
 		if _, err := step.conn.ExecContext(ctx, step.statement); err != nil {
-			end()
+			closeSessions()
 
 			return nil, fmt.Errorf("dbfaults: lock wait: %s: %w", step.statement, err)
 		}
@@ -273,7 +273,7 @@ func (f *MySQLInjector) LockWait(ctx context.Context, d time.Duration) (wait fun
 
 	return func() error {
 		err := <-waited
-		end()
+		closeSessions()
 
 		if err := expectErrorNumber(err, errLockWaitTimeout); err != nil {
 			return fmt.Errorf("dbfaults: lock wait: %w", err)
@@ -311,7 +311,7 @@ func (f *MySQLInjector) FillConnections(ctx context.Context) (release func(), op
 
 	var held []*sql.Conn
 
-	open := func() (bool, error) {
+	openOne := func() (bool, error) {
 		conn, err := filler.Conn(ctx)
 		if err == nil {
 			held = append(held, conn)
@@ -335,7 +335,7 @@ func (f *MySQLInjector) FillConnections(ctx context.Context) (release func(), op
 	}
 
 	for {
-		ok, err := open()
+		ok, err := openOne()
 		if err != nil {
 			closeAll()
 
@@ -365,7 +365,7 @@ func (f *MySQLInjector) FillConnections(ctx context.Context) (release func(), op
 			case <-stop:
 				return
 			case <-time.After(time.Second):
-				_, _ = open()
+				_, _ = openOne()
 			}
 		}
 	}()

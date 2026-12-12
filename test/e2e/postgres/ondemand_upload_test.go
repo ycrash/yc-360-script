@@ -37,7 +37,8 @@ func TestOnDemandUploadFaultsAreReported(t *testing.T) {
 			key = srv.APIKey()
 		}
 
-		res := startAgentElsewhere(t, dir, passwordEnv, append(captureArgs(config, server, key), args...)).Wait(t, harness.RunTimeout)
+		res := startAgentOnAnotherMachine(t, dir, passwordEnv, append(captureArgs(config, server, key), args...)).
+			Wait(t, harness.RunTimeout)
 
 		// The agent exits 0 whatever the server answered.
 		assert.Equal(t, 0, res.ExitCode, "exit code")

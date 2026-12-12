@@ -24,7 +24,7 @@ func TestM3ContinuesThroughADatabaseRestart(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 	db.container.Stop(t)
@@ -43,14 +43,15 @@ func TestM3ContinuesThroughADatabaseRestart(t *testing.T) {
 	res := agent.Stop(t, syscall.SIGTERM)
 
 	sent := samples(srv)
-	assert.Equal(t, "complete", harness.StatusOf(t, sent[0]), "the first sample's status")
+	assert.Equal(t, "complete", harness.SampleStatus(harness.RequestBody(t, sent[0])), "the first sample's status")
 
 	for _, sample := range sent[before:down] {
-		assert.Contains(t, []string{"connection_lost", "connect_failed"}, harness.StatusOf(t, sample),
+		assert.Contains(t, []string{"connection_lost", "connect_failed"}, harness.SampleStatus(harness.RequestBody(t, sample)),
 			"the status of sample %d, sent while the database was down", sample.Seq)
 	}
 
-	assert.Equal(t, "complete", harness.StatusOf(t, sent[down]), "the status of the first sample after the restart")
+	assert.Equal(t, "complete", harness.SampleStatus(harness.RequestBody(t, sent[down])),
+		"the status of the first sample after the restart")
 	assert.Contains(t, res.Console,
 		fmt.Sprintf("PostgreSQL connection failed: nothing is accepting connections at host.docker.internal:%d.", db.port),
 		"the console")
@@ -67,7 +68,7 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
 	// Another application takes every connection the server has for roles like the agent's.
@@ -85,7 +86,7 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	// The held connection goes on reading; each new connection the health check opens
 	// is refused, and the sample records why.
 	for _, sample := range samples(srv)[full : full+2] {
-		body := harness.BodyOf(t, sample)
+		body := harness.RequestBody(t, sample)
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
 		assert.Regexp(t, `(?m)^1,.*,too_many_connections,`+regexp.QuoteMeta("FATAL: remaining connection slots are "+
 			"reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)"), harness.Block(body, "health_check"),
@@ -104,7 +105,7 @@ func TestM3StartsANewRunWhenItsConnectionIsEnded(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
 	// A DBA ends the connection the agent holds from cycle to cycle: its oldest session,
@@ -119,7 +120,7 @@ func TestM3StartsANewRunWhenItsConnectionIsEnded(t *testing.T) {
 	res := agent.Stop(t, syscall.SIGTERM)
 
 	sent := samples(srv)
-	first, lost, next := harness.BodyOf(t, sent[0]), harness.BodyOf(t, sent[1]), harness.BodyOf(t, sent[2])
+	first, lost, next := harness.RequestBody(t, sent[0]), harness.RequestBody(t, sent[1]), harness.RequestBody(t, sent[2])
 
 	// The next cycle finds the connection gone and says why; the one after opens another,
 	// which starts a new run and sends the statement texts again.
@@ -129,9 +130,9 @@ func TestM3StartsANewRunWhenItsConnectionIsEnded(t *testing.T) {
 	assert.Contains(t, res.Console, "PostgreSQL connection lost: FATAL: terminating connection due to administrator "+
 		"command (SQLSTATE 57P01). The next cycle opens a new connection.", "the console")
 
-	firstRun, _ := harness.RunOf(first)
-	lostRun, lostID := harness.RunOf(lost)
-	nextRun, nextID := harness.RunOf(next)
+	firstRun, _ := harness.SampleIDs(first)
+	lostRun, lostID := harness.SampleIDs(lost)
+	nextRun, nextID := harness.SampleIDs(next)
 	assert.Equal(t, firstRun, lostRun, "the capture_id of the sample that found the connection gone")
 	assert.Equal(t, "2", lostID, "the sample_id of the sample that found the connection gone")
 	assert.Equal(t, "complete", harness.SampleStatus(next), "the status of the sample on a new connection")
@@ -150,7 +151,7 @@ func TestM3ContinuesThroughAFrozenDatabase(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
 	// The database stops answering without closing anything.
@@ -173,21 +174,21 @@ func TestM3ContinuesThroughAFrozenDatabase(t *testing.T) {
 	// Each cycle that starts while the database is frozen ends by its deadline, 30s after
 	// its start at 40s, and says why it is incomplete; none runs into the next.
 	for _, sample := range sent[frozen:thawed] {
-		body := harness.BodyOf(t, sample)
+		body := harness.RequestBody(t, sample)
 		assert.Contains(t, []string{"connection_lost", "connect_failed"}, harness.SampleStatus(body),
 			"the status of sample %d, sent while the database was frozen", sample.Seq)
-		assert.Less(t, sample.Time.Sub(harness.OpenedAt(t, body)), 31*time.Second,
+		assert.Less(t, sample.Time.Sub(harness.ScheduledStart(t, body)), 31*time.Second,
 			"time from sample %d's start to its arrival", sample.Seq)
 	}
 
-	assert.Equal(t, "complete", harness.StatusOf(t, sent[thawed]),
+	assert.Equal(t, "complete", harness.SampleStatus(harness.RequestBody(t, sent[thawed])),
 		"the status of the first sample after the database answers")
 
 	for i := 1; i < len(sent); i++ {
-		body := harness.BodyOf(t, sent[i])
-		assert.Equal(t, period, harness.OpenedAt(t, body).Sub(harness.OpenedAt(t, harness.BodyOf(t, sent[i-1]))),
+		body := harness.RequestBody(t, sent[i])
+		assert.Equal(t, period, harness.ScheduledStart(t, body).Sub(harness.ScheduledStart(t, harness.RequestBody(t, sent[i-1]))),
 			"time between the starts of samples %d and %d", sent[i-1].Seq, sent[i].Seq)
-		assert.Regexp(t, harness.NoneSkipped, harness.ClosingLine(body), "sample %d's closing line", sent[i].Seq)
+		assert.Regexp(t, harness.NoCyclesSkipped, harness.ClosingLine(body), "sample %d's closing line", sent[i].Seq)
 	}
 
 	harness.RequireEveryRequest(t, srv, 200)
@@ -202,13 +203,13 @@ func TestM3StopsWithinTheMarginWhileTheDatabaseIsFrozen(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 2*period, "the first sample", func() bool { return len(samples(srv)) >= 1 })
 
 	// The database freezes before the next cycle, which is stopped 3s after it starts,
 	// its first read waiting on a database that never answers.
 	db.container.Pause(t)
-	time.Sleep(time.Until(harness.OpenedAt(t, harness.BodyOf(t, samples(srv)[0])).Add(period + 3*time.Second)))
+	time.Sleep(time.Until(harness.ScheduledStart(t, harness.RequestBody(t, samples(srv)[0])).Add(period + 3*time.Second)))
 
 	signalled := time.Now()
 	agent.Stop(t, syscall.SIGTERM)
@@ -221,7 +222,7 @@ func TestM3StopsWithinTheMarginWhileTheDatabaseIsFrozen(t *testing.T) {
 
 	sent := samples(srv)
 	if assert.Len(t, sent, 2, "samples") {
-		assert.Equal(t, "connection_lost", harness.StatusOf(t, sent[1]),
+		assert.Equal(t, "connection_lost", harness.SampleStatus(harness.RequestBody(t, sent[1])),
 			"the status of the cycle stopped while the database was frozen")
 	}
 

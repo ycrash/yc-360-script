@@ -109,7 +109,7 @@ func TestM3RunsTheFullCaptureTheServerAsksFor(t *testing.T) {
 	// its values replaced, and none logged before it started.
 	var logged strings.Builder
 	for _, sample := range samples(srv) {
-		logged.WriteString(harness.Block(harness.BodyOf(t, sample), "log_error_lines"))
+		logged.WriteString(harness.Block(harness.RequestBody(t, sample), "log_error_lines"))
 	}
 
 	for _, entry := range []string{
@@ -165,7 +165,7 @@ func TestM3ActsOnlyOnACaptureOfItsOwnDatabase(t *testing.T) {
 	config := writeConfig(t, dir, configFile{host: "host.docker.internal", port: db.port, captureDuration: "60s"},
 		"m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 	agent.WaitForConsole(t, "The full capture of the database "+targetID+" has ended.", 4*period)
 	harness.WaitUntil(t, 2*period, "the second full capture", func() bool {
 		return strings.Count(agent.Console(), "The server asked for a full capture of the database "+targetID) >= 2
@@ -209,7 +209,7 @@ func TestM3ActsOnlyOnACaptureOfItsOwnDatabase(t *testing.T) {
 
 	for _, r := range harness.RequestsTo(srv, fakeserver.Receiver) {
 		if r.DT == "pgSessions" && r.Query.Get("ts") != "2026-12-09T01-00-02" {
-			cancelled = strings.Contains(harness.BodyOf(t, r), " status=cancelled ")
+			cancelled = strings.Contains(harness.RequestBody(t, r), " status=cancelled ")
 		}
 	}
 
@@ -220,11 +220,11 @@ func TestM3ActsOnlyOnACaptureOfItsOwnDatabase(t *testing.T) {
 	during := 0
 
 	for i, sample := range sent {
-		body := harness.BodyOf(t, sample)
+		body := harness.RequestBody(t, sample)
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
 
 		if i > 0 {
-			assert.Equal(t, period, harness.OpenedAt(t, body).Sub(harness.OpenedAt(t, harness.BodyOf(t, sent[i-1]))),
+			assert.Equal(t, period, harness.ScheduledStart(t, body).Sub(harness.ScheduledStart(t, harness.RequestBody(t, sent[i-1]))),
 				"time between the starts of samples %d and %d", sent[i-1].Seq, sample.Seq)
 		}
 
@@ -310,7 +310,7 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	statuses := make([]string, len(sent))
 
 	for i, sample := range sent {
-		statuses[i] = harness.StatusOf(t, sample)
+		statuses[i] = harness.SampleStatus(harness.RequestBody(t, sample))
 	}
 
 	down := slices.IndexFunc(statuses, func(status string) bool { return status != "complete" })
@@ -321,14 +321,14 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 
 	// Before the outage the samples measure that the agent runs on the database's host.
 	for _, sample := range sent[:down] {
-		assert.Contains(t, harness.BodyOf(t, sample),
+		assert.Contains(t, harness.RequestBody(t, sample),
 			"agent_on_db_host_by,backend_pid\n", "sample %d, before the outage", sample.Seq)
 	}
 
 	// The outage's first cycle finds its connection ended by the shutdown, and each one
 	// after it is refused.
 	assert.Equal(t, "connection_lost", statuses[down], "the status of the outage's first sample")
-	assert.Contains(t, harness.ClosingLine(harness.BodyOf(t, sent[down])),
+	assert.Contains(t, harness.ClosingLine(harness.RequestBody(t, sent[down])),
 		"(SQLSTATE 57P01)", "the outage's first sample's closing line")
 
 	for i := down + 1; i < back; i++ {
@@ -338,7 +338,7 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	// Each keeps the last answer the agent measured, ends with the volumes the database
 	// writes to, and still reads the log.
 	for _, sample := range sent[down:back] {
-		body := harness.BodyOf(t, sample)
+		body := harness.RequestBody(t, sample)
 		assert.Contains(t, body, "agent_on_db_host,yes\n", "sample %d, while the database was down", sample.Seq)
 		assert.Contains(t, body, "agent_on_db_host_by,carried\n", "sample %d, while the database was down", sample.Seq)
 
@@ -390,16 +390,16 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 
 	// After the restart the samples measure again on a new connection, so a new run, and
 	// read what was logged since from the server's new log file, its values replaced.
-	firstRun, _ := harness.RunOf(harness.BodyOf(t, sent[0]))
-	backRun, backID := harness.RunOf(harness.BodyOf(t, sent[back]))
+	firstRun, _ := harness.SampleIDs(harness.RequestBody(t, sent[0]))
+	backRun, backID := harness.SampleIDs(harness.RequestBody(t, sent[back]))
 	assert.NotEqual(t, firstRun, backRun, "the capture_id of the first sample after the restart")
 	assert.Equal(t, "1", backID, "the sample_id of the first sample after the restart")
-	assert.Contains(t, harness.BodyOf(t, sent[back]),
+	assert.Contains(t, harness.RequestBody(t, sent[back]),
 		"agent_on_db_host_by,backend_pid\n", "the first sample after the restart")
 
 	var logged strings.Builder
 	for _, sample := range sent[back:] {
-		logged.WriteString(harness.Block(harness.BodyOf(t, sample), "log_error_lines"))
+		logged.WriteString(harness.Block(harness.RequestBody(t, sample), "log_error_lines"))
 	}
 
 	for _, entry := range []string{
@@ -409,17 +409,17 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 		assert.Contains(t, logged.String(), entry, "the log_error_lines of the samples after the restart")
 	}
 
-	assert.NotEqual(t, harness.HeaderValue(harness.Block(harness.BodyOf(t, sent[0]), "log_error_lines"), "log_path"),
-		harness.HeaderValue(harness.Block(harness.BodyOf(t, sent[len(sent)-1]), "log_error_lines"), "log_path"),
+	assert.NotEqual(t, harness.HeaderValue(harness.Block(harness.RequestBody(t, sent[0]), "log_error_lines"), "log_path"),
+		harness.HeaderValue(harness.Block(harness.RequestBody(t, sent[len(sent)-1]), "log_error_lines"), "log_path"),
 		"the log file the samples read before the outage and after the restart")
 
 	// Every cycle starts on the period's clock, and none is skipped.
-	first := harness.OpenedAt(t, harness.BodyOf(t, sent[0]))
+	first := harness.ScheduledStart(t, harness.RequestBody(t, sent[0]))
 	for _, sample := range sent {
-		body := harness.BodyOf(t, sample)
-		assert.Zero(t, harness.OpenedAt(t, body).Sub(first)%hostPeriod,
+		body := harness.RequestBody(t, sample)
+		assert.Zero(t, harness.ScheduledStart(t, body).Sub(first)%hostPeriod,
 			"sample %d's start, on the %s clock", sample.Seq, hostPeriod)
-		assert.Regexp(t, harness.NoneSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
+		assert.Regexp(t, harness.NoCyclesSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
 	}
 
 	harness.RequireEveryRequest(t, srv, 200)

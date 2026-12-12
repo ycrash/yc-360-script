@@ -43,7 +43,8 @@ func TestOnDemandPrimaryAndItsStandbyAreCaptured(t *testing.T) {
 		srv, server := harness.StartServerForContainers(t, dir, opts)
 		config := primary.config(t, dir, target{where: fromAnotherMachine})
 
-		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+		res := startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).
+			Wait(t, harness.RunTimeout)
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
@@ -71,7 +72,8 @@ func TestOnDemandPrimaryAndItsStandbyAreCaptured(t *testing.T) {
 		// A slot the standby holds WAL for, as for a standby that streams from it.
 		standby.exec(t, "SELECT pg_create_physical_replication_slot('"+standbyOwnSlot+"', true)")
 
-		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+		res := startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).
+			Wait(t, harness.RunTimeout)
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")

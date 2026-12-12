@@ -66,7 +66,8 @@ func TestOnDemandDeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *te
 		config := writeConfig(t, dir, configFile{host: "127.0.0.1", port: 5432, agentOnDbHost: true})
 
 		// The database's machine, with its server not running.
-		res := startAgentElsewhere(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).Wait(t, harness.RunTimeout)
+		res := startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey())).
+			Wait(t, harness.RunTimeout)
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		assert.Contains(t, res.Console, declarationWarning, "the console")

@@ -62,9 +62,9 @@ func withPlantedValues(opts fakeserver.Options, faults *dbfaults.MySQLInjector) 
 	return opts
 }
 
-// monitoringUser is the monitoring user and its setup_actors row as the documentation
-// gives them.
-var monitoringUser = []string{
+// monitoringUserStatements create the monitoring user and its setup_actors row as the
+// documentation gives them.
+var monitoringUserStatements = []string{
 	"CREATE USER '" + monitorUser + "'@'%' IDENTIFIED BY '" + monitorPassword +
 		"' REQUIRE SSL WITH MAX_USER_CONNECTIONS 6",
 	"GRANT PROCESS, REPLICATION CLIENT ON *.* TO '" + monitorUser + "'@'%'",
@@ -142,7 +142,7 @@ func startDatabase(t *testing.T, dir string, opts databaseOptions) *database {
 	d.root = d.open(t, "root", rootPassword)
 	d.waitReady(t)
 
-	for _, statement := range monitoringUser {
+	for _, statement := range monitoringUserStatements {
 		d.exec(t, statement)
 	}
 
@@ -257,8 +257,8 @@ func (d *database) faults(t *testing.T, dir string) *dbfaults.MySQLInjector {
 type location int
 
 const (
-	// fromAnotherMachine is a container of its own (startAgentElsewhere), which reaches
-	// the database through its published port.
+	// fromAnotherMachine is a container of its own (startAgentOnAnotherMachine), which
+	// reaches the database through its published port.
 	fromAnotherMachine location = iota
 	// onTheHost is inside the database's container.
 	onTheHost
@@ -300,11 +300,11 @@ func monitorArgs(config, server, key string) []string {
 	return []string{"-c", config, "-k", key, "-s", server, "-m3"}
 }
 
-// startAgentElsewhere starts yc with args in a container of its own, as on another
-// machine than the database's: it sees none of the database's processes, and reaches the
+// startAgentOnAnotherMachine starts yc with args in a container of its own, as on a machine
+// other than the database's: it sees none of the database's processes, and reaches the
 // database through its published port and a fake started with StartServerForContainers.
 // The container runs the database's image with no server in it.
-func startAgentElsewhere(t *testing.T, dir string, args []string) *harness.Agent {
+func startAgentOnAnotherMachine(t *testing.T, dir string, args []string) *harness.Agent {
 	t.Helper()
 
 	machine := harness.StartContainer(t, dir, mysqlImage,
@@ -363,33 +363,19 @@ func columnValues(block, name string) []string {
 	return values
 }
 
-// fullCaptureFiles maps the data type of each file a full capture sends to the file's
-// name. Under -m3 the agent's own log is not sent.
-var fullCaptureFiles = map[string]string{
-	"myMeta":               "my_metadata.txt",
-	"mySessions":           "my_sessions.txt",
-	"myLockWaits":          "my_lock_waits.txt",
-	"myDeadlocks":          "my_deadlocks.txt",
-	"myTimeouts":           "my_timeouts.txt",
-	"myErrors":             "my_errors.txt",
-	"mySlowQueries":        "my_slow_queries.txt",
-	"myPreparedStatements": "my_prepared_statements.txt",
-	"myExplain":            "my_explain.txt",
-	"myTableStats":         "my_table_stats.txt",
-	"myReplication":        "my_replication.txt",
-	"myMemory":             "my_memory.txt",
-	"myCapacity":           "my_capacity.txt",
-	"myBufferPool":         "my_buffer_pool.txt",
-	"myStorage":            "my_storage.txt",
-	"mySettings":           "my_nondefault_settings.txt",
-	"myLogHistory":         "my_log_history.txt",
+// fullCaptureDataTypes are the data types of the database's files a full capture sends.
+// Under -m3 the agent's own log is not sent.
+var fullCaptureDataTypes = []string{
+	"myMeta", "mySessions", "myLockWaits", "myDeadlocks", "myTimeouts", "myErrors", "mySlowQueries",
+	"myPreparedStatements", "myExplain", "myTableStats", "myReplication", "myMemory", "myCapacity",
+	"myBufferPool", "myStorage", "mySettings", "myLogHistory",
 }
 
-// fullCaptureUploads is what a full capture from another machine sends to
+// fullCaptureUploads returns what a full capture from another machine sends to
 // /ycrash-receiver, each once: the database's files and the run's metadata.
 func fullCaptureUploads() map[string]int {
 	want := map[string]int{"meta": 1}
-	for dt := range fullCaptureFiles {
+	for _, dt := range fullCaptureDataTypes {
 		want[dt] = 1
 	}
 

@@ -25,7 +25,7 @@ func TestM3ContinuesWhileTheServerIsDown(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, opts)
 	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 	harness.WaitUntil(t, 5*period, "four samples", func() bool { return len(samples(srv)) >= 4 })
 	res := agent.Stop(t, syscall.SIGTERM)
 
@@ -49,12 +49,13 @@ func TestM3ContinuesWhileTheServerIsDown(t *testing.T) {
 	}
 
 	// Statement texts go with each sample until the server has one; none is lost.
-	first := statementTexts(harness.BodyOf(t, sent[0]))
+	first := statementTexts(harness.RequestBody(t, sent[0]))
 	assert.NotEmpty(t, first, "statement texts in the first sample")
-	assert.Equal(t, first, statementTexts(harness.BodyOf(t, sent[1])), "statement texts in the second sample, also refused")
-	assert.Subset(t, statementTexts(harness.BodyOf(t, sent[2])), first,
+	assert.Equal(t, first, statementTexts(harness.RequestBody(t, sent[1])),
+		"statement texts in the second sample, also refused")
+	assert.Subset(t, statementTexts(harness.RequestBody(t, sent[2])), first,
 		"statement texts in the first sample the server took")
-	assert.Empty(t, harness.Block(harness.BodyOf(t, sent[3]), "pg_stat_statements_text"),
+	assert.Empty(t, harness.Block(harness.RequestBody(t, sent[3]), "pg_stat_statements_text"),
 		"statement texts after the server took them")
 	harness.RequireNoViolations(t, srv)
 }

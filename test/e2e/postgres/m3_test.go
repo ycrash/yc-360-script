@@ -67,7 +67,7 @@ func TestM3SendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 	srv, server := harness.StartServerForContainers(t, dir, serverOptions())
 	config := db.config(t, dir, target{where: fromAnotherMachine}, "m3Frequency: 40s")
 
-	agent := startAgentElsewhere(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
+	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, monitorArgs(config, server, srv.APIKey()))
 
 	// A cycle ends with its /m3-fin, after its sample.
 	harness.WaitUntil(t, 3*period, "two cycles", func() bool {
@@ -88,28 +88,28 @@ func TestM3SendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 	}
 
 	for _, sample := range sent {
-		assert.Equal(t, "complete", harness.StatusOf(t, sample), "sample %d's status", sample.Seq)
+		assert.Equal(t, "complete", harness.SampleStatus(harness.RequestBody(t, sample)), "sample %d's status", sample.Seq)
 		assert.Equal(t, targetID, sample.Query.Get("target_id"), "sample %d's target_id", sample.Seq)
 	}
 
 	// The samples of one connection are one run, numbered from 1, the statement texts in
 	// its first sample alone; each cycle starts on the period's clock, at a whole second.
-	first := harness.BodyOf(t, sent[0])
-	run, _ := harness.RunOf(first)
+	first := harness.RequestBody(t, sent[0])
+	run, _ := harness.SampleIDs(first)
 	assert.NotEmpty(t, run, "the first sample's capture_id")
 	assert.NotEmpty(t, statementTexts(first), "statement texts in the first sample")
 
 	for i, sample := range sent {
-		body := harness.BodyOf(t, sample)
-		captureID, sampleID := harness.RunOf(body)
+		body := harness.RequestBody(t, sample)
+		captureID, sampleID := harness.SampleIDs(body)
 		assert.Equal(t, run, captureID, "sample %d's capture_id", sample.Seq)
 		assert.Equal(t, strconv.Itoa(i+1), sampleID, "sample %d's sample_id", sample.Seq)
-		assert.Equal(t, harness.OpenedAt(t, body).Truncate(time.Second), harness.OpenedAt(t, body),
+		assert.Equal(t, harness.ScheduledStart(t, body).Truncate(time.Second), harness.ScheduledStart(t, body),
 			"sample %d's start", sample.Seq)
-		assert.Regexp(t, harness.NoneSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
+		assert.Regexp(t, harness.NoCyclesSkipped, harness.ClosingLine(body), "sample %d's closing line", sample.Seq)
 
 		if i > 0 {
-			assert.Equal(t, period, harness.OpenedAt(t, body).Sub(harness.OpenedAt(t, harness.BodyOf(t, sent[i-1]))),
+			assert.Equal(t, period, harness.ScheduledStart(t, body).Sub(harness.ScheduledStart(t, harness.RequestBody(t, sent[i-1]))),
 				"time between the starts of samples %d and %d", sent[i-1].Seq, sample.Seq)
 			assert.Empty(t, statementTexts(body), "statement texts in sample %d", sample.Seq)
 		}
