@@ -1048,10 +1048,10 @@ func logBlockOf(t *testing.T, file string) (line, text string) {
 	return "", ""
 }
 
-// logDuplicateKeyError has the event scheduler insert a row whose key is taken, which
+// causeDuplicateKeyError creates an event that inserts a row whose key already exists, which
 // the server logs as an [ERROR] entry quoting the key, and drops the schema when the test
 // ends.
-func logDuplicateKeyError(t *testing.T, root *sql.DB) {
+func causeDuplicateKeyError(t *testing.T, root *sql.DB) {
 	t.Helper()
 
 	for _, statement := range []string{
@@ -1060,7 +1060,7 @@ func logDuplicateKeyError(t *testing.T, root *sql.DB) {
 		"CREATE TABLE yc_logtest.orders (id INT PRIMARY KEY)",
 		"INSERT INTO yc_logtest.orders VALUES (774411)",
 		"SET GLOBAL event_scheduler = ON",
-		"CREATE EVENT yc_logtest.planted ON SCHEDULE AT CURRENT_TIMESTAMP ON COMPLETION NOT PRESERVE " +
+		"CREATE EVENT yc_logtest.duplicate_insert ON SCHEDULE AT CURRENT_TIMESTAMP ON COMPLETION NOT PRESERVE " +
 			"DO INSERT INTO yc_logtest.orders VALUES (774411)",
 	} {
 		_, err := root.Exec(statement)
@@ -1080,7 +1080,7 @@ func TestMatrixSamplerWritesAnErrorTheServerLogsWithItsValuesReplaced(t *testing
 			require.Contains(t, first, " log_access=direct ", "the matrix's logs are readable from the host")
 			require.Contains(t, first, " matched=0 ", "the first cycle opens the log at its end")
 
-			logDuplicateKeyError(t, rootDB(t, server))
+			causeDuplicateKeyError(t, rootDB(t, server))
 
 			deadline := time.Now().Add(15 * time.Second)
 
@@ -1088,7 +1088,7 @@ func TestMatrixSamplerWritesAnErrorTheServerLogsWithItsValuesReplaced(t *testing
 				line, text := logBlockOf(t, sampleMatrix(t, sampler))
 
 				if strings.Contains(text, "[MY-010045]") {
-					assert.Regexp(t, `\[ERROR\] \[MY-010045\] \[Server\] Event Scheduler: \[root@%\]\[yc_logtest\.planted\] `+
+					assert.Regexp(t, `\[ERROR\] \[MY-010045\] \[Server\] Event Scheduler: \[root@%\]\[yc_logtest\.duplicate_insert\] `+
 						`Duplicate entry '<redacted>'\n?$`, text)
 					assert.NotContains(t, text, "774411")
 					assert.Regexp(t, ` matched=[1-9]\d* `, line)

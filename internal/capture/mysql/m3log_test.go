@@ -16,7 +16,7 @@ import (
 	"yc-agent/internal/capture/dbcore"
 )
 
-// Lines in the error log's form, as MySQL 8.4 writes them.
+// Lines in the error log's format, as MySQL 8.4 writes them.
 const (
 	pageCorruptionLine = "2026-12-11T12:44:27.345645Z 11 [ERROR] [MY-011906] [InnoDB] Database page corruption on disk " +
 		"or a failed file read of page [page id: space=2, page number=4]. You may have to recover from a backup."
@@ -28,17 +28,17 @@ const (
 	crashStatementLine = "Query (7fff800057d8): SELECT 'rev-line2-quoted' AS a, 4532015112830366 AS card_no FROM DUAL"
 )
 
-// plantedValues are the values the measured logs' statements and rows carry; none may be
-// written but an event's SIGNAL text, which is written as read.
-var plantedValues = []string{
+// logValues are the values in the measured logs' statements and rows; none may be written
+// but an event's SIGNAL text, which is written as read.
+var logValues = []string{
 	"rev-line2-quoted", "4532015112830366", "rev-line4", "778899", "20261211", "rev-crash-quoted", "rev-holder",
 	"rev-comment-text", "774411", "774412", "bob.secret@example.com", "yc-src-secret",
 }
 
-func assertNoPlantedValue(t *testing.T, text string) {
+func assertNoLogValue(t *testing.T, text string) {
 	t.Helper()
 
-	for _, value := range plantedValues {
+	for _, value := range logValues {
 		assert.NotContains(t, text, value)
 	}
 }
@@ -172,7 +172,7 @@ func TestLogBlockOpensTheLogAtItsEndAndWritesTheErrorEntriesAddedAfter(t *testin
 
 	end := l.size()
 	assert.Equal(t, fmt.Sprintf("log_path=%s log_access=direct from_offset=%d to_offset=%d matched=0 lines_dropped=0 "+
-		"redacted=0 bytes=0", l.path, end, end), blockKeys(header), "what the log held before is not sent")
+		"redacted=0 bytes=0", l.path, end, end), blockKeys(header), "what the log contained before is not sent")
 	assert.Empty(t, text)
 
 	notAnError := "2026-12-11T12:45:00.000000Z 0 [Note] [MY-010000] [Server] a note that quotes [ERROR] [MY-011906]"
@@ -216,7 +216,7 @@ func TestLogBlockWritesACrashReportWithEachVersionsFirstLine(t *testing.T) {
 				assert.Equal(t, line, written[i])
 			}
 
-			assertNoPlantedValue(t, text)
+			assertNoLogValue(t, text)
 		})
 	}
 }
@@ -229,13 +229,13 @@ func TestLogBlockWritesTheCrashReportAndNoDeadlockReportOfARecordedLog(t *testin
 
 	header, text := l.read()
 
-	assert.True(t, strings.HasPrefix(text, "12:53:47 UTC - mysqld got signal 11 ;\n"), "the crash report's first line, with no date, opens the text")
+	assert.True(t, strings.HasPrefix(text, "12:53:47 UTC - mysqld got signal 11 ;\n"), "the crash report's first line, with no date, starts the text")
 	assert.Contains(t, text, "Query (7fff74038c48): SELECT SLEEP(<redacted>), '<redacted>' AS a, <redacted> AS card_no, "+
 		"<redacted> AS pin FROM DUAL WHERE <redacted> = <redacted>\n")
 	assert.NotContains(t, text, "TRANSACTION ", "a deadlock report is never written")
 	assert.NotContains(t, text, "starting as process", "the restarted server's first line ends the report")
 	assert.Equal(t, "1", headerValue(header, "matched"))
-	assertNoPlantedValue(t, text)
+	assertNoLogValue(t, text)
 }
 
 func TestLogBlockWritesAnEventsSignalTextAsRead(t *testing.T) {
@@ -258,7 +258,7 @@ func TestLogBlockWritesAnEventsSignalTextAsRead(t *testing.T) {
 	assert.Contains(t, text, query, "a comment runs to the line's end, the server having written each line break as a space")
 	_, report, found := strings.Cut(text, "UTC - mysqld got signal")
 	require.True(t, found, "the crash report is written")
-	assertNoPlantedValue(t, report)
+	assertNoLogValue(t, report)
 }
 
 func TestLogBlockWritesNoPageDumpButTheCrashReportAfterAnAssertion(t *testing.T) {
@@ -270,8 +270,8 @@ func TestLogBlockWritesNoPageDumpButTheCrashReportAfterAnAssertion(t *testing.T)
 	header, text := l.read()
 
 	assert.Equal(t, 5, strings.Count(text, " [ERROR] "))
-	assert.NotContains(t, text, "hex 0b0b5f37", "a page dump has no time and is no crash report's")
-	assert.NotContains(t, text, "InnoDB: We intentionally generate a memory trap.", "written before the crash report's first line")
+	assert.NotContains(t, text, "hex 0b0b5f37", "a page dump has no time and is not part of a crash report")
+	assert.NotContains(t, text, "InnoDB: We intentionally generate a memory trap.", "logged before the crash report's first line, so not part of it")
 	assert.Contains(t, text, "\nQuery (ffff48016c30): SELECT COUNT(*), MAX(holder) FROM rev.cards\n")
 	assert.Equal(t, "6", headerValue(header, "matched"))
 	assert.Equal(t, "0", headerValue(header, "lines_dropped"))
@@ -307,7 +307,7 @@ func TestLogBlockReplacesTheValuesAReplicaAndAnEventQuote(t *testing.T) {
 		"",
 	}, "\n"), text, "the statement's closing quote is found past the error code the applier writes after it")
 	assert.Equal(t, "6", headerValue(header, "redacted"))
-	assertNoPlantedValue(t, text)
+	assertNoLogValue(t, text)
 }
 
 func TestLogBlockWritesNoStatementLineOutsideACrashReport(t *testing.T) {
@@ -332,7 +332,7 @@ func TestLogBlockOpenedInsideACrashReportWritesNoneOfItsRest(t *testing.T) {
 
 	assert.Equal(t, pageCorruptionLine+"\n", text,
 		"the rest of the line the log ended inside is dropped though it looks like an entry, and no report is open")
-	assertNoPlantedValue(t, text)
+	assertNoLogValue(t, text)
 }
 
 func TestLogBlockWaitsForTheLineBreakOfALineTheReadEndsInside(t *testing.T) {
@@ -379,7 +379,7 @@ func TestLogBlockCutsALineOverTheLimitAndRedactsWhatItKeeps(t *testing.T) {
 			assert.LessOrEqual(t, len(lines[0]), m3MaxLineBytes)
 			assert.Equal(t, pageCorruptionLine, lines[1])
 			assert.Equal(t, "1", headerValue(header, "events_truncated"))
-			assertNoPlantedValue(t, second)
+			assertNoLogValue(t, second)
 		})
 	}
 }
@@ -404,10 +404,10 @@ func TestLogBlockDropsTheRestOfALineLongerThanTheScanCap(t *testing.T) {
 
 	assert.Equal(t, pageCorruptionLine+"\n", second,
 		"the skip ended inside the statement's line, whose rest is dropped though it looks like an entry")
-	assertNoPlantedValue(t, second)
+	assertNoLogValue(t, second)
 }
 
-func TestLogBlockSaysACrashReportASkipCutIsPartial(t *testing.T) {
+func TestLogBlockSaysPartialEventForACrashReportTheScanCapSkips(t *testing.T) {
 	l := openTestLog(t)
 	l.append(datelessCrashLine)
 	l.read()
@@ -422,7 +422,7 @@ func TestLogBlockSaysACrashReportASkipCutIsPartial(t *testing.T) {
 	assert.Equal(t, "true", headerValue(header, "partial_event"))
 }
 
-func TestLogBlockReplacesTheRestOfAStatementAnotherEntrySplit(t *testing.T) {
+func TestLogBlockReplacesTheRestOfAStatementSplitByAnotherEntry(t *testing.T) {
 	report := crashReport(t, measuredLog(t, "8.4.13-crash-statement-split.log"))
 
 	l := openTestLog(t)
@@ -443,14 +443,14 @@ func TestLogBlockReplacesTheRestOfAStatementAnotherEntrySplit(t *testing.T) {
 		case strings.HasPrefix(line, "97, "), strings.HasPrefix(line, "00468137, "):
 			assert.Equal(t, "<redacted>", lines[i], "the rest of the statement, on a line of its own, is replaced whole")
 		default:
-			assert.Equal(t, line, lines[i], "a line in the report's own shapes is written as read")
+			assert.Equal(t, line, lines[i], "a known line of the report is written as read")
 		}
 	}
 
-	assert.Equal(t, "1", headerValue(header, "matched"), "the entries written inside the statement's line open no line")
+	assert.Equal(t, "1", headerValue(header, "matched"), "the entries written inside the statement's line start no line of their own")
 }
 
-func TestLogBlockReplacesALineOfACrashReportInNoneOfItsShapes(t *testing.T) {
+func TestLogBlockReplacesAnUnknownLineInACrashReport(t *testing.T) {
 	l := openTestLog(t)
 	l.append(datelessCrashLine, "Thread pointer: 0x7fff80012a40 rev-line4", deadlockDumpLine, "Status: NOT_KILLED", serverStartLine)
 
@@ -551,7 +551,7 @@ func TestLogBlockSaysPartialEventForAnUnfinishedErrorLineItDrops(t *testing.T) {
 	}
 }
 
-func TestLogBlockSaysNoPartialEventForACrashReportARotationReadToItsEnd(t *testing.T) {
+func TestLogBlockSaysNoPartialEventForACrashReportReadToTheEndOfARotatedFile(t *testing.T) {
 	l := openTestLog(t)
 	l.append(datelessCrashLine, "Thread pointer: 0x7fff80012a40", "Status: NOT_KILLED")
 	l.read()
@@ -776,7 +776,7 @@ func TestLogBlockOpensALogThatAppearsInALaterCycleAtItsEnd(t *testing.T) {
 
 	header, text := l.read()
 
-	assert.Empty(t, text, "tried again, and opened at its end like any log on first sight")
+	assert.Empty(t, text, "tried again, and opened at its end like any log opened the first time")
 	assert.Equal(t, strconv.FormatInt(l.size(), 10), headerValue(header, "from_offset"))
 	assert.Equal(t, "0", headerValue(header, "matched"))
 
@@ -787,7 +787,7 @@ func TestLogBlockOpensALogThatAppearsInALaterCycleAtItsEnd(t *testing.T) {
 	assert.Equal(t, pageCorruptionLine+"\n", text)
 }
 
-func TestLogBlockOpensTheLogTheSettingsNameWhenTheyChange(t *testing.T) {
+func TestLogBlockOpensTheNewPathWhenTheSettingsChange(t *testing.T) {
 	l := openTestLog(t)
 
 	moved := filepath.Join(filepath.Dir(l.path), "moved.log")
@@ -815,7 +815,7 @@ func TestLogBlockOpensTheLogAtANewPathWithNoCrashReportOpen(t *testing.T) {
 
 	_, text := l.read()
 
-	assert.Equal(t, pageCorruptionLine+"\n", text, "the report open in the old file does not go on in the new one")
+	assert.Equal(t, pageCorruptionLine+"\n", text, "the report open in the old file does not continue in the new one")
 }
 
 func TestLogBlockReopensTheLogAtItsEndAfterAFailedRead(t *testing.T) {

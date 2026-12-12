@@ -43,11 +43,11 @@ var errorCodeSuffix = regexp.MustCompile(`, Error_code: MY-\d+$`)
 // entry: its fields, the row's values among them, run to the line's end, with no quotes.
 var innodbRecordStart = regexp.MustCompile(`TUPLE \(|RECORD\(|PHYSICAL RECORD|DATA TUPLE|\blen \d+; hex `)
 
-// crashReportLine matches the lines of a crash report other than its first and its
-// statement's, as MySQL 8.0, 8.4 and 9.7 write them. Any other line inside a report is
-// replaced whole: another thread's entry written into the statement's line leaves the rest of
-// the statement on a line of its own.
-var crashReportLine = regexp.MustCompile(`^(?:` + strings.Join([]string{
+// knownCrashReportLine matches the lines MySQL 8.0, 8.4 and 9.7 write in a crash report,
+// other than its first line and its statement's. Any other line inside a report is replaced
+// whole: another thread's entry written into the statement's line leaves the rest of the
+// statement on a line of its own.
+var knownCrashReportLine = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	``,
 	`Signal SIG[A-Z]+ \([^()]*\) at address 0x[0-9a-f]+`,
 	`Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware\.`,
@@ -85,7 +85,7 @@ func (s *errorLogSettings) set(logError, datadir string) {
 // and crash reports, each line written in the cycle that reads it. Its tail lasts as long
 // as the process: it opens the log at its end, keeps its position from cycle to cycle and
 // run to run, follows a rotation, and reads on in a cycle without a connection, in the
-// file the variables last read give.
+// file at the path the variables last read.
 type m3LogBlock struct {
 	settings *errorLogSettings
 	tail     errorLogTail
@@ -97,7 +97,7 @@ func (*m3LogBlock) Info() dbcore.BlockInfo {
 	return dbcore.BlockInfo{Source: m3LogSource, Format: dbcore.FormatText}
 }
 
-// Read reads what the log gained since the cycle before. The block is written in every
+// Read reads what was added to the log since the cycle before. The block is written in every
 // cycle: with the lines, or with why the log cannot be read. It runs no statement, so its
 // times are empty.
 func (b *m3LogBlock) Read(_ context.Context, _ MonitorCycle, body io.Writer) (dbcore.SampleHeader, error) {
@@ -244,7 +244,7 @@ type logReadResult struct {
 	fileTruncated bool
 	previousTo    int64
 
-	// scanTruncated says the tail skipped skipped bytes to the file's end.
+	// scanTruncated says the tail skipped to the file's end, skipped the bytes it passed over.
 	scanTruncated bool
 	skipped       int64
 
@@ -322,10 +322,10 @@ func (t *errorLogTail) close() {
 	}
 }
 
-// read reads what the log gained: the rest of the file the tail holds, and after a
-// rotation the new file from its start. Where the new file cannot be opened, the block
-// writes the old file's read and the tail closes it, so that the next cycle says why it
-// cannot read the log rather than read a file the server no longer writes.
+// read reads what was added to the log: the rest of the file the tail has open, and after
+// a rotation the new file from its start. Where the new file cannot be opened, the block
+// writes what was read from the old file and the tail closes it, so that the next cycle says
+// why it cannot read the log rather than read a file the server no longer writes.
 func (t *errorLogTail) read() *logReadResult {
 	r := &logReadResult{from: t.offset}
 
@@ -353,21 +353,21 @@ func (t *errorLogTail) read() *logReadResult {
 	return r
 }
 
-// replaced reports whether the file at the log's path is not the one the tail holds. A
-// path that cannot be read leaves the held file, which the server may still write: MySQL
+// replaced reports whether the file at the log's path is not the one the tail has open. A
+// path that cannot be read keeps the open file, which the server may still write: MySQL
 // renames a log and opens a new one only at FLUSH ERROR LOGS.
 func (t *errorLogTail) replaced() bool {
-	current, err := os.Stat(t.path)
+	atPath, err := os.Stat(t.path)
 	if err != nil {
 		return false
 	}
 
-	held, err := t.file.Stat()
+	opened, err := t.file.Stat()
 
-	return err == nil && !os.SameFile(current, held)
+	return err == nil && !os.SameFile(atPath, opened)
 }
 
-// readFile reads what the held file gained, up to its size now: from its start where it
+// readFile reads what was added to the open file, up to its size now: from its start where it
 // was truncated, and none of it where more than MaxScanBytes arrived, which the tail
 // skips.
 func (t *errorLogTail) readFile(r *logReadResult) {
@@ -424,7 +424,7 @@ func (t *errorLogTail) readFile(r *logReadResult) {
 	}
 }
 
-// closeAfterReadError counts a failed read of the held file and closes the file, so that
+// closeAfterReadError counts a failed read of the open file and closes the file, so that
 // the next cycle opens the file at the log's path again, at its end.
 func (t *errorLogTail) closeAfterReadError(r *logReadResult) {
 	r.readErrors++
@@ -445,7 +445,7 @@ func (t *errorLogTail) currentFirstBytes(size int64) ([]byte, error) {
 	return first[:n], err
 }
 
-// atLineStart reports whether the tail's position follows a line break or opens the file.
+// atLineStart reports whether the tail's position follows a line break or is the file's start.
 func (t *errorLogTail) atLineStart() bool {
 	if t.offset == 0 {
 		return true
@@ -464,7 +464,8 @@ func (t *errorLogTail) atLineStart() bool {
 // where the file's rest was not read: a rotation reads the old file to its end.
 func (t *errorLogTail) dropUnfinished(r *logReadResult, readToEnd bool) {
 	line := string(t.partialLine)
-	unfinishedLine := !t.skipRestOfLine && (opensEntryToWrite(line) || (t.inCrashReport && line != "" && !hasLogPrefix(line)))
+	reportLine := t.inCrashReport && line != "" && !hasLogPrefix(line)
+	unfinishedLine := !t.skipRestOfLine && (startsEntryToWrite(line) || reportLine)
 
 	if len(r.lines) < m3MaxLogLines && (unfinishedLine || (t.inCrashReport && !readToEnd)) {
 		r.partial = true
@@ -506,7 +507,7 @@ func (t *errorLogTail) appendToLine(part []byte) {
 	t.partialLine = append(t.partialLine, part...)
 }
 
-// finishLine passes on the line read so far, its line break just read.
+// finishLine matches the line read so far, now that its line break has been read.
 func (t *errorLogTail) finishLine(r *logReadResult) {
 	line, restDropped, skip := string(t.partialLine), t.lineCut, t.skipRestOfLine
 	t.partialLine, t.lineCut, t.skipRestOfLine = t.partialLine[:0], false, false
@@ -522,8 +523,8 @@ func (t *errorLogTail) finishLine(r *logReadResult) {
 	t.matchLine(r, line, len(line) > m3MaxLineBytes)
 }
 
-// matchLine writes line where the block takes it: an [ERROR] entry, or a line of a crash
-// report, from its first line up to the next line in the error log's time form.
+// matchLine writes line if it belongs in the block: an [ERROR] entry, or a line of a crash
+// report, from its first line up to the next line in the error log's time format.
 func (t *errorLogTail) matchLine(r *logReadResult, line string, cut bool) {
 	switch {
 	case isCrashReportStart(line):
@@ -544,17 +545,17 @@ func (t *errorLogTail) matchLine(r *logReadResult, line string, cut bool) {
 	}
 }
 
-// opensEntryToWrite reports whether line, whole or its start, opens an entry the block
+// startsEntryToWrite reports whether line, whole or its start, starts an entry the block
 // writes.
-func opensEntryToWrite(line string) bool {
+func startsEntryToWrite(line string) bool {
 	_, priority := entryCode(line)
 
 	return priority == "ERROR" || isCrashReportStart(line)
 }
 
 // write adds a matched line to the block, up to m3MaxLogLines, its values replaced by
-// redact. A line over m3MaxLineBytes is cut, then redacted, then marked, so that no
-// replacement takes the mark; a line the replacements made longer is cut again.
+// redact. A line over m3MaxLineBytes is cut, then redacted, then marked, so that the mark
+// is never replaced; a line the replacements made longer is cut again.
 func (r *logReadResult) write(line string, cut bool, redact func(string) (string, int)) {
 	if len(r.lines) == m3MaxLogLines {
 		r.dropped++
@@ -609,7 +610,7 @@ func redactEntry(line string) (string, int) {
 }
 
 // redactCrashReportLine replaces the values in a line of a crash report: the statement as
-// SQL, and a line in none of the report's own shapes whole.
+// SQL, and any line the report is not known to write, whole.
 func redactCrashReportLine(line string) (string, int) {
 	if at := crashReportQuery.FindStringIndex(line); at != nil {
 		statement, n := redactStatement(line[at[1]:])
@@ -617,7 +618,7 @@ func redactCrashReportLine(line string) (string, int) {
 		return line[:at[1]] + statement, n
 	}
 
-	if (isCrashReportStart(line) && strings.HasSuffix(line, " ;")) || crashReportLine.MatchString(line) {
+	if (isCrashReportStart(line) && strings.HasSuffix(line, " ;")) || knownCrashReportLine.MatchString(line) {
 		return line, 0
 	}
 

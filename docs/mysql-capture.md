@@ -298,8 +298,8 @@ file it can open: the log block says `reason=unreadable` with
   its counters, the statement totals, InnoDB's deadlock and lock timeout
   counts, which wait instruments are on, the sessions by state and by what they
   wait on, the health check with the monitoring user's sessions against its
-  limit, the sessions grouped by application, the 500 statement shapes with the
-  most execution time, the row where the server counts the statements its
+  limit, the sessions grouped by application, the 500 statement digests (each a
+  statement with its values taken out) with the most execution time, the row where the server counts the statements its
   digest table had no room for, and the replica's status. It also
   carries the target as configured, the same-host answer, whether a full
   capture the server asked for is running, the error log's new errors where the
@@ -331,8 +331,8 @@ The values an entry quotes are replaced with `<redacted>`, from its first quote
 to its last, as `my_replication.txt` replaces them in a replica's errors, and a
 statement after `Query:` and the statement on a crash report's `Query (` line
 are redacted as SQL. An InnoDB entry that prints an index record or a tuple
-loses it from there to the line's end. Inside a crash report, a line in none of
-the report's own shapes is replaced whole: another thread's entry written into
+loses it from there to the line's end. Inside a crash report, a line the report
+is not known to write is replaced whole: another thread's entry written into
 the statement's line leaves the rest of the statement on a line of its own. A
 message without quotes is sent as written: an event's `SIGNAL` text, which the
 server logs with each failure of the event, is the application's own.
