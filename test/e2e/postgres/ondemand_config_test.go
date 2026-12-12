@@ -160,13 +160,6 @@ func TestOnDemandConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 			want:         []string{"A db: block and an application target can not run together - the database capture is a separate run."},
 			afterStartup: true,
 		},
-		{
-			name: "engine: mysql under -m3",
-			old:  "      engine: postgres\n", new: "      engine: mysql\n",
-			args:         []string{"-m3"},
-			want:         []string{"A db: target with engine: mysql can not run with -m3 - database monitoring covers PostgreSQL only for now."},
-			afterStartup: true,
-		},
 	}
 
 	for _, tt := range tests {

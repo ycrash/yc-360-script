@@ -53,10 +53,11 @@ const (
 )
 
 // m3ServerBlock is the sample's my_metadata_server block, one key a row, from three
-// statements. It sets the directories host_volumes measures, and passes
-// agent_instrumented to the agent_statement_digests block.
+// statements. It sets the directories host_volumes measures and the variables that give
+// the error log's path, and passes agent_instrumented to the agent_statement_digests block.
 type m3ServerBlock struct {
 	directories  *dbcore.VolumeDirectories
+	errorLog     *errorLogSettings
 	instrumented *cycleValue[string]
 }
 
@@ -116,7 +117,11 @@ func (b m3ServerBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer)
 
 	switch {
 	case variablesRead:
-		b.directories.Set(volumeDirectories(r.rows[serverVariablesStatement]))
+		variables := r.rows[serverVariablesStatement]
+		b.directories.Set(volumeDirectories(variables))
+
+		values := namedValues(variables)
+		b.errorLog.set(values["log_error"], values["datadir"])
 
 	case c.Run.Refused[serverVariablesStatement]:
 		b.directories.Set(nil)

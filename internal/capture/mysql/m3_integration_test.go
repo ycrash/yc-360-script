@@ -1023,3 +1023,83 @@ func TestMatrixSamplerPastItsDeadlineStartsNoDigestReadAndKeepsItsConnection(t *
 		})
 	}
 }
+
+// logBlockOf returns the log_error_lines block's sample line and its text.
+func logBlockOf(t *testing.T, file string) (line, text string) {
+	t.Helper()
+
+	lines := strings.Split(file, "\n")
+
+	for i, l := range lines {
+		if !strings.HasPrefix(l, "# sample_id=") || !strings.Contains(l, " source=log_error_lines ") {
+			continue
+		}
+
+		end := i + 1
+		for end < len(lines) && !strings.HasPrefix(lines[end], "# capture_id=") && !strings.HasPrefix(lines[end], "# engine=") {
+			end++
+		}
+
+		return l, strings.Join(lines[i+1:end], "\n")
+	}
+
+	t.Fatalf("no log_error_lines block in:\n%s", file)
+
+	return "", ""
+}
+
+// logDuplicateKeyError has the event scheduler insert a row whose key is taken, which
+// the server logs as an [ERROR] entry quoting the key, and drops the schema when the test
+// ends.
+func logDuplicateKeyError(t *testing.T, root *sql.DB) {
+	t.Helper()
+
+	for _, statement := range []string{
+		"DROP DATABASE IF EXISTS yc_logtest",
+		"CREATE DATABASE yc_logtest",
+		"CREATE TABLE yc_logtest.orders (id INT PRIMARY KEY)",
+		"INSERT INTO yc_logtest.orders VALUES (774411)",
+		"SET GLOBAL event_scheduler = ON",
+		"CREATE EVENT yc_logtest.planted ON SCHEDULE AT CURRENT_TIMESTAMP ON COMPLETION NOT PRESERVE " +
+			"DO INSERT INTO yc_logtest.orders VALUES (774411)",
+	} {
+		_, err := root.Exec(statement)
+		require.NoError(t, err, statement)
+	}
+
+	t.Cleanup(func() { root.Exec("DROP DATABASE IF EXISTS yc_logtest") })
+}
+
+func TestMatrixSamplerWritesAnErrorTheServerLogsWithItsValuesReplaced(t *testing.T) {
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, matrixRoles[1]), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			first, _ := logBlockOf(t, sampleMatrix(t, sampler))
+			require.Contains(t, first, " log_access=direct ", "the matrix's logs are readable from the host")
+			require.Contains(t, first, " matched=0 ", "the first cycle opens the log at its end")
+
+			logDuplicateKeyError(t, rootDB(t, server))
+
+			deadline := time.Now().Add(15 * time.Second)
+
+			for {
+				line, text := logBlockOf(t, sampleMatrix(t, sampler))
+
+				if strings.Contains(text, "[MY-010045]") {
+					assert.Regexp(t, `\[ERROR\] \[MY-010045\] \[Server\] Event Scheduler: \[root@%\]\[yc_logtest\.planted\] `+
+						`Duplicate entry '<redacted>'\n?$`, text)
+					assert.NotContains(t, text, "774411")
+					assert.Regexp(t, ` matched=[1-9]\d* `, line)
+					assert.Regexp(t, ` redacted=[1-9]\d* `, line)
+
+					return
+				}
+
+				require.True(t, time.Now().Before(deadline), "no event error within 15s; the last block:\n%s\n%s", line, text)
+				time.Sleep(500 * time.Millisecond)
+			}
+		})
+	}
+}

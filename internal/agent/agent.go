@@ -37,10 +37,6 @@ func Run() error {
 		return err
 	}
 
-	if err := checkM3DatabaseTarget(m3Mode, config.GlobalConfig.MySQL.IsConfigured()); err != nil {
-		return err
-	}
-
 	onDemandRun := capturesOnDemand(onDemandMode, dbTargetMode, m3Mode)
 
 	// An on-demand run logs it per capture.
@@ -146,21 +142,6 @@ func runM3Mode() {
 	}()
 
 	m3App.RunLoop()
-}
-
-// ErrMySQLM3 refuses engine: mysql under -m3, which monitors PostgreSQL only.
-var ErrMySQLM3 = errors.New("db: engine mysql with -m3")
-
-// checkM3DatabaseTarget refuses engine: mysql under -m3, saying what runs instead.
-func checkM3DatabaseTarget(m3Mode, mysqlConfigured bool) error {
-	if !m3Mode || !mysqlConfigured {
-		return nil
-	}
-
-	logger.Error().Msg("A db: target with engine: mysql can not run with -m3 - database monitoring covers PostgreSQL only " +
-		"for now. Run without -m3 for a one-shot MySQL capture over captureDuration.")
-
-	return ErrMySQLM3
 }
 
 // capturesOnDemand reports whether the run takes the on-demand path: a PID, or a database block without -m3.

@@ -535,6 +535,24 @@ for the run that made them.
   8.4.13 and 9.7.4); MySQL's source writes `exception 0x<code>` for the signal
   on Windows. Every version writes the statement on the `Query (` line alone,
   each line break as a space (measured on 8.0.27, 8.0.46, 8.4.13 and 9.7.4).
+- `8.0.27-crash.log`, `8.0.46-crash.log`, `8.4.13-crash.log` and
+  `9.7.4-crash.log` - each version's log from its first start to the end of a
+  crash report: a `SIGSEGV` to a session running `SELECT SLEEP(40)` with
+  planted values in the statement. 8.0.27's report opens with a time and no
+  date, the others' with the error log's date and `Z`. The M3 log block's
+  `TestLogBlockWritesACrashReportWithEachVersionsFirstLine` reads each.
+- `8.4.13-event-errors-then-crash.log` - an event failing with `SIGNAL` five
+  times, its text with no quotes (`[MY-010045]`, each followed by a
+  `[MY-010046]` note), then a crash during a statement holding line breaks and
+  a `-- ` comment, which the `Query (` line writes on one line, each line break
+  as a space.
+- `8.4.13-corrupt-page-crash.log` - from the first `[ERROR]` about a corrupt
+  page to the crash report InnoDB's assertion ends in: two page dumps, lines
+  of 49,175 bytes with no time, and the assertion's `InnoDB:` lines before the
+  crash report.
+
+The last six were measured on 2026-12-11 for the M3 plan's second review, in
+throwaway containers.
 
 ## Goldens
 
@@ -620,6 +638,22 @@ order - and compares each file with its golden. No server is needed.
   the same blocks have no times and no `error=`, the variables and
   `global_status` are read again, and `agent_statement_digests` writes the
   list the run read, with no times. Both cycles close `complete`.
+
+Every M3 sample has a `log_error_lines` block right after `my_metadata_server`,
+with no times since it runs no statement. In the goldens above it says why it
+read nothing: `reason=unreadable log_open_error=not_found` for the example's
+`/srv/mysql/log/error.log`, which no test machine has, also in the outage's
+cycle, which reads on in the file last named; and `reason=settings_unread
+log_access=unknown` in `my_m3_connect_failed.txt`, whose run never read the
+variables.
+
+- `my_m3_log_lines.txt` - the second cycle of a run whose log is a test file,
+  its directory written as `/srv/mysql/log`: the block's keys after a read
+  (`log_path`, `log_access`, the offsets, `matched`, `lines_dropped`,
+  `redacted`, `bytes`) and its text, an `[ERROR]` entry and a crash report with
+  no date, from its first line to the restarted server's first line, its
+  `Query (` statement redacted. The note before them and the restarted
+  server's line are not written; the crash report counts as one entry.
 
 Both recordings were re-made on 2026-10-31, when the digest read gained spec
 5.28's four columns (`quantile_95`, `quantile_99`, `max_timer_wait`,

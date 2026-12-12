@@ -1,0 +1,64 @@
+2026-12-11T12:35:48.900446Z 0 [System] [MY-013169] [Server] /usr/sbin/mysqld (mysqld 8.0.27) initializing of server in progress as process 42
+2026-12-11T12:35:48.949873Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:49.155476Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:49.829997Z 0 [Warning] [MY-013746] [Server] A deprecated TLS version TLSv1 is enabled for channel mysql_main
+2026-12-11T12:35:49.830063Z 0 [Warning] [MY-013746] [Server] A deprecated TLS version TLSv1.1 is enabled for channel mysql_main
+2026-12-11T12:35:49.889673Z 6 [Warning] [MY-010453] [Server] root@localhost is created with an empty password ! Please consider switching off the --initialize-insecure option.
+2026-12-11T12:35:52.364461Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.0.27) starting as process 91
+2026-12-11T12:35:52.423595Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:52.523346Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:52.823982Z 0 [Warning] [MY-013746] [Server] A deprecated TLS version TLSv1 is enabled for channel mysql_main
+2026-12-11T12:35:52.824048Z 0 [Warning] [MY-013746] [Server] A deprecated TLS version TLSv1.1 is enabled for channel mysql_main
+2026-12-11T12:35:52.837822Z 0 [Warning] [MY-010068] [Server] CA certificate ca.pem is self signed.
+2026-12-11T12:35:52.837915Z 0 [System] [MY-013602] [Server] Channel mysql_main configured to support TLS. Encrypted connections are now supported for this channel.
+2026-12-11T12:35:52.840550Z 0 [Warning] [MY-011810] [Server] Insecure configuration for --pid-file: Location '/var/run/mysqld' in the path is accessible to all OS users. Consider choosing a different directory.
+2026-12-11T12:35:52.865311Z 0 [System] [MY-010931] [Server] /usr/sbin/mysqld: ready for connections. Version: '8.0.27'  socket: '/var/run/mysqld/mysqld.sock'  port: 0  MySQL Community Server - GPL.
+2026-12-11T12:35:52.865392Z 0 [System] [MY-011323] [Server] X Plugin ready for connections. Socket: /var/run/mysqld/mysqlx.sock
+2026-12-11T12:35:53.987208Z 10 [System] [MY-013172] [Server] Received SHUTDOWN from user root. Shutting down mysqld (Version: 8.0.27).
+2026-12-11T12:35:55.285580Z 0 [System] [MY-010910] [Server] /usr/sbin/mysqld: Shutdown complete (mysqld 8.0.27)  MySQL Community Server - GPL.
+2026-12-11T12:35:56.255735Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.0.27) starting as process 1
+2026-12-11T12:35:56.308264Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:56.397856Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:56.620558Z 0 [Warning] [MY-013746] [Server] A deprecated TLS version TLSv1 is enabled for channel mysql_main
+2026-12-11T12:35:56.620610Z 0 [Warning] [MY-013746] [Server] A deprecated TLS version TLSv1.1 is enabled for channel mysql_main
+2026-12-11T12:35:56.633693Z 0 [Warning] [MY-010068] [Server] CA certificate ca.pem is self signed.
+2026-12-11T12:35:56.633788Z 0 [System] [MY-013602] [Server] Channel mysql_main configured to support TLS. Encrypted connections are now supported for this channel.
+2026-12-11T12:35:56.636481Z 0 [Warning] [MY-011810] [Server] Insecure configuration for --pid-file: Location '/var/run/mysqld' in the path is accessible to all OS users. Consider choosing a different directory.
+2026-12-11T12:35:56.660660Z 0 [System] [MY-010931] [Server] /usr/sbin/mysqld: ready for connections. Version: '8.0.27'  socket: '/var/run/mysqld/mysqld.sock'  port: 3306  MySQL Community Server - GPL.
+2026-12-11T12:35:56.661730Z 0 [System] [MY-011323] [Server] X Plugin ready for connections. Bind-address: '::' port: 33060, socket: /var/run/mysqld/mysqlx.sock
+12:36:05 UTC - mysqld got signal 11 ;
+Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware.
+Thread pointer: 0x7fff80012a40
+Attempting backtrace. You can use the following information to find out
+where mysqld died. If you see no messages after this, something went
+terribly wrong...
+stack_bottom = 7fffe83f1d90 thread_stack 0x100000
+/usr/sbin/mysqld(my_print_stacktrace(unsigned char const*, unsigned long)+0x3d) [0x555557653a5d]
+/usr/sbin/mysqld(handle_fatal_signal+0x32b) [0x5555566e469b]
+/lib/x86_64-linux-gnu/libpthread.so.0(+0x12730) [0x7fffff7c3730]
+/lib/x86_64-linux-gnu/libpthread.so.0(pthread_cond_timedwait+0x25b) [0x7fffff7bf35b]
+/usr/sbin/mysqld(Interruptible_wait::wait(mysql_cond_t*, mysql_mutex_t*)+0x7e) [0x5555568ae09e]
+/usr/sbin/mysqld(Item_func_sleep::val_int()+0x20e) [0x5555568ae3be]
+/usr/sbin/mysqld(Item::send(Protocol*, String*)+0x13f) [0x55555680e4cf]
+/usr/sbin/mysqld(THD::send_result_set_row(mem_root_deque<Item*> const&)+0x109) [0x555556519ab9]
+/usr/sbin/mysqld(Query_result_send::send_data(THD*, mem_root_deque<Item*> const&)+0x31) [0x5555569e4c31]
+/usr/sbin/mysqld(Query_expression::ExecuteIteratorQuery(THD*)+0x3c2) [0x555556669b92]
+/usr/sbin/mysqld(Query_expression::execute(THD*)+0x2c) [0x555556669d9c]
+/usr/sbin/mysqld(Sql_cmd_dml::execute(THD*)+0x2e5) [0x5555565fbef5]
+/usr/sbin/mysqld(mysql_execute_command(THD*, bool)+0xaaf) [0x55555659d5df]
+/usr/sbin/mysqld(dispatch_sql_command(THD*, Parser_state*)+0x42f) [0x5555565a212f]
+/usr/sbin/mysqld(dispatch_command(THD*, COM_DATA const*, enum_server_command)+0x1ff9) [0x5555565a4609]
+/usr/sbin/mysqld(do_command(THD*)+0x19c) [0x5555565a557c]
+/usr/sbin/mysqld(+0x1181960) [0x5555566d5960]
+/usr/sbin/mysqld(+0x2645ae4) [0x555557b99ae4]
+/lib/x86_64-linux-gnu/libpthread.so.0(+0x7fa3) [0x7fffff7b8fa3]
+/lib/x86_64-linux-gnu/libc.so.6(clone+0x3f) [0x7ffffef994cf]
+
+Trying to get some variables.
+Some pointers may be invalid and cause the dump to abort.
+Query (7fff800057d8): SELECT SLEEP(40),        'rev-line2-quoted' AS a,   4532015112830366 AS card_no,   'rev-line4' AS c, 778899 AS n4 FROM DUAL WHERE 20261211 = 20261211
+Connection ID (thread ID): 11
+Status: NOT_KILLED
+
+The manual page at http://dev.mysql.com/doc/mysql/en/crashing.html contains
+information that should help you find out what is causing the crash.

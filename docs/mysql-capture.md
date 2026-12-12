@@ -21,7 +21,7 @@ options:
       frequency: 30s
 ```
 
-Supported: MySQL 8.0, 8.4 LTS and 9.x, and Percona Server. MariaDB is not: its
+Supported: MySQL 8.0, 8.4 LTS, 9.7 and 26.x, and Percona Server. MariaDB is not: its
 `performance_schema` lacks tables the capture reads. A run against one still
 connects, with MariaDB's names for the same session bounds, and writes
 `my_metadata.txt` with `mysql_variant=mariadb`; each other file records what the
@@ -182,11 +182,186 @@ server's answer.
 
 ## A database capture is its own run
 
-As for PostgreSQL, except for `-m3`: database monitoring covers PostgreSQL only
-for now, so the agent refuses `engine: mysql` under `-m3` at startup.
+As for PostgreSQL: a `db:` block can not run with an application target (`-p`,
+`-port`, `processTokens`). Under `-m3` it monitors the database instead of
+capturing it once (below).
 
 A `db:` block outside `options:`, or a `mysql:` block, the form earlier versions
 read, is refused at startup with its line and what to write instead.
+
+## Monitoring a database with `-m3`
+
+`-m3` with a `db:` block whose engine is `mysql`, and no application target,
+monitors the database: each M3 cycle takes one small sample of it and sends it
+to the yCrash server. The block is the one a one-shot capture reads, and it is
+checked the same way, `captureDuration` included, so one file serves both:
+
+```yaml
+options:
+  m3Frequency: 1m
+  db:
+    - id: orders-primary
+      engine: mysql
+      host: db.internal
+      username: yc_monitor
+      password: ${YC_ORDERS_DB_PASSWORD}
+      captureDuration: 120s
+```
+
+```sh
+./yc -c db.yaml -m3 -s <server> -k <key>
+```
+
+**Set `m3Frequency: 1m` in the file.** With a `db:` target the value must be at
+least `40s` and a whole number of seconds; any other is refused at startup. The
+cycles run on a fixed clock, a cycle still running at the next one's time skips
+it, no read starts after the cycle's deadline, and stopping the agent sends the
+sample in progress, all as for PostgreSQL (see `postgres-capture.md`,
+*Monitoring a database with `-m3`*). So do the connection held from cycle to
+cycle, the health check on a new connection every cycle, and the same-host
+answer that holds through an outage. A read is limited to 5 seconds on the
+server (`max_execution_time`) and 10 on the agent's side; a `SHOW` past the
+agent's 10 seconds closes the held connection, so `SHOW REPLICA STATUS` is the
+cycle's last read of the database.
+
+### The monitoring user
+
+One user serves the one-shot capture and monitoring:
+
+```sql
+CREATE USER 'yc_monitor'@'%' IDENTIFIED BY '...' REQUIRE SSL WITH MAX_USER_CONNECTIONS 6;
+GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'yc_monitor'@'%';
+GRANT SELECT ON performance_schema.* TO 'yc_monitor'@'%';
+
+-- at setup, and again at every server start (for example from init_file):
+INSERT INTO performance_schema.setup_actors (HOST, USER, ROLE, ENABLED, HISTORY)
+VALUES ('%', 'yc_monitor', '%', 'NO', 'NO');
+```
+
+```ini
+[mysqld]
+performance_schema = ON
+performance-schema-consumer-events-waits-current = ON
+performance-schema-instrument = 'wait/io/file/%=ON'
+performance-schema-instrument = 'wait/io/socket/%=ON'
+```
+
+- **Only the agent signs in as this user.** The samples leave its sessions out
+  of every session count, so a user the application also signs in with would
+  hide the application's sessions too.
+- **Six connections for each installation that signs in with it.** The held
+  connection, the health check's, the three of a full capture the server asks
+  for (below), and a sixth for a new held connection while the server still
+  counts one just lost. Under a lower `MAX_USER_CONNECTIONS` the health check or
+  the full capture is refused when it is reached; the sample's `health_check`
+  block says so, with the server's own message.
+- **The `setup_actors` row keeps the agent's statements out of the statement
+  tables.** Every connection the user opens after the row exists is not
+  instrumented, so none of its statements reaches the digest list or the
+  statement totals. The row changes only connections opened after it, and it is
+  lost when the server restarts: add it again at each start, from `init_file`.
+  Set `init_file` only once the data directory exists: while a data directory is
+  first initialised the `INSERT` fails (`1683 Invalid performance_schema
+  usage`), and the initialisation aborts. Each sample says whether the row is in
+  effect: `agent_instrumented` is `NO` where it is. Where it is `YES`, the
+  sample also lists the digests of the statements the agent's cycles send
+  (`agent_statement_digests`), so that the server can drop them from the list.
+  That is weaker: a digest is a statement's shape, so an application's
+  statements of the same shape in the same schema go with them, and the totals
+  still count the agent's.
+- **The `my.cnf` lines** turn on the wait consumer and the I/O instruments, so
+  that the session counts can say what active sessions wait on. Without them the
+  counts still run, and active sessions waiting on something other than a lock
+  are counted as unknown. `performance_schema` is on by default from 8.0; with
+  it off, the blocks that rest on it say `reason=performance_schema_off`, with no
+  rows, rather than describe an idle server.
+- **A read the user may not make** says `reason=permission_denied`, as in a
+  one-shot capture, and is asked once a run: MySQL has no privilege check to ask
+  first. Under the `setup_actors` row the refusals reach none of the server's
+  error statistics.
+
+**Managed MySQL.** `performance_schema` is the service's setting there. Amazon
+RDS and Aurora leave it off unless Database Insights turns it on, and changing
+it needs a reboot. Cloud SQL keeps it off below 12 GB of memory, and has no flag
+for the wait consumer and instruments above. Where `init_file` cannot be set,
+the `setup_actors` row has to be added again after each restart, and until then
+the agent's own digests are listed as above. The agent does not run on a
+managed service's host, so no host data is sent, and the error log is not a
+file it can open: the log block says `reason=unreadable` with
+`log_open_error=not_found`.
+
+### What each cycle sends
+
+- `my_m3.txt`, under a type of its own and the target's `id`. It has one block
+  per read: the server's variables and the consumers the other reads rest on,
+  its counters, the statement totals, InnoDB's deadlock and lock timeout
+  counts, which wait instruments are on, the sessions by state and by what they
+  wait on, the health check with the monitoring user's sessions against its
+  limit, the sessions grouped by application, the 500 statement shapes with the
+  most execution time, the row where the server counts the statements its
+  digest table had no room for, and the replica's status. It also
+  carries the target as configured, the same-host answer, whether a full
+  capture the server asked for is running, the error log's new errors where the
+  agent can read the log (below), and on the database's host the disk usage of
+  the volumes that hold the data directory and the binary logs. A cycle that
+  could not read the database still sends the file, saying why.
+- `top` and `df`, on the database's host only, sent beside the reads, as for
+  PostgreSQL.
+- The cycle's closing call to the server, which names the target's `id`.
+
+**Statement texts are sent once each, and redacted.** A listed statement's
+counters go in every sample. Its text, the server's digest text cut at 1,000
+characters with its values replaced as in `my_slow_queries.txt`, goes in each
+sample until the server answers one of them with success; a statement that
+sets a password keeps only its first two words.
+
+### The error log's errors
+
+Each sample has a `log_error_lines` block with what the error log gained since
+the cycle before, where the agent can read it:
+
+- each `[ERROR]` entry, its line alone;
+- a crash report, from its first line (`<time> UTC - mysqld got signal <n> ;`,
+  with no date up to 8.0.30) to the restarted server's first line, each line in
+  the cycle that reads it;
+- never a deadlock report or an InnoDB monitor report.
+
+The values an entry quotes are replaced with `<redacted>`, from its first quote
+to its last, as `my_replication.txt` replaces them in a replica's errors, and a
+statement after `Query:` and the statement on a crash report's `Query (` line
+are redacted as SQL. A message without quotes is sent as written: an event's
+`SIGNAL` text, which the server logs with each failure of the event, is the
+application's own.
+
+It reads the file `@@log_error` names, so it needs `log_access=direct` (see
+[Deadlocks](#deadlocks) for what that takes); where the agent cannot read the
+log, the block says why in `reason=` (`stderr`, `relative_path_no_datadir`,
+`unreadable` with `log_open_error=`, or `settings_unread`), with no lines and no
+`matched=`. A log it could not open is tried again in every cycle. The cycle
+that first opens the log starts at its end, so nothing logged before is sent. A
+cycle sends the first 200 lines and counts the rest in `lines_dropped=`; a line
+over 256 KB keeps its start and ends with `...`; and where more than 16 MB
+arrived since the cycle before, it skips to the end and says
+`scan_truncated=true`. The log is read on while the database is down, in the
+file the server last named, so the lines of a crash and a restart are sent; a
+rotation is followed when the server opens a new file at the same path
+(`FLUSH ERROR LOGS`), and says `rotated=true`. Where `log_error_services` names
+only the JSON or the system-log sink, no `[ERROR]` entry reaches the file and
+the block's `matched=0` says nothing, though a crash report, which the server
+writes to the file directly, is still sent.
+
+### A full capture when the server asks for one
+
+As for PostgreSQL: the server can answer a cycle's closing call with
+`capture-db <id>`, and the agent then runs the one-shot capture
+`./yc -c db.yaml` would, beside the cycles and one at a time, in a directory
+`yc-db-<timestamp>-<id>` under `storagePath`, every upload naming the target's
+`id`. It opens three connections beside the held connection and the health
+check's, which the user's limit of six leaves room for. Every other action is
+ignored, with a console line.
+
+**`-onlyCapture` is ignored under `-m3`,** and one installation monitors each
+database, as for PostgreSQL.
 
 ## Which role to use
 
