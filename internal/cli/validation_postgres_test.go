@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func postgresValidateFixture(pg *config.Postgres) config.Config {
+// validateFixture returns an -onlyCapture configuration whose PostgreSQL target is pg,
+// none where pg is nil.
+func validateFixture(pg *config.Postgres) config.Config {
 	return config.Config{
 		Options: config.Options{
 			OnlyCapture:  true,
@@ -31,7 +33,7 @@ func TestValidatePostgres(t *testing.T) {
 	logger.Init("", 0, 0, "info")
 
 	t.Run("no block leaves the run untouched", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(nil)
+		config.GlobalConfig = validateFixture(nil)
 
 		require.NoError(t, validate())
 		assert.Nil(t, config.GlobalConfig.Postgres)
@@ -40,7 +42,7 @@ func TestValidatePostgres(t *testing.T) {
 	t.Run("valid block passes and is normalized in place", func(t *testing.T) {
 		t.Setenv("PG_YCRASH_PASSWORD", "sup3r-s3cr3t")
 
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "  db-prod-01.internal  ",
@@ -66,7 +68,7 @@ func TestValidatePostgres(t *testing.T) {
 	})
 
 	t.Run("warnings do not stop the run", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "db-prod-01.internal",
@@ -82,7 +84,7 @@ func TestValidatePostgres(t *testing.T) {
 	})
 
 	t.Run("missing host stops the run", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				Username: "ycrash_monitor",
 
@@ -94,7 +96,7 @@ func TestValidatePostgres(t *testing.T) {
 	})
 
 	t.Run("a block without captureDuration stops the run", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "db-prod-01.internal",
@@ -106,7 +108,7 @@ func TestValidatePostgres(t *testing.T) {
 	})
 
 	t.Run("empty block stops the run", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{})
+		config.GlobalConfig = validateFixture(&config.Postgres{})
 
 		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
 	})
@@ -114,7 +116,7 @@ func TestValidatePostgres(t *testing.T) {
 	t.Run("unresolvable password reference stops the run", func(t *testing.T) {
 		t.Setenv("PG_YCRASH_PASSWORD", "")
 
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "db-prod-01.internal",
@@ -136,7 +138,7 @@ func TestValidatePostgres(t *testing.T) {
 			t.Skip("no owner, group and other bits to check on Windows")
 		}
 
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "db-prod-01.internal",
@@ -154,7 +156,7 @@ func TestValidatePostgres(t *testing.T) {
 	})
 
 	t.Run("an owner-only config file passes", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "db-prod-01.internal",
@@ -169,14 +171,14 @@ func TestValidatePostgres(t *testing.T) {
 	})
 
 	t.Run("an application capture's config file keeps whatever mode it has", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(nil)
+		config.GlobalConfig = validateFixture(nil)
 		config.GlobalConfig.ConfigPath = configFileWithMode(t, 0o644)
 
 		require.NoError(t, validate(), "no postgres block, no check")
 	})
 
 	t.Run("sslmode stops the run", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "db-prod-01.internal",
@@ -194,7 +196,7 @@ func TestValidatePostgres(t *testing.T) {
 	t.Run("verification over plaintext stops the run", func(t *testing.T) {
 		verify := true
 
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{
+		config.GlobalConfig = validateFixture(&config.Postgres{
 			DBTarget: config.DBTarget{
 				ID:       "orders-primary",
 				Host:     "db-prod-01.internal",
@@ -226,14 +228,14 @@ func TestValidateDatabaseWindowCeiling(t *testing.T) {
 	}
 
 	t.Run("-onlyCapture keeps a postgres window past two hours", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{DBTarget: *sixteenHours()})
+		config.GlobalConfig = validateFixture(&config.Postgres{DBTarget: *sixteenHours()})
 
 		require.NoError(t, validate())
 		assert.Equal(t, 16*time.Hour, config.GlobalConfig.Postgres.CaptureDuration.Duration())
 	})
 
 	t.Run("-onlyCapture keeps a mysql window past two hours", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(nil)
+		config.GlobalConfig = validateFixture(nil)
 		config.GlobalConfig.MySQL = &config.MySQL{DBTarget: *sixteenHours()}
 
 		require.NoError(t, validate())
@@ -241,7 +243,7 @@ func TestValidateDatabaseWindowCeiling(t *testing.T) {
 	})
 
 	t.Run("-m3 drops -onlyCapture, so the window is clamped to two hours", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{DBTarget: *sixteenHours()})
+		config.GlobalConfig = validateFixture(&config.Postgres{DBTarget: *sixteenHours()})
 		config.GlobalConfig.M3 = true
 		config.GlobalConfig.M3Frequency = config.Duration(3 * time.Minute)
 		config.GlobalConfig.Server = "http://127.0.0.1:18099"
@@ -253,7 +255,7 @@ func TestValidateDatabaseWindowCeiling(t *testing.T) {
 	})
 
 	t.Run("an uploading run is clamped to two hours", func(t *testing.T) {
-		config.GlobalConfig = postgresValidateFixture(&config.Postgres{DBTarget: *sixteenHours()})
+		config.GlobalConfig = validateFixture(&config.Postgres{DBTarget: *sixteenHours()})
 		config.GlobalConfig.OnlyCapture = false
 		config.GlobalConfig.Server = "http://127.0.0.1:18099"
 		config.GlobalConfig.ApiKey = "test@00000000-0000-0000-0000-000000000000"
@@ -269,7 +271,7 @@ func TestValidateDatabaseMonitoringNeedsNoProcessTokens(t *testing.T) {
 
 	logger.Init("", 0, 0, "info")
 
-	cfg := postgresValidateFixture(&config.Postgres{DBTarget: config.DBTarget{
+	cfg := validateFixture(&config.Postgres{DBTarget: config.DBTarget{
 		ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor", CaptureDuration: twoMinutes(),
 	}})
 	cfg.OnlyCapture = false
@@ -296,7 +298,7 @@ func TestValidateDatabaseRunSkipsJavaHome(t *testing.T) {
 	}
 
 	t.Run("a database run looks up no JDK", func(t *testing.T) {
-		cfg := postgresValidateFixture(block())
+		cfg := validateFixture(block())
 		cfg.JavaHomePath = ""
 		config.GlobalConfig = cfg
 
@@ -305,7 +307,7 @@ func TestValidateDatabaseRunSkipsJavaHome(t *testing.T) {
 	})
 
 	t.Run("with -p the JDK is still looked up", func(t *testing.T) {
-		cfg := postgresValidateFixture(block())
+		cfg := validateFixture(block())
 		cfg.JavaHomePath = ""
 		cfg.Pid = "4821"
 		config.GlobalConfig = cfg
@@ -343,7 +345,7 @@ func TestValidateMySQL(t *testing.T) {
 
 	logger.Init("", 0, 0, "info")
 
-	cfg := postgresValidateFixture(nil)
+	cfg := validateFixture(nil)
 	cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{
 		ID: "orders-primary", Host: " db ", Username: "u", CaptureDuration: twoMinutes(),
 	}}
@@ -353,7 +355,7 @@ func TestValidateMySQL(t *testing.T) {
 	assert.Equal(t, "db", config.GlobalConfig.MySQL.Host)
 	assert.Equal(t, config.DefaultMySQLPort, config.GlobalConfig.MySQL.Port)
 
-	cfg = postgresValidateFixture(nil)
+	cfg = validateFixture(nil)
 	cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{ID: "x", Host: "db", Username: "u",
 		CaptureDuration: twoMinutes(), Explain: "logged"}}
 	config.GlobalConfig = cfg
@@ -386,7 +388,7 @@ func testShortOrFractionalM3Frequency(t *testing.T, setTarget func(cfg *config.C
 	logger.Init("", 0, 0, "info")
 
 	monitoring := func(frequency time.Duration) config.Config {
-		cfg := postgresValidateFixture(nil)
+		cfg := validateFixture(nil)
 		setTarget(&cfg)
 		cfg.OnlyCapture = false
 		cfg.M3 = true
@@ -415,9 +417,9 @@ func testShortOrFractionalM3Frequency(t *testing.T, setTarget func(cfg *config.C
 	assert.Contains(t, invalidArgReason, "40.5s is not a whole number of seconds")
 	assert.Contains(t, invalidArgReason, "m3Frequency: 1m")
 
-	app := monitoring(20 * time.Second)
+	app := monitoring(20*time.Second + 500*time.Millisecond)
 	app.Postgres, app.MySQL = nil, nil
 	app.ProcessTokens = config.ProcessTokens{"java"}
 	config.GlobalConfig = app
-	assert.NoError(t, validate(), "application M3 accepts any period above zero")
+	assert.NoError(t, validate(), "application M3 accepts any period above zero, whole seconds or not")
 }
