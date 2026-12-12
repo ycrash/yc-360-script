@@ -272,7 +272,7 @@ func TestPostgresCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusa
 		"the cause comes before what follows from it")
 }
 
-func TestPostgresCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows(t *testing.T) {
+func TestPostgresCaptureWritesTheDeclaredYesWithoutAReasonAfterStatingTheRefusal(t *testing.T) {
 	chdirToCaptureDir(t)
 	logs := captureLogOutput(t)
 	started := countHostCaptures(t)
@@ -473,7 +473,7 @@ func TestMySQLCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusal(t
 		"the cause comes before what follows from it")
 }
 
-func TestMySQLCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows(t *testing.T) {
+func TestMySQLCaptureWritesTheDeclaredYesWithoutAReasonAfterStatingTheRefusal(t *testing.T) {
 	chdirToCaptureDir(t)
 	logs := captureLogOutput(t)
 	started := countHostCaptures(t)
