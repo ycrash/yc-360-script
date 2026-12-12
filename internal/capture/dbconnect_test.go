@@ -374,8 +374,8 @@ func TestMySQLCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testing.
 	require.NoError(t, err)
 
 	assert.Contains(t, readSampledArtifact(t, MySQLMetadataFileName),
-		"agent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,no_server_process\n"+
-			"host_artifacts,skipped\n")
+		"agent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\n"+
+			"agent_on_db_host_reason,no_server_process\nhost_artifacts,skipped\n")
 
 	skipped := entriesContaining(logEntries(t, logs), "Host capture skipped")
 	require.Len(t, skipped, 1)

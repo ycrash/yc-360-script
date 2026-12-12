@@ -273,9 +273,9 @@ func serverFields(m Metadata) []dbcore.Field {
 	)
 }
 
-// agentFields are the server block's error log and same-host rows, in its order: those
-// known without the server, written in its place where the connection was refused.
-func agentFields(m Metadata) []dbcore.Field {
+// unconnectedFields are the server block's error-log and same-host rows, in its order,
+// written in its place where the connection was refused.
+func unconnectedFields(m Metadata) []dbcore.Field {
 	return append([]dbcore.Field{
 		{Key: "datadir", Value: m.Datadir},
 		{Key: "log_error", Value: m.LogError},
@@ -368,9 +368,8 @@ func targetMetadata(t Target, agentNow time.Time) Metadata {
 // DeclareOnDBHost records mysql.agentOnDbHost; it only turns unknown into yes.
 func (m *MetadataCollector) DeclareOnDBHost(declared bool) { m.declaredOnDBHost = declared }
 
-// SetLastKnown records what the M3 cycles last read: the same-host answer, used where
-// this run's check reaches none, and the error log's settings, written where the
-// connection was refused.
+// SetLastKnown records what the M3 cycles last read: the same-host answer, used where this
+// run's check reaches none, and the error log's settings, used where the connection was refused.
 func (m *MetadataCollector) SetLastKnown(k LastKnown) { m.lastKnown = k }
 
 // AfterCollect sets fn to run inside the window once host data is to be captured, after
@@ -427,14 +426,13 @@ func (m *MetadataCollector) Sample(ctx context.Context, q Querier, w io.Writer, 
 	return err
 }
 
-// WriteUnconnected writes, in place of the server block, the error log's location and
-// the host decision as far as they are known without the server, then runs
-// AfterCollect's function where host data is captured.
+// WriteUnconnected writes, in place of the server block, the error log and host decision as
+// known without the server, then runs AfterCollect's function where host data is captured.
 func (m *MetadataCollector) WriteUnconnected(w io.Writer, s SampleContext) error {
-	collectKnownLog(&m.collected, m.lastKnown.errorLog)
+	collectLogFromSettings(&m.collected, m.lastKnown.logSettings)
 	collected := m.ResolveHostDecision()
 
-	err := writeMetadataBlock(w, "my_metadata_agent", location(s), agentFields(collected), s.At)
+	err := writeMetadataBlock(w, "my_metadata_agent", location(s), unconnectedFields(collected), s.At)
 
 	// After the block, so a failed write cannot also lose the host capture.
 	if collected.HostArtifacts == dbcore.HostArtifactsCaptured && m.afterCollect != nil {
@@ -841,14 +839,14 @@ func applyCarriedAnswer(m *Metadata, last dbcore.SameHostAnswer) {
 	m.AgentOnDBHostReason = carried.Reason
 }
 
-// collectKnownLog records the error log from the settings the M3 cycles last read, and
-// whether this process can open it.
-func collectKnownLog(m *Metadata, known errorLogSettings) {
-	if !known.read {
+// collectLogFromSettings records the error log the M3 cycles' settings name, and whether
+// this process can open it.
+func collectLogFromSettings(m *Metadata, settings errorLogSettings) {
+	if !settings.read {
 		return
 	}
 
-	m.LogError, m.Datadir, m.LogErrorServices = known.logError, known.datadir, known.logErrorServices
+	m.LogError, m.Datadir, m.LogErrorServices = settings.logError, settings.datadir, settings.logErrorServices
 	m.settingsRead = true
 
 	collectLogAccess(m)

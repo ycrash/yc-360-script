@@ -8,8 +8,7 @@ import (
 )
 
 // logFirstBytes is how many of the log's first bytes a tail keeps: a file truncated and
-// grown back past the tail's position has other first bytes, which its size alone does
-// not show.
+// grown back past the tail's position shows it in them, not in its size.
 const logFirstBytes = 64
 
 // logPrefix opens a MySQL 8 error-log entry:
@@ -50,9 +49,9 @@ func entryCode(line string) (code, priority string) {
 	return m[2], m[1]
 }
 
-// firstBytes returns f's first bytes, at most logFirstBytes and none past size, and those
-// it read before an error.
-func firstBytes(f *os.File, size int64) ([]byte, error) {
+// readFirstBytes returns f's first bytes, at most logFirstBytes and none past size, and
+// those it read before an error.
+func readFirstBytes(f *os.File, size int64) ([]byte, error) {
 	first := make([]byte, min(size, logFirstBytes))
 
 	n, err := f.ReadAt(first, 0)

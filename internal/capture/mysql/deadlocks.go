@@ -61,20 +61,20 @@ type Deadlocks struct {
 	rotated    bool
 	readErrors int
 
-	// knownSettings are the error log's settings the M3 cycles last read, used only
-	// where the connection was refused.
-	knownSettings errorLogSettings
+	// m3Settings are the error log's settings the M3 cycles last read, used only where
+	// the connection was refused.
+	m3Settings errorLogSettings
 }
 
 // SetLastKnown gives the tail the error log's settings the M3 cycles last read.
-func (d *Deadlocks) SetLastKnown(k LastKnown) { d.knownSettings = k.errorLog }
+func (d *Deadlocks) SetLastKnown(k LastKnown) { d.m3Settings = k.logSettings }
 
 // SamplesWithoutConnection implements dbcore.ConnectionOptional: a tail whose cycles'
 // settings name a file reads it where its connection could not be opened.
 func (d *Deadlocks) SamplesWithoutConnection() bool {
-	path, _ := resolveErrorLog(d.knownSettings.logError, d.knownSettings.datadir)
+	path, _ := resolveErrorLog(d.m3Settings.logError, d.m3Settings.datadir)
 
-	return d.knownSettings.read && path != ""
+	return d.m3Settings.read && path != ""
 }
 
 func (d *Deadlocks) Artifact() Artifact {
@@ -94,7 +94,7 @@ func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s Sample
 		// No connection: the path the cycles' settings give is tried at each sample
 		// until the file opens, so a log that becomes readable is read.
 		if d.file == nil {
-			d.open(resolveErrorLog(d.knownSettings.logError, d.knownSettings.datadir))
+			d.open(resolveErrorLog(d.m3Settings.logError, d.m3Settings.datadir))
 		}
 
 	case !d.resolved:
@@ -175,7 +175,7 @@ func (d *Deadlocks) open(path, reason string) {
 	}
 
 	d.file, d.offset = file, info.Size()
-	d.firstBytes, _ = firstBytes(file, d.offset)
+	d.firstBytes, _ = readFirstBytes(file, d.offset)
 }
 
 // readNew returns the reports completed since the last read and the offsets read.
@@ -184,8 +184,8 @@ func (d *Deadlocks) readNew(drain bool) (events []string, from, to int64) {
 	from = d.offset
 	d.rotated = false
 
-	// A log cut back in place is read again from its start.
-	if d.truncated() {
+	// A log truncated in place is read again from its start.
+	if d.checkTruncation() {
 		if event, done := d.finish(); done {
 			events = append(events, event)
 		}
@@ -267,16 +267,15 @@ func (d *Deadlocks) readChunk() {
 	d.pending = append(d.pending, chunk...)
 }
 
-// truncated reports whether the held file was cut back since the last read: it is shorter
-// than the position read to, or its first bytes changed, as when it was cut and grew back
-// past that position. It keeps more of the first bytes as the file grows.
-func (d *Deadlocks) truncated() bool {
+// checkTruncation reports whether the held file is shorter than the position read to, or
+// its first bytes changed, and keeps more of its first bytes as it grows.
+func (d *Deadlocks) checkTruncation() bool {
 	info, err := d.file.Stat()
 	if err != nil {
 		return false
 	}
 
-	first, err := firstBytes(d.file, info.Size())
+	first, err := readFirstBytes(d.file, info.Size())
 	if err != nil {
 		return false
 	}

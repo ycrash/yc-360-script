@@ -18,8 +18,8 @@ const m3Version = 1
 type Sampler struct {
 	*dbcore.Sampler[Querier, Facts]
 
-	sameHost *dbcore.SameHostBlock[Querier, Facts]
-	errorLog *errorLogSettings
+	sameHost    *dbcore.SameHostBlock[Querier, Facts]
+	logSettings *errorLogSettings
 }
 
 // SamplerOptions is what an M3 sampler needs beyond its target.
@@ -57,7 +57,7 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 		FullCaptureStarted: opts.FullCaptureStarted,
 	}
 	directories := &dbcore.VolumeDirectories{}
-	errorLog := &errorLogSettings{}
+	logSettings := &errorLogSettings{}
 	instrumented := &cycleValue[string]{}
 	digests := &m3DigestList{}
 
@@ -71,8 +71,8 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 			sameHost,
 			// Cheapest first, so the deadline stops the digest list first; replica_status
 			// last, since a SHOW past the client's time limit closes the connection.
-			m3ServerBlock{directories: directories, errorLog: errorLog, instrumented: instrumented},
-			&m3LogBlock{settings: errorLog},
+			m3ServerBlock{directories: directories, errorLog: logSettings, instrumented: instrumented},
+			&m3LogBlock{settings: logSettings},
 			m3GlobalStatusBlock(),
 			m3StatementTotalsBlock(),
 			m3InnoDBMetricsBlock(),
@@ -89,5 +89,5 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 		},
 	}
 
-	return &Sampler{Sampler: core, sameHost: sameHost, errorLog: errorLog}
+	return &Sampler{Sampler: core, sameHost: sameHost, logSettings: logSettings}
 }

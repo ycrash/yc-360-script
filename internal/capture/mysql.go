@@ -142,8 +142,8 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	collected := metadata.ResolveHostDecision()
 
-	// Host capture did not start in the window: the decision skips it, which is logged
-	// here, after any refused connection, or the run stopped before deciding.
+	// Not started in the window: the decision skips host capture, logged here after any
+	// refused connection, or the run stopped before deciding.
 	if !hostStarted {
 		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
 	}

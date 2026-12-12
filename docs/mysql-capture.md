@@ -383,7 +383,7 @@ line. It opens three connections beside the held connection and the health
 check's, which the user's limit of six leaves room for. Every other action is
 ignored, with a console line. Unlike PostgreSQL's, it writes no log history.
 
-**The full capture takes what the cycles know.** It is started with what the
+**The full capture uses what the cycles last read.** It is started with what the
 cycles last read that it may not be able to read itself, since a full capture
 is usually asked for while something is wrong: the yes or no a cycle last
 measured, and the error log's settings (`log_error`, `datadir` and
@@ -577,7 +577,7 @@ log readable, the log is still read, in case the setting is turned on during
 the window. On Amazon RDS and Aurora the log is not a file the agent can read.
 
 A rotation is followed as soon as another file is at the log's path, and a log
-cut back in place is read again from its start, whether it is now shorter than
+truncated in place is read again from its start, whether it is now shorter than
 where the last read ended or has grown back past it (its first bytes changed);
 either says `rotated=true`.
 

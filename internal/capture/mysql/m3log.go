@@ -305,7 +305,7 @@ func (t *errorLogTail) open(s errorLogSettings) error {
 // file counts the failure.
 func (t *errorLogTail) setFile(file *os.File, offset int64) {
 	t.file, t.offset = file, offset
-	t.firstBytes, _ = firstBytes(t.file, offset)
+	t.firstBytes, _ = readFirstBytes(t.file, offset)
 	t.partialLine, t.lineCut, t.inCrashReport = t.partialLine[:0], false, false
 	t.skipRestOfLine = !t.atLineStart()
 }
@@ -376,7 +376,7 @@ func (t *errorLogTail) readFile(r *logReadResult) {
 
 	size := info.Size()
 
-	first, err := firstBytes(t.file, size)
+	first, err := readFirstBytes(t.file, size)
 	if err != nil {
 		t.closeAfterReadError(r)
 

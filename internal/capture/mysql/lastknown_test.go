@@ -20,8 +20,8 @@ import (
 // testLogDirectory replaces a test's temporary data directory in the goldens.
 const testLogDirectory = "/var/lib/mysql"
 
-// errorLogIn returns a data directory holding an error log with one entry, and the log.
-func errorLogIn(t *testing.T) (datadir, path string) {
+// newErrorLog returns a data directory holding an error log with one entry, and the log.
+func newErrorLog(t *testing.T) (datadir, path string) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -46,10 +46,6 @@ func lastKnownOnHost(t *testing.T, logError, datadir string) LastKnown {
 	return sampler.LastKnown()
 }
 
-func refusedForTooManyConnections(context.Context) (Querier, dbcore.Closer, error) {
-	return nil, nil, fmt.Errorf("%w: %w", ErrTooManyConnections, serverError(errConCount, "Too many connections"))
-}
-
 // runRefusedWindow runs collectors, given k, in a 30-second window whose connections are
 // all refused, on clock.
 func runRefusedWindow(t *testing.T, clock *goldenClock, k LastKnown, collectors ...Collector) []ArtifactResult {
@@ -60,7 +56,7 @@ func runRefusedWindow(t *testing.T, clock *goldenClock, k LastKnown, collectors 
 
 	target := goldenTarget("root")
 	window := &Window{
-		Engine:     engine(target, refusedForTooManyConnections),
+		Engine:     engine(target, refuseWith(tooManyConnections())),
 		Duration:   30 * time.Second,
 		Collectors: collectors,
 		CaptureID:  goldenCaptureID,
@@ -139,7 +135,7 @@ func TestDeadlocksSampleWithoutAConnectionOnlyWhereTheCyclesSettingsNameAFile(t 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &Deadlocks{}
-			d.SetLastKnown(LastKnown{errorLog: tt.settings})
+			d.SetLastKnown(LastKnown{logSettings: tt.settings})
 
 			assert.Equal(t, tt.want, d.SamplesWithoutConnection())
 		})
@@ -153,13 +149,14 @@ func TestSamplerLastKnownIsWhatItsCyclesLastRead(t *testing.T) {
 	k := sampler.LastKnown()
 
 	assert.Equal(t, dbcore.OnDBHostYes, k.SameHost.OnDBHost)
-	assert.Equal(t, hostConfirmedByStartTime, k.SameHost.By, "the answer as measured, which the full capture writes as carried")
+	assert.Equal(t, hostConfirmedByStartTime, k.SameHost.By,
+		"the answer as measured, which the full capture writes as carried")
 	assert.Equal(t, errorLogSettings{
 		logError:         "/srv/mysql/log/error.log",
 		datadir:          "/srv/mysql/data/",
 		logErrorServices: "log_filter_internal; log_sink_internal",
 		read:             true,
-	}, k.errorLog)
+	}, k.logSettings)
 }
 
 func TestSamplerLastKnownKeepsWhatItReadBeforeAnOutage(t *testing.T) {
@@ -179,7 +176,7 @@ func TestSamplerLastKnownKeepsWhatItReadBeforeAnOutage(t *testing.T) {
 }
 
 func TestMetadataGoldenFromM3(t *testing.T) {
-	datadir, path := errorLogIn(t)
+	datadir, path := newErrorLog(t)
 	k := lastKnownOnHost(t, path, datadir)
 
 	metadata := NewMetadata(goldenTarget("root"), "golden", goldenStart, goldenExplain)
@@ -214,7 +211,7 @@ func TestMetadataGoldenFromM3(t *testing.T) {
 }
 
 func TestDeadlocksGoldenFromM3(t *testing.T) {
-	datadir, path := errorLogIn(t)
+	datadir, path := newErrorLog(t)
 	k := lastKnownOnHost(t, path, datadir)
 
 	writer := &logWriter{t: t, path: path, writes: []string{"", verbosity3Report, unrelatedEntry}}
@@ -233,7 +230,7 @@ func TestDeadlocksGoldenFromM3(t *testing.T) {
 func TestARefusedWindowEndsAfterDiallingWhereTheCyclesNameNoLogFile(t *testing.T) {
 	for _, k := range []LastKnown{
 		{SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo}},
-		{errorLog: errorLogSettings{logError: "stderr", datadir: "/var/lib/mysql/", read: true}},
+		{logSettings: errorLogSettings{logError: "stderr", datadir: "/var/lib/mysql/", read: true}},
 	} {
 		clock := &goldenClock{now: goldenStart}
 
@@ -364,7 +361,9 @@ func TestMetadataWritesTheCyclesAnswerOnlyWhereItsOwnCheckReachedNone(t *testing
 func TestMetadataContradictsTheDeclarationOnlyWithANoItMeasured(t *testing.T) {
 	metadata := NewMetadata(goldenTarget("root"), "golden", goldenStart, "")
 	metadata.collected = Metadata{AgentOnDBHost: dbcore.OnDBHostNo, AgentOnDBHostReason: hostReasonNoServerProcess}
-	metadata.SetLastKnown(LastKnown{SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostYes, By: hostConfirmedByStartTime}})
+	metadata.SetLastKnown(LastKnown{
+		SameHost: dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostYes, By: hostConfirmedByStartTime},
+	})
 	metadata.DeclareOnDBHost(true)
 
 	got := metadata.ResolveHostDecision()
@@ -378,7 +377,7 @@ func TestDeadlocksWithoutAConnectionOpenTheLogOnceItCanBeRead(t *testing.T) {
 	path := filepath.Join(dir, "error.log")
 
 	d := &Deadlocks{Interval: time.Minute}
-	d.SetLastKnown(LastKnown{errorLog: errorLogSettings{logError: path, datadir: dir + "/", read: true}})
+	d.SetLastKnown(LastKnown{logSettings: errorLogSettings{logError: path, datadir: dir + "/", read: true}})
 	require.True(t, d.SamplesWithoutConnection())
 
 	var out bytes.Buffer
@@ -390,7 +389,8 @@ func TestDeadlocksWithoutAConnectionOpenTheLogOnceItCanBeRead(t *testing.T) {
 	out.Reset()
 
 	require.NoError(t, d.Sample(context.Background(), nil, &out, testSample(2, 3)))
-	assert.Contains(t, out.String(), "innodb_print_all_deadlocks= log_error_verbosity= ", "the server's settings are unknown")
+	assert.Contains(t, out.String(), "innodb_print_all_deadlocks= log_error_verbosity= ",
+		"the server's settings are unknown")
 	assert.Contains(t, out.String(), "log_path="+path+" log_access=direct from_offset=106 to_offset=106 matched=0 ",
 		"opened at its end")
 
@@ -405,10 +405,10 @@ func TestDeadlocksWithoutAConnectionOpenTheLogOnceItCanBeRead(t *testing.T) {
 func TestDeadlocksWithAConnectionReadTheLogTheServerNames(t *testing.T) {
 	path, q := deadlockLog(t)
 
-	_, known := errorLogIn(t)
+	_, known := newErrorLog(t)
 
 	d := &Deadlocks{Interval: time.Minute}
-	d.SetLastKnown(LastKnown{errorLog: errorLogSettings{logError: known, read: true}})
+	d.SetLastKnown(LastKnown{logSettings: errorLogSettings{logError: known, read: true}})
 
 	var out bytes.Buffer
 
@@ -422,8 +422,8 @@ func TestDeadlocksWithAConnectionReadTheLogTheServerNames(t *testing.T) {
 	assert.Contains(t, out.String(), "matched=0 ", "the cycles' log is not read once the server names one")
 }
 
-func TestDeadlocksReadAgainFromItsStartALogCutBackInPlace(t *testing.T) {
-	cuts := []struct {
+func TestDeadlocksReadALogTruncatedInPlaceFromItsStart(t *testing.T) {
+	truncations := []struct {
 		name string
 		text string
 	}{
@@ -432,12 +432,12 @@ func TestDeadlocksReadAgainFromItsStartALogCutBackInPlace(t *testing.T) {
 	}
 
 	for _, connected := range []bool{true, false} {
-		for _, cut := range cuts {
-			t.Run(fmt.Sprintf("%s, connected=%t", cut.name, connected), func(t *testing.T) {
+		for _, truncation := range truncations {
+			t.Run(fmt.Sprintf("%s, connected=%t", truncation.name, connected), func(t *testing.T) {
 				path, q := deadlockLog(t)
 
 				d := &Deadlocks{Interval: time.Minute}
-				d.SetLastKnown(LastKnown{errorLog: errorLogSettings{logError: path, read: true}})
+				d.SetLastKnown(LastKnown{logSettings: errorLogSettings{logError: path, read: true}})
 
 				var querier Querier
 				if connected {
@@ -449,18 +449,18 @@ func TestDeadlocksReadAgainFromItsStartALogCutBackInPlace(t *testing.T) {
 				require.NoError(t, d.Sample(context.Background(), querier, &out, testSample(1, 3)))
 				require.Contains(t, out.String(), "to_offset=106 ")
 
-				require.NoError(t, os.WriteFile(path, []byte(cut.text), 0o600))
+				require.NoError(t, os.WriteFile(path, []byte(truncation.text), 0o600))
 				out.Reset()
 
 				require.NoError(t, d.Sample(context.Background(), querier, &out, testSample(2, 3)))
-				assert.Contains(t, out.String(), fmt.Sprintf("from_offset=106 to_offset=%d ", len(cut.text)))
+				assert.Contains(t, out.String(), fmt.Sprintf("from_offset=106 to_offset=%d ", len(truncation.text)))
 				assert.Contains(t, out.String(), "rotated=true")
 			})
 		}
 	}
 }
 
-func TestDeadlocksReadTheReportALogCutBackAndGrownPastThePositionHolds(t *testing.T) {
+func TestDeadlocksReadAReportWrittenToALogTruncatedInPlace(t *testing.T) {
 	path, q := deadlockLog(t)
 	d := &Deadlocks{Interval: time.Minute}
 
@@ -473,7 +473,8 @@ func TestDeadlocksReadTheReportALogCutBackAndGrownPastThePositionHolds(t *testin
 
 	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(2, 2)))
 	assert.Contains(t, out.String(), "matched=1 ")
-	assert.Contains(t, out.String(), "[MY-012468] [InnoDB] Transactions deadlock detected", "read from the report's first line")
+	assert.Contains(t, out.String(), "[MY-012468] [InnoDB] Transactions deadlock detected",
+		"read from the report's first line")
 	assert.Contains(t, out.String(), "WE ROLL BACK TRANSACTION (1)")
 }
 
