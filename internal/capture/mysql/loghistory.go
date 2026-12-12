@@ -32,8 +32,8 @@ const (
 	// maxHistoryEntryBytes: an entry longer than this is truncated, as the log block truncates a line.
 	maxHistoryEntryBytes = m3MaxLineBytes
 
-	// lineHeadBytes is how much of a line the history keeps to tell what the line starts.
-	lineHeadBytes = 256
+	// lineFirstBytes is how much of a line the history keeps to tell what the line starts.
+	lineFirstBytes = 256
 
 	// earlierLogSuffix names the file a rotation renamed the log to, the only earlier file read.
 	earlierLogSuffix = ".1"
@@ -91,8 +91,8 @@ const savedCrashReportNote = "A backtrace was processed and added to the main er
 type LogHistory struct {
 	incident time.Time
 
-	// start is the file the history read and where it ended, which the deadlock tail reads
-	// on from. Written by Sample, taken by the tail's first sample, both on the normal
+	// start is the file the history read and the offset it read to, where the deadlock tail
+	// begins. Sample writes it and the tail's first sample uses it, both on the normal
 	// connection's timeline.
 	start *logStart
 
@@ -189,7 +189,7 @@ func (h *LogHistory) Sample(ctx context.Context, q Querier, w io.Writer, s Sampl
 
 	path, file, size, unavailable := openErrorLog(settings)
 
-	// Read after the open, which took the log's end.
+	// Read after the open, which read the log's size.
 	window.end = s.Now()
 
 	if unavailable != nil {
@@ -260,7 +260,7 @@ func readLogSettings(ctx context.Context, q Querier, s SampleContext) errorLogSe
 
 // openErrorLog opens the log the settings name and returns its path and size, or why it
 // cannot be read.
-func openErrorLog(s errorLogSettings) (string, *os.File, int64, *logUnavailableError) {
+func openErrorLog(s errorLogSettings) (path string, file *os.File, size int64, unavailable *logUnavailableError) {
 	if !s.read {
 		return "", nil, 0, &logUnavailableError{reason: logReasonSettingsUnread}
 	}
@@ -270,13 +270,13 @@ func openErrorLog(s errorLogSettings) (string, *os.File, int64, *logUnavailableE
 		return "", nil, 0, &logUnavailableError{reason: reason}
 	}
 
-	file, size, unavailable := openLogFile(path)
+	file, size, unavailable = openLogFile(path)
 
 	return path, file, size, unavailable
 }
 
 // openLogFile opens the file at path and returns its size, or why it cannot be read.
-func openLogFile(path string) (*os.File, int64, *logUnavailableError) {
+func openLogFile(path string) (file *os.File, size int64, unavailable *logUnavailableError) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, 0, &logUnavailableError{reason: logReasonUnreadable, openError: openErrorClass(err)}
@@ -352,7 +352,7 @@ func (r *historyReader) scanFile(file *os.File, path string, size int64) *histor
 // earlierFile opens the file a rotation renamed the current log to and reads its window, or
 // returns why it cannot. A rotation since the current log was opened can have renamed that
 // same file, whose entries are then not read twice.
-func (r *historyReader) earlierFile(current *historyFile) (*historyFile, string) {
+func (r *historyReader) earlierFile(current *historyFile) (earlier *historyFile, notReachedReason string) {
 	path := current.path + earlierLogSuffix
 
 	file, size, unavailable := openLogFile(path)
@@ -383,7 +383,7 @@ func (r *historyReader) earlierFile(current *historyFile) (*historyFile, string)
 		return nil, notReachedEarlierFileCompressed
 	}
 
-	earlier := r.scanFile(file, path, size)
+	earlier = r.scanFile(file, path, size)
 	if !earlier.scan.reached && earlier.notReachedReason == "" {
 		earlier.notReachedReason = notReachedFileLimit
 	}
@@ -437,8 +437,8 @@ func (r *historyReader) scanBackward(file io.ReaderAt, size int64) fileScan {
 	entryStart := int64(-1)
 	pos := size
 
-	// head is the first bytes of the text from pos to the next line break read.
-	var head []byte
+	// first is the first bytes of the text from pos to the next line break read.
+	var first []byte
 
 	// line checks the line at offset whose first bytes are lineStart, and reports whether
 	// it ends the scan.
@@ -482,18 +482,18 @@ func (r *historyReader) scanBackward(file io.ReaderAt, size int64) fileScan {
 		for {
 			i := bytes.LastIndexByte(chunk[:end], '\n')
 			if i < 0 {
-				head = lineHead(chunk[:end], head)
+				first = firstBytesOf(chunk[:end], first)
 
 				break
 			}
 
 			if scan.end < 0 {
 				scan.end = pos + int64(i) + 1
-			} else if line(pos+int64(i)+1, lineHead(chunk[i+1:end], head)) {
+			} else if line(pos+int64(i)+1, firstBytesOf(chunk[i+1:end], first)) {
 				break
 			}
 
-			head, end = nil, i
+			first, end = nil, i
 		}
 	}
 
@@ -503,7 +503,7 @@ func (r *historyReader) scanBackward(file io.ReaderAt, size int64) fileScan {
 
 	// The file's first line, read whole.
 	if pos == 0 && !scan.reached && !scan.scanLimited && !scan.readErr {
-		line(0, head)
+		line(0, first)
 	}
 
 	switch {
@@ -520,15 +520,15 @@ func (r *historyReader) scanBackward(file io.ReaderAt, size int64) fileScan {
 	return scan
 }
 
-// lineHead returns the first lineHeadBytes of part followed by rest.
-func lineHead(part, rest []byte) []byte {
-	if len(part) >= lineHeadBytes {
-		return slices.Clone(part[:lineHeadBytes])
+// firstBytesOf returns the first lineFirstBytes of part followed by rest.
+func firstBytesOf(part, rest []byte) []byte {
+	if len(part) >= lineFirstBytes {
+		return slices.Clone(part[:lineFirstBytes])
 	}
 
-	head := append(slices.Clone(part), rest...)
+	first := append(slices.Clone(part), rest...)
 
-	return head[:min(len(head), lineHeadBytes)]
+	return first[:min(len(first), lineFirstBytes)]
 }
 
 // entryTime returns the time of an entry the line opens: an entry with the log's prefix, or
@@ -603,16 +603,16 @@ type entrySplitter struct {
 }
 
 func (s *entrySplitter) line(l logLine) {
-	head := string(l.head)
+	text := string(l.firstBytes)
 
 	switch {
-	case s.inMonitor && opensEntry(l.head):
+	case s.inMonitor && opensEntry(l.firstBytes):
 		// A report the server stopped writing, as a crash does, or another thread's entry:
 		// what follows is read as entries, a line with no time replaced.
 		s.inMonitor = false
 
 	case s.inMonitor:
-		if strings.HasPrefix(head, monitorReportEnd) {
+		if strings.HasPrefix(text, monitorReportEnd) {
 			s.inMonitor, s.afterMonitor = false, true
 		}
 
@@ -621,7 +621,7 @@ func (s *entrySplitter) line(l logLine) {
 	case s.afterMonitor:
 		s.afterMonitor = false
 
-		if monitorReportSeparator.MatchString(head) {
+		if monitorReportSeparator.MatchString(text) {
 			return
 		}
 	}
@@ -630,7 +630,7 @@ func (s *entrySplitter) line(l logLine) {
 		separator := *s.separator
 		s.separator = nil
 
-		if monitorReportHeader.MatchString(head) {
+		if monitorReportHeader.MatchString(text) {
 			s.end(separator.from)
 			s.inMonitor = true
 			s.file.monitorReports++
@@ -641,7 +641,7 @@ func (s *entrySplitter) line(l logLine) {
 		s.add(separator)
 	}
 
-	if monitorReportSeparator.MatchString(head) {
+	if monitorReportSeparator.MatchString(text) {
 		s.separator = &l
 
 		return
@@ -652,12 +652,12 @@ func (s *entrySplitter) line(l logLine) {
 
 // add adds a line to the open entry, or opens the entry the line starts.
 func (s *entrySplitter) add(l logLine) {
-	head := string(l.head)
-	code, _ := entryCode(head)
-	timed := hasLogPrefix(head)
+	text := string(l.firstBytes)
+	code, _ := entryCode(text)
+	timed := hasLogPrefix(text)
 
 	switch {
-	case isCrashReportStart(head):
+	case isCrashReportStart(text):
 		s.begin(entryCrash, l.from)
 
 	case timed && s.openIs(entryDeadlock) && code == codeDeadlockSection:
@@ -668,13 +668,13 @@ func (s *entrySplitter) add(l logLine) {
 	case timed:
 		s.begin(entryMessage, l.from)
 
-	case s.openIs(entryDeadlock) && isCrashReportQuery(head), mariaDBEntry.MatchString(head):
+	case s.openIs(entryDeadlock) && isCrashReportQuery(text), mariaDBEntry.MatchString(text):
 		s.begin(entryUnreadable, l.from)
 
-	case startsDeadlockDump(head) && !s.openIs(entryDeadlock) && !s.openIs(entryCrash):
+	case startsDeadlockDump(text) && !s.openIs(entryDeadlock) && !s.openIs(entryCrash):
 		s.begin(entryDeadlock, l.from)
 
-	case s.open == nil && head != "":
+	case s.open == nil && text != "":
 		s.begin(entryUnreadable, l.from)
 	}
 }
@@ -720,17 +720,17 @@ func startsDeadlockDump(line string) bool {
 
 // logLine is a line the forward read found: where it starts and its first bytes.
 type logLine struct {
-	from int64
-	head []byte
+	from       int64
+	firstBytes []byte
 }
 
-// forEachLine calls fn with each line of file from from to to, which follow line breaks,
-// and returns how many reads failed: a failed read ends the lines.
+// forEachLine calls fn with each line of file between the offsets from and to, both just
+// after a line break, and returns how many reads failed: a failed read ends the lines.
 func forEachLine(file io.ReaderAt, from, to, chunkSize int64, fn func(logLine)) int {
 	buf := make([]byte, chunkSize)
 	lineFrom := from
 
-	var head []byte
+	var first []byte
 
 	for pos := from; pos < to; {
 		chunk := buf[:min(chunkSize, to-pos)]
@@ -741,8 +741,8 @@ func forEachLine(file io.ReaderAt, from, to, chunkSize int64, fn func(logLine)) 
 		for len(chunk) > 0 {
 			i := bytes.IndexByte(chunk, '\n')
 			if i < 0 {
-				if len(head) < lineHeadBytes {
-					head = append(head, chunk[:min(len(chunk), lineHeadBytes-len(head))]...)
+				if len(first) < lineFirstBytes {
+					first = append(first, chunk[:min(len(chunk), lineFirstBytes-len(first))]...)
 				}
 
 				pos += int64(len(chunk))
@@ -750,14 +750,14 @@ func forEachLine(file io.ReaderAt, from, to, chunkSize int64, fn func(logLine)) 
 				break
 			}
 
-			if len(head) < lineHeadBytes {
-				head = append(head, chunk[:min(i, lineHeadBytes-len(head))]...)
+			if len(first) < lineFirstBytes {
+				first = append(first, chunk[:min(i, lineFirstBytes-len(first))]...)
 			}
 
-			fn(logLine{from: lineFrom, head: bytes.TrimSuffix(head, []byte("\r"))})
+			fn(logLine{from: lineFrom, firstBytes: bytes.TrimSuffix(first, []byte("\r"))})
 
 			pos += int64(i) + 1
-			lineFrom, head, chunk = pos, nil, chunk[i+1:]
+			lineFrom, first, chunk = pos, nil, chunk[i+1:]
 		}
 
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -864,15 +864,11 @@ func (r *historyReader) redactedEntry(f *historyFile, e historyEntry) ([]byte, e
 		out := make([]string, len(lines))
 
 		for i, line := range lines {
-			var (
-				n        int
-				replaced bool
-			)
-
-			out[i], n, replaced = redactedLine(e.kind, i, line)
+			text, n, replacedWhole := redactedLine(e.kind, i, line)
+			out[i] = text
 			redaction.redacted += n
 
-			if replaced {
+			if replacedWhole {
 				redaction.linesReplaced++
 			}
 		}
@@ -891,7 +887,7 @@ func (r *historyReader) redactedEntry(f *historyFile, e historyEntry) ([]byte, e
 // redactedLine returns the i-th line of an entry of kind with its values replaced, how
 // many replacements it made, and whether it was a line with no time outside a report,
 // replaced whole. An empty line, or one known to hold no value, is kept.
-func redactedLine(kind entryKind, i int, line string) (string, int, bool) {
+func redactedLine(kind entryKind, i int, line string) (text string, redactions int, replacedWhole bool) {
 	switch {
 	case kind == entryCrash:
 		text, n := redactCrashReportLine(line)
@@ -945,10 +941,10 @@ func redactHistoryMessage(line string) (string, int) {
 
 	case codeUnsafeStatement:
 		if i := strings.Index(line, beforeUnsafeStatement); i >= 0 {
-			head, m := redactEntry(line[:i])
+			warning, m := redactEntry(line[:i])
 			statement, n := redactStatement(line[i+len(beforeUnsafeStatement):])
 
-			return head + beforeUnsafeStatement + statement, m + n
+			return warning + beforeUnsafeStatement + statement, m + n
 		}
 
 	case codeSavedCrashReport:

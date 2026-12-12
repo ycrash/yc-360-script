@@ -70,10 +70,10 @@ var historyPlanted = []string{
 }
 
 // historyLog writes text as the error log and returns its path and a server that names it.
-func historyLog(t *testing.T, text string) (string, *fakeQuerier) {
+func historyLog(t *testing.T, text string) (path string, server *fakeQuerier) {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "error.log")
+	path = filepath.Join(t.TempDir(), "error.log")
 	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 
 	return path, serverNamingLog(path)
@@ -90,7 +90,8 @@ func serverNamingLog(path string) *fakeQuerier {
 	})
 }
 
-// readHistory runs the history's sample, closes the file it hands over and returns what it wrote.
+// readHistory runs the history's sample, closes the file it gives the deadlock tail and returns
+// what it wrote.
 func readHistory(t *testing.T, h *LogHistory, q Querier) string {
 	t.Helper()
 
@@ -552,7 +553,7 @@ func TestLogHistoryWritesWhyItCannotReadTheLog(t *testing.T) {
 
 			assert.Contains(t, text, "sample=1 "+c.fields+"2026-10-27T08:45:00.000Z window_end=")
 			assert.Contains(t, text, " bytes=0 ")
-			assert.Nil(t, h.start.file, "nothing is handed to the deadlock tail")
+			assert.Nil(t, h.start.file, "nothing is given to the deadlock tail")
 		})
 	}
 }
@@ -710,7 +711,7 @@ func TestDeadlocksReadEachReportOnceAcrossARotationAfterTheHistory(t *testing.T)
 	assert.Contains(t, tail, "rotated=true")
 }
 
-func TestDeadlocksCloseTheFileTheHistoryHandedThemWithoutASample(t *testing.T) {
+func TestDeadlocksCloseTheFileTheHistoryGaveThemWithoutASample(t *testing.T) {
 	r := readHistoryForTail(t, accessDenied)
 	file := r.tail.start.file
 
@@ -751,7 +752,7 @@ func TestLogHistoryLeavesNoValueFromTheMeasuredLogs(t *testing.T) {
 	}
 }
 
-func TestLogHistoryHandsTheDeadlockTailItsFileInAWindowWithoutAConnection(t *testing.T) {
+func TestLogHistoryGivesTheDeadlockTailItsFileInAWindowWithoutAConnection(t *testing.T) {
 	datadir, path := newErrorLog(t)
 	appendLog(t, path, accessDenied+historyDeadlockReport)
 

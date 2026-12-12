@@ -65,8 +65,8 @@ type Deadlocks struct {
 	// the connection was refused.
 	m3Settings errorLogSettings
 
-	// start, where the log history runs first, is the file it read and where it ended: the
-	// tail reads on from there.
+	// start, where the log history ran first, is the file it read and the offset it read to:
+	// the tail reads on from there.
 	start *logStart
 }
 
@@ -93,7 +93,7 @@ func (d *Deadlocks) Artifact() Artifact {
 }
 
 func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s SampleContext) error {
-	d.takeHistoryFile()
+	d.useHistoryFile()
 
 	switch {
 	case q == nil:
@@ -118,7 +118,7 @@ func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s Sample
 
 // WriteClosing drains the log, including any open report, and closes it.
 func (d *Deadlocks) WriteClosing(w io.Writer, s SampleContext) error {
-	d.takeHistoryFile()
+	d.useHistoryFile()
 
 	if d.file == nil {
 		return nil
@@ -158,9 +158,9 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 	}
 }
 
-// takeHistoryFile makes the file the log history read the tail's, read on from where the
-// history ended. The tail then follows a rotation from there.
-func (d *Deadlocks) takeHistoryFile() {
+// useHistoryFile switches the tail to the file the log history read, from the offset it read
+// to. The tail then follows a rotation from there.
+func (d *Deadlocks) useHistoryFile() {
 	if d.start == nil || d.start.file == nil {
 		return
 	}
