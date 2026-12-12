@@ -17,7 +17,6 @@ import (
 
 	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/dbcore"
-	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
 	"yc-agent/internal/logger"
@@ -72,25 +71,20 @@ func (s *fakeSampler) Uploaded(_ dbcore.SampleResult, ok bool) { s.uploaded = ap
 func (s *fakeSampler) Close() { s.closed++ }
 
 func testDatabase(sampler *fakeSampler) *database {
-	stopping, cancel := context.WithCancel(context.Background())
+	d := newDatabase(cycleTargetID, time.Minute)
+	d.sampler = sampler
+	d.engine = "PostgreSQL"
+	d.fileName = "pg_m3.txt"
+	d.dataType = "pgM3"
+	d.hostCaptureHint = func(reason string) string {
+		if reason == "pid_absent" {
+			return "the database runs on another machine"
+		}
 
-	return &database{
-		sampler:  sampler,
-		targetID: cycleTargetID,
-		engine:   "PostgreSQL",
-		fileName: "pg_m3.txt",
-		dataType: "pgM3",
-		hostCaptureHint: func(reason string) string {
-			if reason == "pid_absent" {
-				return "the database runs on another machine"
-			}
-
-			return ""
-		},
-		stopping: stopping,
-		cancel:   cancel,
-		stopWait: 15 * time.Second,
+		return ""
 	}
+
+	return d
 }
 
 func useFakeServer(t *testing.T, srv *fakeserver.Server) {
@@ -447,7 +441,7 @@ func sampleUntilCancelled(sampler *fakeSampler) (started chan struct{}) {
 func stoppableDatabaseApp(t *testing.T, srv *fakeserver.Server, sampler *fakeSampler) *M3App {
 	t.Helper()
 
-	monitorUnreachableDatabase(t, srv)
+	monitorUnreachablePostgres(t, srv)
 	config.GlobalConfig.DeferDelete = true
 
 	app := NewM3App()
@@ -615,31 +609,27 @@ func TestDatabaseTakesNoSampleOnceStopped(t *testing.T) {
 }
 
 func TestAnM3CycleStoppedWhileItsHealthCheckWaitsToRetrySendsItsSampleAtOnce(t *testing.T) {
+	runForEachEngine(t, testCycleStoppedWhileItsHealthCheckWaitsToRetry)
+}
+
+func testCycleStoppedWhileItsHealthCheckWaitsToRetry(t *testing.T, e cycleEngine) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
-	monitorUnreachableDatabase(t, srv)
+	e.monitor(t, srv)
 	config.GlobalConfig.DeferDelete = true
 
 	app := NewM3App()
-
-	sampler, ok := app.database.sampler.(*postgres.Sampler)
-	require.True(t, ok)
-
 	retrying := make(chan struct{}, 1)
 
-	for _, block := range sampler.Blocks {
-		if check, ok := block.(*dbcore.HealthCheckBlock[postgres.RowQuerier, postgres.Facts]); ok {
-			check.After = func(d time.Duration) <-chan time.Time {
-				if d > time.Second {
-					select {
-					case retrying <- struct{}{}:
-					default:
-					}
-				}
-
-				return time.After(d)
+	setHealthCheckWait(t, app, func(d time.Duration) <-chan time.Time {
+		if d > time.Second {
+			select {
+			case retrying <- struct{}{}:
+			default:
 			}
 		}
-	}
+
+		return time.After(d)
+	})
 
 	cycle := make(chan error, 1)
 
@@ -656,7 +646,7 @@ func TestAnM3CycleStoppedWhileItsHealthCheckWaitsToRetrySendsItsSampleAtOnce(t *
 
 	requests := srv.Requests()
 	require.Len(t, requests, 1, "the sample, and no closing call")
-	assert.Equal(t, "pgM3", requests[0].DT)
+	assert.Equal(t, e.dataType, requests[0].DT)
 
 	body, err := requests[0].Body()
 	require.NoError(t, err)
@@ -668,7 +658,7 @@ func TestAnM3CycleStoppedWhileItsHealthCheckWaitsToRetrySendsItsSampleAtOnce(t *
 
 func TestRunLoopOfAStoppedDatabaseInstallationRunsNoCycle(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	monitorUnreachableDatabase(t, srv)
+	monitorUnreachablePostgres(t, srv)
 
 	app := NewM3App()
 	app.Shutdown()

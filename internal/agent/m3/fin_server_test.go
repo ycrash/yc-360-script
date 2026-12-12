@@ -15,6 +15,7 @@ import (
 
 	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/executils"
+	"yc-agent/internal/capture/mysql"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
@@ -28,9 +29,10 @@ const (
 	cycleTargetID = "orders-primary"
 )
 
-// monitorUnreachableDatabase monitors a port nothing listens on, against srv, from
-// a temporary directory: a cycle then runs end to end with no database or process.
-func monitorUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
+// monitorUnreachablePostgres monitors a PostgreSQL target on a port nothing listens on,
+// against srv, from a temporary directory: a cycle then runs end to end with no
+// database or process.
+func monitorUnreachablePostgres(t *testing.T, srv *fakeserver.Server) {
 	t.Helper()
 
 	previous := config.GlobalConfig
@@ -62,6 +64,85 @@ func monitorUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
 	t.Cleanup(func() { os.Chdir(cwd) })
 }
 
+// monitorUnreachableMySQL monitors a MySQL target set up as monitorUnreachablePostgres
+// sets up its PostgreSQL one.
+func monitorUnreachableMySQL(t *testing.T, srv *fakeserver.Server) {
+	t.Helper()
+
+	monitorUnreachablePostgres(t, srv)
+
+	config.GlobalConfig.MySQL = &config.MySQL{DBTarget: config.GlobalConfig.Postgres.DBTarget}
+	config.GlobalConfig.Postgres = nil
+}
+
+// cycleEngine is an engine whose cycles a test runs against an unreachable database.
+type cycleEngine struct {
+	name    string
+	monitor func(t *testing.T, srv *fakeserver.Server)
+
+	// target returns the configured target, once monitor has run.
+	target func() *config.DBTarget
+
+	// dataType and fileName are the sample's dt= and file name.
+	dataType string
+	fileName string
+}
+
+var cycleEngines = []cycleEngine{
+	{
+		name:     "PostgreSQL",
+		monitor:  monitorUnreachablePostgres,
+		target:   func() *config.DBTarget { return &config.GlobalConfig.Postgres.DBTarget },
+		dataType: "pgM3",
+		fileName: "pg_m3.txt",
+	},
+	{
+		name:     "MySQL",
+		monitor:  monitorUnreachableMySQL,
+		target:   func() *config.DBTarget { return &config.GlobalConfig.MySQL.DBTarget },
+		dataType: "myM3",
+		fileName: "my_m3.txt",
+	},
+}
+
+// runForEachEngine runs test once for each engine in cycleEngines, as a subtest named
+// after it.
+func runForEachEngine(t *testing.T, test func(t *testing.T, e cycleEngine)) {
+	t.Helper()
+
+	for _, e := range cycleEngines {
+		t.Run(e.name, func(t *testing.T) { test(t, e) })
+	}
+}
+
+// healthCheckBlock returns the health check among blocks; nil where there is none.
+func healthCheckBlock[Q, E any](blocks []dbcore.SampleBlock[Q, E]) *dbcore.HealthCheckBlock[Q, E] {
+	for _, block := range blocks {
+		if check, ok := block.(*dbcore.HealthCheckBlock[Q, E]); ok {
+			return check
+		}
+	}
+
+	return nil
+}
+
+// setHealthCheckWait replaces the health check's wait before each retry in app's
+// sampler with after.
+func setHealthCheckWait(t *testing.T, app *M3App, after func(time.Duration) <-chan time.Time) {
+	t.Helper()
+
+	switch sampler := app.database.sampler.(type) {
+	case *postgres.Sampler:
+		healthCheckBlock(sampler.Blocks).After = after
+
+	case *mysql.Sampler:
+		healthCheckBlock(sampler.Blocks).After = after
+
+	default:
+		t.Fatalf("no health check in a %T", sampler)
+	}
+}
+
 // newDatabaseApp returns the M3 app for the configured database, whose health check
 // retries at once (three refusals would otherwise take 28 seconds); the test waits at
 // its end for any full capture the app started.
@@ -72,19 +153,12 @@ func newDatabaseApp(t *testing.T) *M3App {
 	require.NotNil(t, app.database)
 	t.Cleanup(func() { waitForFullCaptureToEnd(t, app.database) })
 
-	sampler, ok := app.database.sampler.(*postgres.Sampler)
-	require.True(t, ok)
+	setHealthCheckWait(t, app, func(time.Duration) <-chan time.Time {
+		waited := make(chan time.Time, 1)
+		waited <- time.Now()
 
-	for _, block := range sampler.Blocks {
-		if check, ok := block.(*dbcore.HealthCheckBlock[postgres.RowQuerier, postgres.Facts]); ok {
-			check.After = func(time.Duration) <-chan time.Time {
-				waited := make(chan time.Time, 1)
-				waited <- time.Now()
-
-				return waited
-			}
-		}
-	}
+		return waited
+	})
 
 	return app
 }
@@ -105,7 +179,7 @@ func uploadsTo(srv *fakeserver.Server, e fakeserver.Endpoint) map[string]int {
 // reply: the cycle succeeds, and nothing says the key was refused.
 func TestAnM3CycleReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
-	monitorUnreachableDatabase(t, srv)
+	monitorUnreachablePostgres(t, srv)
 	config.GlobalConfig.ApiKey = "other@00000000-0000-0000-0000-000000000000"
 
 	assert.NoError(t, newDatabaseApp(t).RunSingle())
@@ -134,7 +208,7 @@ func TestAnM3DatabaseCycleStartsNothingForAnotherAction(t *testing.T) {
 				Secrets:    []string{cyclePassword},
 				TargetID:   cycleTargetID,
 			})
-			monitorUnreachableDatabase(t, srv)
+			monitorUnreachablePostgres(t, srv)
 			logs := captureLogEntries(t)
 
 			require.NoError(t, newDatabaseApp(t).RunSingle())
@@ -291,7 +365,7 @@ func TestTheSampleSaysWhetherAFullCaptureIsRunning(t *testing.T) {
 		Secrets:    []string{cyclePassword},
 		TargetID:   cycleTargetID,
 	})
-	monitorUnreachableDatabase(t, srv)
+	monitorUnreachablePostgres(t, srv)
 	config.GlobalConfig.DeferDelete = true
 
 	app := newDatabaseApp(t)
@@ -369,12 +443,12 @@ func fileNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// monitorFullCaptureOfUnreachableDatabase is monitorUnreachableDatabase with a full
-// capture of one second, and without ping, which the full capture runs whatever its target.
+// monitorFullCaptureOfUnreachableDatabase calls monitorUnreachablePostgres, sets a full
+// capture of one second and turns off ping, which the full capture runs whatever its target.
 func monitorFullCaptureOfUnreachableDatabase(t *testing.T, srv *fakeserver.Server) {
 	t.Helper()
 
-	monitorUnreachableDatabase(t, srv)
+	monitorUnreachablePostgres(t, srv)
 
 	window := config.Duration(time.Second)
 	config.GlobalConfig.Postgres.CaptureDuration = &window
@@ -414,8 +488,13 @@ func fullCaptureTS(t *testing.T, query url.Values) time.Time {
 }
 
 func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
+	runForEachEngine(t, testCycleUploadsItsSampleAndFinUnderTheTargetID)
+}
+
+func testCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T, e cycleEngine) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
-	monitorUnreachableDatabase(t, srv)
+	e.monitor(t, srv)
+	logs := captureLogEntries(t)
 
 	require.NoError(t, newDatabaseApp(t).RunSingle())
 
@@ -424,7 +503,7 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 
 	upload, fin := requests[0], requests[1]
 	assert.Equal(t, string(fakeserver.M3Receiver), upload.Path)
-	assert.Equal(t, "pgM3", upload.DT)
+	assert.Equal(t, e.dataType, upload.DT)
 	assert.Equal(t, string(fakeserver.M3Fin), fin.Path)
 
 	for _, r := range requests {
@@ -445,7 +524,7 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 	assert.Contains(t, string(body), " schedule=periodic interval=60s ", "m3Frequency is the sample's period")
 	assert.Contains(t, string(body), " status=connect_failed ")
 
-	files, err := filepath.Glob("yc-*/pg_m3.txt")
+	files, err := filepath.Glob("yc-*/" + e.fileName)
 	require.NoError(t, err)
 	require.Len(t, files, 1, "the sample is written into the cycle's directory")
 	assert.Equal(t, "yc-"+upload.Query.Get("ts")+"-"+cycleTargetID, filepath.Dir(files[0]),
@@ -455,6 +534,13 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(body), string(written), "the file is what was uploaded")
 
+	entries := logs()
+	failed := messagesContaining(entries, e.name+" connection failed: ")
+	require.Len(t, failed, 1, "the console names the engine")
+	assert.True(t, strings.HasPrefix(failed[0], "error: "), failed[0])
+	assert.Len(t, messagesContaining(entries, e.fileName+": target_id="+cycleTargetID+" status=connect_failed "), 1)
+	assert.Len(t, messagesContaining(entries, strings.ToUpper(e.name)+" DATA\nIs transmission completed: true"), 1)
+
 	assert.Empty(t, srv.Violations(), "the password reaches the server nowhere, and every request is as the server expects")
 }
 
@@ -463,8 +549,12 @@ func TestAnM3DatabaseCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T) {
 const farFromUTC = "Pacific/Kiritimati"
 
 func TestAScheduledM3DatabaseCycleSendsItsScheduledStartAndTheCyclesSkipped(t *testing.T) {
+	runForEachEngine(t, testScheduledCycleSendsItsScheduledStartAndTheCyclesSkipped)
+}
+
+func testScheduledCycleSendsItsScheduledStartAndTheCyclesSkipped(t *testing.T, e cycleEngine) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
-	monitorUnreachableDatabase(t, srv)
+	e.monitor(t, srv)
 
 	t.Setenv("TZ", farFromUTC)
 
@@ -505,6 +595,7 @@ func TestAScheduledM3DatabaseCycleSendsItsScheduledStartAndTheCyclesSkipped(t *t
 	require.Len(t, fins, len(want))
 
 	for i, w := range want {
+		assert.Equal(t, e.dataType, samples[i].DT)
 		assert.True(t, urlTS(t, samples[i].Query).Equal(w.at), "the sample's ts= is the scheduled start: %s", samples[i].Query.Get("ts"))
 		assert.Equal(t, samples[i].Query.Get("ts"), fins[i].Query.Get("ts"), "one ts= for the cycle")
 
@@ -528,14 +619,18 @@ func withoutTop(t *testing.T) {
 }
 
 func TestAnM3DatabaseCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *testing.T) {
+	runForEachEngine(t, testCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID)
+}
+
+func testCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *testing.T, e cycleEngine) {
 	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{cyclePassword}, TargetID: cycleTargetID})
-	monitorUnreachableDatabase(t, srv)
-	config.GlobalConfig.Postgres.AgentOnDBHost = true
+	e.monitor(t, srv)
+	e.target().AgentOnDBHost = true
 	withoutTop(t)
 
 	require.NoError(t, newDatabaseApp(t).RunSingle())
 
-	assert.Equal(t, map[string]int{"pgM3": 1, "df": 1}, uploadsTo(srv, fakeserver.M3Receiver))
+	assert.Equal(t, map[string]int{e.dataType: 1, "df": 1}, uploadsTo(srv, fakeserver.M3Receiver))
 
 	requests := srv.Requests()
 	for _, r := range requests {
@@ -550,7 +645,7 @@ func TestAnM3DatabaseCycleOnTheDatabasesHostSendsHostDataWithoutTheTargetID(t *t
 
 func TestAnApplicationM3CycleSendsNoTargetID(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{})
-	monitorUnreachableDatabase(t, srv)
+	monitorUnreachablePostgres(t, srv)
 	config.GlobalConfig.Postgres = nil
 	withoutTop(t)
 
@@ -572,7 +667,7 @@ func TestAnApplicationM3CycleRunsItsCommandsInItsDirectory(t *testing.T) {
 	}
 
 	srv := fakeserver.Start(t, fakeserver.Options{})
-	monitorUnreachableDatabase(t, srv)
+	monitorUnreachablePostgres(t, srv)
 	config.GlobalConfig.Postgres = nil
 	withoutTop(t)
 

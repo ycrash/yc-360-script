@@ -11,8 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"yc-agent/internal/agent/ondemand"
 	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/dbcore"
+	"yc-agent/internal/capture/mysql"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/logger"
@@ -70,26 +72,45 @@ type database struct {
 	fullCaptureMu      sync.Mutex
 	fullCaptureStarted time.Time
 
-	// lastKnown returns what the cycles last read of the database, for the full capture
-	// they start; nil gives nothing. Called between cycles.
-	lastKnown func() postgres.LastKnown
+	// setLastKnown sets in a full capture's options what the cycles last read of the
+	// database; nil sets nothing. Called between cycles.
+	setLastKnown func(opts *ondemand.CaptureOptions)
+}
+
+// newDatabase returns a database for targetID sampled every interval, with what a stop
+// needs; the caller sets the engine's fields.
+func newDatabase(targetID string, interval time.Duration) *database {
+	stopping, cancel := context.WithCancel(context.Background())
+
+	return &database{
+		targetID: targetID,
+		stopping: stopping,
+		cancel:   cancel,
+		stopWait: dbcore.DeadlineMargin(interval),
+	}
 }
 
 func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database {
-	stopping, cancel := context.WithCancel(context.Background())
+	d := newDatabase(pg.ID, interval)
+	d.engine = "PostgreSQL"
+	d.fileName = postgres.M3FileName
+	d.dataType = capture.PostgresM3DataType
+	d.hostCaptureHint = postgres.HostCaptureHint
 
-	d := &database{
-		targetID:        pg.ID,
-		engine:          "PostgreSQL",
-		fileName:        postgres.M3FileName,
-		dataType:        capture.PostgresM3DataType,
-		hostCaptureHint: postgres.HostCaptureHint,
-		stopping:        stopping,
-		cancel:          cancel,
-		stopWait:        dbcore.DeadlineMargin(interval),
-	}
 	sampler := capture.NewPostgresSampler(pg, interval, d.fullCaptureStartedAt)
-	d.sampler, d.lastKnown = sampler, sampler.LastKnown
+	d.sampler = sampler
+	d.setLastKnown = func(opts *ondemand.CaptureOptions) { opts.PostgresLastKnown = sampler.LastKnown() }
+
+	return d
+}
+
+func newMySQLDatabase(my *config.MySQL, interval time.Duration) *database {
+	d := newDatabase(my.ID, interval)
+	d.engine = "MySQL"
+	d.fileName = mysql.M3FileName
+	d.dataType = capture.MySQLM3DataType
+	d.hostCaptureHint = mysql.HostCaptureHint
+	d.sampler = capture.NewMySQLSampler(my, interval, d.fullCaptureStartedAt)
 
 	return d
 }

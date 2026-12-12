@@ -60,8 +60,12 @@ func NewM3App() *M3App {
 		nodeGCTracker:        capture.NewNodeGCTracker(),
 	}
 
-	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
-		app.database = newPostgresDatabase(pg, config.GlobalConfig.M3Frequency.Duration())
+	switch interval := config.GlobalConfig.M3Frequency.Duration(); config.GlobalConfig.DBEngine() {
+	case config.EnginePostgres:
+		app.database = newPostgresDatabase(config.GlobalConfig.Postgres, interval)
+
+	case config.EngineMySQL:
+		app.database = newMySQLDatabase(config.GlobalConfig.MySQL, interval)
 	}
 
 	return app
@@ -129,7 +133,6 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 	timestamp := at.Format(common.TimestampLayout)
 
 	// Database monitoring: no application target, so no process found is expected.
-	// Only engine: postgres is sampled; engine: mysql with -m3 is refused before the loop.
 	dbMonitoring := config.GlobalConfig.DBTargetConfigured()
 
 	pids, err := capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)

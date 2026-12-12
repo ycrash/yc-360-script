@@ -11,11 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 func heldConnectionID(t *testing.T, cycle MonitorCycle) int64 {
@@ -898,6 +901,116 @@ func TestMatrixSamplerListsTheDigestOfEachStatementItsCyclesSend(t *testing.T) {
 
 			assertClosesComplete(t, first)
 			assertClosesComplete(t, later)
+		})
+	}
+}
+
+// querierWithHook is a held connection that calls before with each statement first.
+type querierWithHook struct {
+	Querier
+
+	before func(query string)
+}
+
+func (q querierWithHook) Query(ctx context.Context, query string) (Rows, error) {
+	q.before(query)
+
+	return q.Querier.Query(ctx, query)
+}
+
+// beforeEachStatement makes sampler's held connection call before with each statement
+// before sending it.
+func beforeEachStatement(sampler *Sampler, before func(query string)) {
+	dial := sampler.Monitor.Engine.Dial
+
+	sampler.Monitor.Engine.Dial = func(ctx context.Context) (Querier, dbcore.Closer, error) {
+		q, closer, err := dial(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return querierWithHook{Querier: q, before: before}, closer, nil
+	}
+}
+
+func TestMatrixSamplerStoppedDuringAReadFinishesThatReadAndKeepsItsConnection(t *testing.T) {
+	monitor := matrixRoles[1]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, monitor), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			stopping, stop := context.WithCancel(context.Background())
+			defer stop()
+
+			beforeEachStatement(sampler, func(query string) {
+				if query == m3GlobalStatusSQL {
+					stop()
+				}
+			})
+
+			var file bytes.Buffer
+
+			first, err := sampler.Sample(stopping, time.Now(), 0, &file, nil)
+			require.NoError(t, err)
+
+			assert.Equal(t, StatusCancelled, first.Status)
+			assert.Equal(t, "events_statements_summary_global_by_event_name", first.BlocksNotRead[0],
+				"no read starts after the stop")
+			assert.Contains(t, blockOf(t, file.String(), "global_status").line, " status=OK rows=6 ",
+				"the read running at the stop runs to its end")
+
+			second := sampleMatrix(t, sampler)
+
+			assert.Contains(t, second, "\n# sample_id=2 source=my_metadata_server ", "the connection was kept, so the run goes on")
+			assertClosesComplete(t, second)
+		})
+	}
+}
+
+func TestMatrixSamplerPastItsDeadlineStartsNoDigestReadAndKeepsItsConnection(t *testing.T) {
+	monitor := matrixRoles[1]
+
+	for _, server := range selectedServers(t) {
+		t.Run(server.service, func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, monitor), SamplerOptions{Interval: time.Minute})
+			t.Cleanup(sampler.Monitor.Close)
+
+			start := time.Now()
+
+			var pastDeadline atomic.Bool
+
+			beforeEachStatement(sampler, func(query string) {
+				if query == m3DigestOverflowSQL {
+					pastDeadline.Store(true)
+				}
+			})
+
+			sampler.Now = func() time.Time {
+				if pastDeadline.Load() {
+					return start.Add(time.Minute - dbcore.DeadlineMargin(time.Minute))
+				}
+
+				return time.Now()
+			}
+
+			var file bytes.Buffer
+
+			first, err := sampler.Sample(context.Background(), start, 0, &file, nil)
+			require.NoError(t, err)
+
+			assert.Equal(t, StatusDeadlineExceeded, first.Status)
+			assert.Equal(t, []string{m3DigestsSource, m3OwnDigestsSource, "replica_status"}, first.BlocksNotRead)
+			assert.NotContains(t, file.String(), " source=events_statements_summary_by_digest_text ",
+				"no digest read, so no text to send")
+			assert.Contains(t, blockOf(t, file.String(), "events_statements_summary_by_digest_overflow").line, " status=OK ")
+
+			sampler.Now = nil
+			second := sampleMatrix(t, sampler)
+
+			assert.Contains(t, second, "\n# sample_id=2 source=my_metadata_server ", "the connection was kept, so the run goes on")
+			assertClosesComplete(t, second)
 		})
 	}
 }

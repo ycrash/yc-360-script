@@ -267,10 +267,9 @@ func TestProcessFinResponseGivesTheFullCaptureWhatTheCyclesLastReadBeforeItRetur
 	reads := 0
 
 	d := testDatabase(&fakeSampler{})
-	d.lastKnown = func() postgres.LastKnown {
+	d.setLastKnown = func(opts *ondemand.CaptureOptions) {
 		reads++
-
-		return lastKnown
+		opts.PostgresLastKnown = lastKnown
 	}
 	held := holdFullCaptures(t, d)
 
@@ -278,6 +277,19 @@ func TestProcessFinResponseGivesTheFullCaptureWhatTheCyclesLastReadBeforeItRetur
 	assert.Equal(t, 1, reads, "read while no cycle runs, since the next cycle changes it")
 
 	assert.Equal(t, lastKnown, waitFor(t, held.started).PostgresLastKnown)
+}
+
+func TestProcessFinResponseStartsAMySQLFullCaptureWithoutPostgreSQLReadings(t *testing.T) {
+	useStoragePath(t, t.TempDir())
+
+	d := newMySQLDatabase(&config.MySQL{DBTarget: config.DBTarget{ID: cycleTargetID}}, time.Minute)
+	held := holdFullCaptures(t, d)
+
+	require.NoError(t, d.processFinResponse([]byte(`{"actions":["capture-db orders-primary"]}`), time.Now()))
+
+	opts := waitFor(t, held.started)
+	assert.Zero(t, opts.PostgresLastKnown)
+	assert.True(t, opts.CreateDir)
 }
 
 func TestProcessFinResponseIgnoresACaptureDBWhileTheFullCaptureRuns(t *testing.T) {

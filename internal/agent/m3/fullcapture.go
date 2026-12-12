@@ -57,8 +57,8 @@ func (d *database) processFinResponse(resp []byte, arrived time.Time) error {
 
 	// Read here, between cycles, since the next cycle changes it.
 	opts := ondemand.CaptureOptions{Dir: dir, CreateDir: true}
-	if d.lastKnown != nil {
-		opts.PostgresLastKnown = d.lastKnown()
+	if d.setLastKnown != nil {
+		d.setLastKnown(&opts)
 	}
 
 	go d.runFullCapture(incident, withConfiguredTags(reply.Tags), opts)
