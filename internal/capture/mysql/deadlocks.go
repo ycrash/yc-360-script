@@ -165,8 +165,12 @@ func (d *Deadlocks) takeHistoryFile() {
 		return
 	}
 
+	if d.file != nil {
+		d.file.Close()
+	}
+
 	d.file, d.path, d.offset = d.start.file, d.start.path, d.start.offset
-	d.firstBytes, _ = readFirstBytes(d.file, d.offset)
+	d.firstBytes = d.start.firstBytes[:min(len(d.start.firstBytes), int(d.offset))]
 	d.start.file = nil
 }
 

@@ -62,6 +62,10 @@ var (
 
 const monitorReportEnd = "END OF INNODB MONITOR OUTPUT"
 
+// mariaDBEntry matches the start of a MariaDB entry, whose local time without a zone the
+// history cannot place: such an entry's lines are each replaced.
+var mariaDBEntry = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} +\d{1,2}:\d{2}:\d{2} \d+ \[`)
+
 // knownUntimedLine matches the lines with no time MySQL 8.0, 8.4 and 9.7 write outside a
 // report that hold no value: after a page dump, an assertion's advice, and a container's
 // refused memory policy. Any other such line is replaced whole.
@@ -79,7 +83,7 @@ var knownUntimedLine = regexp.MustCompile(`^(?:` + strings.Join([]string{
 }, "|") + `)$`)
 
 // savedCrashReportNote is the entry a restarted server writes after the report its crash left.
-const savedCrashReportNote = "A backtrace was processed and added to the main error-log in the directory of the data files."
+const savedCrashReportNote = "A backtrace was processed and added to the main error-log in the appropriate format."
 
 // LogHistory writes my_log_history.txt: every entry the server logged from 15 minutes
 // before the incident to where the deadlock tail begins, one block per file, oldest first.
@@ -105,9 +109,10 @@ type LogHistory struct {
 // logStart is where the deadlock tail begins: the log file the history read, still open,
 // its path, and the offset the history read to.
 type logStart struct {
-	file   *os.File
-	path   string
-	offset int64
+	file       *os.File
+	path       string
+	offset     int64
+	firstBytes []byte
 }
 
 func newLogHistory(incident time.Time) *LogHistory {
@@ -190,21 +195,18 @@ func (h *LogHistory) Sample(ctx context.Context, q Querier, w io.Writer, s Sampl
 		return h.writeReason(w, s, window, path, unavailable)
 	}
 
-	r := &historyReader{
-		window:  window,
-		budget:  h.maxScan,
-		entries: h.maxEntries,
-		bytes:   h.maxBytes,
-		chunk:   h.chunk,
-	}
+	r := h.newReader(window)
+
+	// The first bytes as the history read them, so the tail finds a truncation after it.
+	first, _ := readFirstBytes(file, size)
 
 	current := r.scanFile(file, path, size)
-	*h.start = logStart{file: file, path: path, offset: current.scan.end}
+	*h.start = logStart{file: file, path: path, offset: current.scan.end, firstBytes: first}
 
 	files := []*historyFile{current}
 
 	if !current.scan.reached && current.notReached == "" {
-		earlier, notReached := r.earlierFile(current.path)
+		earlier, notReached := r.earlierFile(current)
 		if earlier != nil {
 			defer earlier.file.Close()
 
@@ -223,6 +225,17 @@ func (h *LogHistory) Sample(ctx context.Context, q Querier, w io.Writer, s Sampl
 	}
 
 	return nil
+}
+
+// newReader returns a reader of the log for window, under the history's limits.
+func (h *LogHistory) newReader(window historyWindow) *historyReader {
+	return &historyReader{
+		window:  window,
+		budget:  h.maxScan,
+		entries: h.maxEntries,
+		bytes:   h.maxBytes,
+		chunk:   h.chunk,
+	}
 }
 
 // readLogSettings reads the variables that name the error log; unread where the read fails.
@@ -308,6 +321,10 @@ type historyFile struct {
 	dropped        int
 	readErrors     int
 
+	// olderEntries counts the entries found before those kept in entries, more than the
+	// history may keep.
+	olderEntries int
+
 	written       [][]byte
 	redacted      int
 	truncated     int
@@ -331,10 +348,11 @@ func (r *historyReader) scanFile(file *os.File, path string, size int64) *histor
 	return f
 }
 
-// earlierFile opens the file a rotation renamed the log at logPath to and reads its window,
-// or returns why it cannot.
-func (r *historyReader) earlierFile(logPath string) (*historyFile, string) {
-	path := logPath + earlierLogSuffix
+// earlierFile opens the file a rotation renamed the current log to and reads its window, or
+// returns why it cannot. A rotation since the current log was opened can have renamed that
+// same file, whose entries are then not read twice.
+func (r *historyReader) earlierFile(current *historyFile) (*historyFile, string) {
+	path := current.path + earlierLogSuffix
 
 	file, size, unavailable := openLogFile(path)
 	if unavailable != nil {
@@ -343,6 +361,12 @@ func (r *historyReader) earlierFile(logPath string) (*historyFile, string) {
 		}
 
 		return nil, notReachedEarlierFileUnreadable
+	}
+
+	if sameFile(file, current.file) {
+		file.Close()
+
+		return nil, notReachedNoEarlierFile
 	}
 
 	first, err := readFirstBytes(file, size)
@@ -364,6 +388,18 @@ func (r *historyReader) earlierFile(logPath string) (*historyFile, string) {
 	}
 
 	return earlier, ""
+}
+
+// sameFile reports whether a and b are open on the same file.
+func sameFile(a, b *os.File) bool {
+	ai, err := a.Stat()
+	if err != nil {
+		return false
+	}
+
+	bi, err := b.Stat()
+
+	return err == nil && os.SameFile(ai, bi)
 }
 
 // isCompressed reports whether a file's first bytes are a compressed file's.
@@ -406,10 +442,6 @@ func (r *historyReader) scanBackward(file io.ReaderAt, size int64) fileScan {
 	// line checks the line at offset whose first bytes are lineStart, and reports whether
 	// it ends the scan.
 	line := func(offset int64, lineStart []byte) bool {
-		if offset >= scan.end {
-			return false
-		}
-
 		if t, ok := entryTime(lineStart); ok && t.Before(r.window.start) {
 			scan.reached = true
 
@@ -543,7 +575,7 @@ type historyEntry struct {
 
 // readEntries reads the file's window forward and splits it into entries.
 func (r *historyReader) readEntries(f *historyFile) {
-	splitter := entrySplitter{file: f}
+	splitter := entrySplitter{file: f, keep: r.entries}
 
 	f.readErrors += forEachLine(f.file, f.scan.start, f.scan.end, r.chunk, splitter.line)
 	splitter.finish(f.scan.end)
@@ -553,6 +585,10 @@ func (r *historyReader) readEntries(f *historyFile) {
 type entrySplitter struct {
 	file *historyFile
 	open *historyEntry
+
+	// keep is how many of the latest entries the file holds at most twice over; older ones
+	// are only counted.
+	keep int
 
 	// rule is a line of equals signs, held until the next line says whether it opens a
 	// monitor report.
@@ -568,6 +604,11 @@ func (s *entrySplitter) line(l logLine) {
 	head := string(l.head)
 
 	switch {
+	case s.inMonitor && opensEntry(l.head):
+		// A report the server stopped writing, as a crash does, or another thread's entry:
+		// what follows is read as entries, a line with no time replaced.
+		s.inMonitor = false
+
 	case s.inMonitor:
 		if strings.HasPrefix(head, monitorReportEnd) {
 			s.inMonitor, s.afterMonitor = false, true
@@ -625,7 +666,7 @@ func (s *entrySplitter) add(l logLine) {
 	case timed:
 		s.begin(entryMessage, l.from)
 
-	case s.openIs(entryDeadlock) && isCrashReportQuery(head):
+	case s.openIs(entryDeadlock) && isCrashReportQuery(head), mariaDBEntry.MatchString(head):
 		s.begin(entryWithoutStart, l.from)
 
 	case startsDeadlockDump(head) && !s.openIs(entryDeadlock) && !s.openIs(entryCrash):
@@ -650,6 +691,12 @@ func (s *entrySplitter) end(at int64) {
 		s.open.to = at
 		s.file.entries = append(s.file.entries, *s.open)
 		s.open = nil
+
+		if s.keep > 0 && len(s.file.entries) >= 2*s.keep {
+			older := len(s.file.entries) - s.keep
+			s.file.olderEntries += older
+			s.file.entries = slices.Delete(s.file.entries, 0, older)
+		}
 	}
 }
 
@@ -730,6 +777,7 @@ func (r *historyReader) collect(files []*historyFile) {
 
 	for i := len(files) - 1; i >= 0; i-- {
 		f := files[i]
+		f.dropped += f.olderEntries
 
 		for k := len(f.entries) - 1; k >= 0; k-- {
 			if full || r.entries == 0 {
@@ -763,6 +811,11 @@ func (r *historyReader) collect(files []*historyFile) {
 		}
 
 		slices.Reverse(f.written)
+
+		// The entries before those kept in the file did not fit; none older is kept.
+		if f.olderEntries > 0 {
+			full = true
+		}
 	}
 }
 

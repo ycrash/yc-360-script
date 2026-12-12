@@ -410,8 +410,9 @@ logged from 15 minutes before the incident time to where `my_deadlocks.txt`
 begins, at every level, read once as the capture starts. It reads to the end of
 the log; only a line the server is still writing is left to the deadlock tail,
 which begins where the history ended, in the file the history read, and follows
-a rotation from there, so no deadlock report is in both files and none falls
-between them. The entries are placed by their own times. A line with no time
+a rotation from there, so no deadlock report is in both files. A report InnoDB is
+still writing as the history reads has its first lines in the history and the
+rest in neither, since the deadlock tail copies a report from its start. The entries are placed by their own times. A line with no time
 belongs to the entry before it and is placed with it, a deadlock report logged
 below verbosity 3 included, so such a report that follows an entry older than
 the window is left out, though it may be newer. A crash report is an entry of its
@@ -434,7 +435,10 @@ oldest block says `window_start_reached=false` and why, in
 `window_start_reached_reason=`: `no_earlier_file`, `earlier_file_compressed`,
 `earlier_file_unreadable`, `file_limit` (the window starts before
 `<log_error>.1` too), `scan_limit` or `read_error`. An InnoDB monitor report
-(`innodb_status_output`) is left out and counted as `monitor_reports_omitted=`.
+(`innodb_status_output`) is left out and counted as `monitor_reports_omitted=`;
+one the server stopped writing, as a crash does, ends at the next entry. On
+MariaDB, whose entries carry a local time with no zone, no entry is placed: the
+history reads back to the file's start, and replaces each line of every entry.
 Where the log cannot be read, the file says why as the cycles' log block does
 (`reason=`, `log_access=`). Without a connection it reads the file the cycles'
 settings name, as `my_deadlocks.txt` does. A one-shot capture writes no history.

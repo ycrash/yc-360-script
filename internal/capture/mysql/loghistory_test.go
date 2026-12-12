@@ -51,12 +51,13 @@ const (
 		" len 16384; hex 686973742d686f6c6465722d31; asc hist-holder-1;\n" +
 		"InnoDB: End of page dump\n" +
 		"InnoDB: Page may be an index page where index id is 162\n"
-	savedCrashReport = "2026-10-27T08:54:00.000000Z 0 [System] [MY-013951] [Server] " +
+	savedCrashReport = "2026-10-27T08:52:30.000000Z 0 [System] [MY-013951] [Server] " +
 		"2026-10-27T08:52:30Z UTC - mysqld got signal 11 ;\n" +
-		"2026-10-27T08:54:00.000001Z 0 [System] [MY-013951] [Server] Query (7fff74038c48): " +
+		"2026-10-27T08:52:30.000001Z 0 [System] [MY-013951] [Server] Query (7fff74038c48): " +
 		"UPDATE yc_app.notes SET body = 'crash-test-value'  WHERE id = 4532015112830366\n" +
-		"2026-10-27T08:54:00.000002Z 0 [System] [MY-013951] [Server] hist-split-statement-rest\n" +
-		"2026-10-27T08:54:00.000003Z 0 [System] [MY-013951] [Server] " + savedCrashReportNote + "\n"
+		"2026-10-27T08:52:30.000002Z 0 [System] [MY-013951] [Server] hist-split-statement-rest\n" +
+		"2026-10-27T08:54:00.000000Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.4.13) starting as process 1\n" +
+		"2026-10-27T08:54:00.000001Z 0 [System] [MY-013951] [Server] " + savedCrashReportNote + "\n"
 )
 
 // historyDeadlockReport is a report at verbosity 3 inside the window.
@@ -274,13 +275,20 @@ func TestLogHistoryKeepsTheLatestEntriesTheLimitsAllow(t *testing.T) {
 	assert.Contains(t, text, "Unsafe statement")
 
 	h = newLogHistory(historyIncident)
-	h.maxBytes = len(signalEntry) + 1
+	h.maxBytes = len(signalEntry) + len(accessDenied)
 
 	text = readHistory(t, h, q)
 
 	assert.Equal(t, "1", blockHeaderValue(t, text, 0, "matched"))
-	assert.Equal(t, "2", blockHeaderValue(t, text, 0, "lines_dropped"),
-		"once an entry does not fit, a shorter one before it is not kept either")
+	assert.Equal(t, "2", blockHeaderValue(t, text, 0, "lines_dropped"))
+	assert.NotContains(t, text, "Access denied", "once an entry does not fit, an older one that would is not kept")
+
+	h = newLogHistory(historyIncident)
+	h.maxBytes = len(signalEntry)
+
+	text = readHistory(t, h, q)
+
+	assert.Equal(t, "1", blockHeaderValue(t, text, 0, "matched"), "an entry the size left is kept")
 }
 
 func TestLogHistoryCountsTheEntriesItDroppedInTheFileTheyWereIn(t *testing.T) {
@@ -367,6 +375,138 @@ func TestLogHistoryRedactsTheStatementOfAnUnsafeStatementWarning(t *testing.T) {
 	text := historyFor(t, unsafeStatementEntry)
 
 	assert.Contains(t, text, "Statement: DELETE FROM histdb.acct WHERE holder = '<redacted>' AND v > <redacted> LIMIT <redacted>\n")
+}
+
+func TestLogHistoryKeepsAnEntryAtTheWindowStart(t *testing.T) {
+	atStart := "2026-10-27T08:45:00.000000Z 7 [Warning] [MY-010055] [Server] IP address could not be resolved\n"
+
+	text := historyFor(t, entryBeforeWindow+atStart+accessDenied)
+
+	assert.Equal(t, "2", blockHeaderValue(t, text, 0, "matched"))
+	assert.Contains(t, text, atStart)
+}
+
+func TestLogHistoryEndsAMonitorReportTheServerStoppedWriting(t *testing.T) {
+	unfinished := "=====================================\n" +
+		"2026-10-27 08:51:00 0x7f2a INNODB MONITOR OUTPUT\n" +
+		"=====================================\n" +
+		"---TRANSACTION 1886, ACTIVE 3 sec\n"
+	crash := "2026-10-27T08:52:30Z UTC - mysqld got signal 11 ;\n" +
+		"Query (7fff74038c48): UPDATE yc_app.notes SET body = 'crash-test-value'  WHERE id = 1\n"
+	restart := "2026-10-27T08:54:00.000000Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.4.13) starting as process 1\n"
+	later := "2026-10-27T08:58:00.000000Z 0 [ERROR] [MY-012592] [InnoDB] Operating system error number 28 in a file operation.\n"
+
+	text := historyFor(t, accessDenied+unfinished+crash+restart+later)
+
+	assert.Equal(t, "1", blockHeaderValue(t, text, 0, "monitor_reports_omitted"))
+	assert.Equal(t, "4", blockHeaderValue(t, text, 0, "matched"), "the entries after the report are kept")
+	assert.Contains(t, text, "\n2026-10-27T08:52:30Z UTC - mysqld got signal 11 ;\n")
+	assert.Contains(t, text, restart+later)
+	assert.NotContains(t, text, "crash-test-value")
+
+	interleaved := strings.Replace(monitorReport, "---TRANSACTION", strings.TrimSuffix(accessDenied, "\n")+"\n---TRANSACTION", 1)
+
+	text = historyFor(t, interleaved)
+
+	assert.Contains(t, text, "Access denied for user '<redacted>'", "another thread's entry inside a report")
+	assert.NotContains(t, text, "hist-monitor-quoted")
+	assert.NotContains(t, text, "778899")
+}
+
+func TestLogHistoryReplacesMariaDBsEntriesAfterADeadlockDump(t *testing.T) {
+	mariaDB := "TRANSACTION 30, ACTIVE 5 sec starting index read\n" +
+		"MariaDB thread id 4, OS thread handle 140, query id 33 localhost root Updating\n" +
+		"UPDATE t SET v = 4532015112830366 WHERE id = 778899\n" +
+		"*** WE ROLL BACK TRANSACTION (2)\n" +
+		"2026-10-27  8:52:00 15 [Warning] Access denied for user 'hist_nouser'@'192.0.2.10' (using password: YES)\n" +
+		"2026-10-27  8:52:01 16 [Note] Unsafe statement written to the binary log. Statement: " +
+		"DELETE FROM t WHERE holder = 'hist-holder'\n"
+
+	text := historyFor(t, mariaDB)
+
+	assert.Contains(t, text, "*** WE ROLL BACK TRANSACTION (2)\n<redacted>\n<redacted>\n")
+	assertNoPlantedValue(t, text, historyPlanted)
+}
+
+func TestLogHistoryReadsTheEarlierFileOnlyWhereItIsAnotherFile(t *testing.T) {
+	path, q := historyLog(t, accessDenied)
+	require.NoError(t, os.Link(path, path+".1"))
+
+	text := readHistory(t, newLogHistory(historyIncident), q)
+
+	assert.Equal(t, 1, strings.Count(text, "Access denied"), "a file renamed since it was opened is read once")
+	assert.Equal(t, notReachedNoEarlierFile, blockHeaderValue(t, text, 0, "window_start_reached_reason"))
+}
+
+func TestLogHistorySaysTheScanCouldNotReadTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "error.log")
+	require.NoError(t, os.WriteFile(path, []byte(entryBeforeWindow+accessDenied), 0o600))
+
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+
+	r := newLogHistory(historyIncident).newReader(historyWindow{start: historyIncident.Add(-historyBeforeIncident)})
+	f := r.scanFile(file, path, int64(len(entryBeforeWindow+accessDenied)))
+
+	assert.Equal(t, notReachedReadError, f.notReached)
+	assert.Equal(t, 1, f.readErrors)
+	assert.Empty(t, f.entries)
+}
+
+func TestLogHistoryCountsAnEntryItCouldNotRead(t *testing.T) {
+	path, q := historyLog(t, accessDenied+unsafeStatementEntry)
+
+	h := newLogHistory(historyIncident)
+
+	var out bytes.Buffer
+
+	require.NoError(t, h.Sample(context.Background(), q, &out, testSample(1, 1)))
+	h.start.file.Close()
+
+	file, err := os.Open(path)
+	require.NoError(t, err)
+
+	r := newLogHistory(historyIncident).newReader(historyWindow{start: historyIncident.Add(-historyBeforeIncident)})
+	f := r.scanFile(file, path, int64(len(accessDenied+unsafeStatementEntry)))
+	require.Len(t, f.entries, 2)
+	require.NoError(t, file.Close())
+
+	r.collect([]*historyFile{f})
+
+	assert.Equal(t, 2, f.readErrors, "each entry the forward read could not read")
+}
+
+func TestLogHistoryReadsALogWithWindowsLineBreaks(t *testing.T) {
+	text := historyFor(t, strings.ReplaceAll(accessDenied+pageDump, "\n", "\r\n"))
+
+	assert.Contains(t, text, "InnoDB: End of page dump\nInnoDB: Page may be an index page where index id is 162\n")
+	assert.Equal(t, "1", blockHeaderValue(t, text, 0, "untimed_lines_replaced"))
+	assertNoPlantedValue(t, text, historyPlanted)
+}
+
+func TestLogHistoryReplacesALineLikeADeadlockDumpInsideACrashReport(t *testing.T) {
+	crash := "2026-10-27T08:52:30Z UTC - mysqld got signal 11 ;\n" +
+		"Query (7fff74038c48): UPDATE yc_app.notes SET body = 'a\n" +
+		"TRANSACTION 5, ACTIVE crash-test-value 4532015112830366'\n"
+
+	text := historyFor(t, accessDenied+crash)
+
+	assert.Contains(t, text, "\n<redacted>\n")
+	assertNoPlantedValue(t, text, historyPlanted)
+}
+
+func TestLogHistoryKeepsTheEntriesItMayWriteFromALogOfMoreThanItMayKeep(t *testing.T) {
+	_, q := historyLog(t, strings.Repeat(accessDenied, 25)+signalEntry)
+
+	h := newLogHistory(historyIncident)
+	h.maxEntries = 4
+
+	text := readHistory(t, h, q)
+
+	assert.Equal(t, "4", blockHeaderValue(t, text, 0, "matched"))
+	assert.Equal(t, "22", blockHeaderValue(t, text, 0, "lines_dropped"))
+	assert.Contains(t, text, signalEntry)
 }
 
 func TestLogHistoryRedactsTheCrashReportARestartedServerWritesAgain(t *testing.T) {
@@ -511,6 +651,47 @@ func TestDeadlocksReadOnFromWhereTheHistoryEnded(t *testing.T) {
 	assert.NotContains(t, tail, "TRANSACTION 2582", "a report the history wrote is not copied again")
 }
 
+func TestDeadlocksReadOnFromTheHistoryInTheirFirstSample(t *testing.T) {
+	r := readHistoryForTail(t, accessDenied)
+
+	appendLog(t, r.path, verbosity2Report)
+
+	var out bytes.Buffer
+
+	require.NoError(t, r.tail.Sample(context.Background(), r.server, &out, testSample(1, 2)))
+
+	assert.Contains(t, out.String(), "from_offset="+strconv.Itoa(len(accessDenied))+" ")
+	assert.Contains(t, out.String(), "TRANSACTION 2575")
+
+	require.NoError(t, r.tail.WriteClosing(&out, testSample(2, 2)))
+}
+
+func TestDeadlocksReadTheLineTheHistoryLeftUnfinished(t *testing.T) {
+	opening, rest, _ := strings.Cut(historyDeadlockReport, "dumping detailed")
+
+	r := readHistoryForTail(t, accessDenied+opening)
+
+	appendLog(t, r.path, "dumping detailed"+rest)
+
+	tail := r.sampleTail(t)
+
+	assert.NotContains(t, r.history, "deadlock detected")
+	assert.Contains(t, tail, opening+"dumping detailed information.\n")
+	assert.Contains(t, tail, "TRANSACTION 2582")
+}
+
+func TestDeadlocksReadALogTruncatedAfterTheHistoryFromItsStart(t *testing.T) {
+	r := readHistoryForTail(t, accessDenied+unsafeStatementEntry)
+
+	// Emptied and written again past where the history ended, with other first bytes.
+	require.NoError(t, os.WriteFile(r.path, []byte(signalEntry+signalEntry+signalEntry+verbosity3Report), 0o600))
+
+	tail := r.sampleTail(t)
+
+	assert.Contains(t, tail, "rotated=true")
+	assert.Contains(t, tail, "TRANSACTION 2582")
+}
+
 func TestDeadlocksReadEachReportOnceAcrossARotationAfterTheHistory(t *testing.T) {
 	r := readHistoryForTail(t, accessDenied)
 
@@ -544,9 +725,10 @@ func TestLogHistoryLeavesNoValueFromTheMeasuredLogs(t *testing.T) {
 		"hist-repl-value", "hist-bulk", "hist_nouser", "hist_nodb", "4532015112830366", "778899", "20261211"}
 
 	for name, counts := range map[string]string{
-		"8.4.13-history-v3.log":      "monitor_reports_omitted=1 untimed_lines_replaced=2 matched=129",
-		"8.0.27-history-v2.log":      "monitor_reports_omitted=2 untimed_lines_replaced=1 matched=28",
-		"8.4.13-history-replica.log": "matched=13",
+		"8.4.13-history-v3.log":         "monitor_reports_omitted=1 untimed_lines_replaced=2 matched=129",
+		"8.0.27-history-v2.log":         "monitor_reports_omitted=2 untimed_lines_replaced=1 matched=28",
+		"8.4.13-history-replica.log":    "matched=13",
+		"8.4.13-history-v2-restart.log": "untimed_lines_replaced= matched=53",
 	} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("testdata", "logshapes", name))

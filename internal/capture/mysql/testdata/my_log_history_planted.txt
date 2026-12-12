@@ -1,4 +1,4 @@
-# engine=mysql source=my_log_history v=1 format=text scope=cluster db=orders_db sample=1 log_path=/var/lib/mysql/error.log log_access=direct window_start=2026-10-27T08:45:00.000Z window_end=2026-10-27T09:00:00.003Z from_offset=122 to_offset=3232 monitor_reports_omitted=1 untimed_lines_replaced=1 matched=12 redacted=13 bytes=2649 ts=2026-10-27T09:00:00.000Z
+# engine=mysql source=my_log_history v=1 format=text scope=cluster db=orders_db sample=1 log_path=/var/lib/mysql/error.log log_access=direct window_start=2026-10-27T08:45:00.000Z window_end=2026-10-27T09:00:00.003Z from_offset=122 to_offset=3338 monitor_reports_omitted=1 untimed_lines_replaced=1 matched=13 redacted=13 bytes=2755 ts=2026-10-27T09:00:00.000Z
 2026-10-27T08:50:00.000000Z 15 [Note] [MY-010926] [Server] Access denied for user '<redacted>' (using password: YES)
 2026-10-27T08:50:01.000000Z 19 [Warning] [MY-010908] [Server] Unsafe statement written to the binary log using statement format since BINLOG_FORMAT = STATEMENT. The statement is unsafe because it uses a LIMIT clause. Statement: DELETE FROM histdb.acct WHERE holder = '<redacted>' AND v > <redacted> LIMIT <redacted>
 2026-10-27T08:50:02.000000Z 6 [Note] [MY-010454] [Server] A temporary password is generated for root@localhost: <redacted>
@@ -23,10 +23,11 @@ Status: NOT_KILLED
 
 The manual page at http://dev.mysql.com/doc/mysql/en/crashing.html contains
 information that should help you find out what is causing the crash.
-2026-10-27T08:54:00.000000Z 0 [System] [MY-013951] [Server] 2026-10-27T08:52:30Z UTC - mysqld got signal 11 ;
-2026-10-27T08:54:00.000001Z 0 [System] [MY-013951] [Server] Query (7fff74038c48): UPDATE yc_app.notes SET body = '<redacted>'  WHERE id = <redacted>
-2026-10-27T08:54:00.000002Z 0 [System] [MY-013951] [Server] <redacted>
-2026-10-27T08:54:00.000003Z 0 [System] [MY-013951] [Server] A backtrace was processed and added to the main error-log in the directory of the data files.
+2026-10-27T08:52:30.000000Z 0 [System] [MY-013951] [Server] 2026-10-27T08:52:30Z UTC - mysqld got signal 11 ;
+2026-10-27T08:52:30.000001Z 0 [System] [MY-013951] [Server] Query (7fff74038c48): UPDATE yc_app.notes SET body = '<redacted>'  WHERE id = <redacted>
+2026-10-27T08:52:30.000002Z 0 [System] [MY-013951] [Server] <redacted>
+2026-10-27T08:54:00.000000Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.4.13) starting as process 1
+2026-10-27T08:54:00.000001Z 0 [System] [MY-013951] [Server] A backtrace was processed and added to the main error-log in the appropriate format.
 2026-10-27T08:53:00.000000Z 0 [ERROR] [MY-011906] [InnoDB] Database page corruption on disk or a failed file read of page [page id: space=6, page number=4]. You may have to recover from a backup.
 2026-10-27T08:53:00.000001Z 0 [Note] [MY-011876] [InnoDB] Page dump in ascii and hex (16384 bytes):
 <redacted>

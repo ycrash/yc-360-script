@@ -567,16 +567,22 @@ for the run that made them.
   (`innodb_status_output` on for 20s), a deadlock, a crash during a statement
   and the restart after it, and a page corruption; and a replica at verbosity 3
   whose applier fails on a duplicate key. Each is one or two stretches of its
-  source log's lines, joined; nothing within them is changed. On a restart, 8.0.46, 8.4.13 and 9.7.4 write the report the crash
-  left into the log again, one `[System] [MY-013951]` entry per line, the
-  `Query (` line with its values included (`8.4.13-history-v3.log`); 8.0.27 does
-  not. At verbosity 2 a deadlock dump with no time can follow a monitor report's
-  closing rule directly (`8.0.27-history-v2.log`). The planted values are
+  source log's lines, joined; nothing within them is changed. At verbosity 2 a
+  deadlock dump with no time can follow a monitor report's closing rule
+  directly (`8.0.27-history-v2.log`). The planted values are
   `hist-*` strings and 4532015112830366, 778899 and 20261211;
   `TestLogHistoryLeavesNoValueFromTheMeasuredLogs` checks none is written,
   as text or as hex, but an event's `SIGNAL` text.
+- `8.4.13-history-v2-restart.log` - the same events on 8.4.13 at verbosity 2,
+  from a deadlock dump (no note before it, and none after: it ends with an
+  empty line) to the restart after the crash that follows it. On a restart the
+  server writes the report the crash left into the log again, one `[System]
+  [MY-013951]` entry per line under the crash's time, the `Query (` line with
+  its values included, and then, after its first line, a note that ends `added
+  to the main error-log in the appropriate format.` Seen in the runs of 8.0.46,
+  8.4.13 and 9.7.4 at verbosity 2 and of 9.7.4 at 3; never on 8.0.27.
 
-The last ten were measured in throwaway containers, the first six on
+The last eleven were measured in throwaway containers, the first six on
 2026-12-11, the rest on 2026-12-12.
 
 ## Goldens
