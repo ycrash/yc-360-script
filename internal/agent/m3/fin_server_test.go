@@ -433,16 +433,7 @@ func testCycleRunsDuringTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T, e
 
 	waitForFullCaptureToEnd(t, app.database)
 
-	var samples []string
-
-	for _, r := range srv.Requests() {
-		if r.DT == e.dataType {
-			body, err := r.Body()
-			require.NoError(t, err)
-			samples = append(samples, string(body))
-		}
-	}
-
+	samples := sampleBodies(t, srv, e.dataType)
 	require.Len(t, samples, 2, "both cycles send their sample")
 	assert.Equal(t, "true", sampleRow(t, samples[1], "deep_capture_running"))
 	assert.Equal(t, map[string]int{"": 2}, uploadsTo(srv, fakeserver.M3Fin))
@@ -450,7 +441,8 @@ func testCycleRunsDuringTheFullCaptureAndIgnoresAnotherCaptureDB(t *testing.T, e
 	e.assertFullCaptureUploads(t, srv)
 	assert.Equal(t, map[string]int{"": 1}, uploadsTo(srv, fakeserver.Fin), "one full capture")
 	assert.Equal(t, []string{`warn: Ignored the server's action "capture-db orders-primary": a full capture of ` +
-		`this database has been running since ` + common.FormatAgentTimestamp(started) + `.`}, messagesContaining(logs(), "Ignored the server's action"))
+		`this database has been running since ` + common.FormatAgentTimestamp(started) + `.`},
+		messagesContaining(logs(), "Ignored the server's action"))
 	assert.Empty(t, srv.Violations())
 }
 
@@ -485,16 +477,7 @@ func testSampleSaysWhetherAFullCaptureIsRunning(t *testing.T, e engineCase) {
 
 	require.NoError(t, app.RunSingle())
 
-	var samples []string
-
-	for _, r := range srv.Requests() {
-		if r.DT == e.dataType {
-			body, err := r.Body()
-			require.NoError(t, err)
-			samples = append(samples, string(body))
-		}
-	}
-
+	samples := sampleBodies(t, srv, e.dataType)
 	require.Len(t, samples, 3)
 
 	assert.Equal(t, "false", sampleRow(t, samples[0], "deep_capture_running"), "asked for at the end of the first cycle")
@@ -515,6 +498,25 @@ func testSampleSaysWhetherAFullCaptureIsRunning(t *testing.T, e engineCase) {
 	assert.Empty(t, held.started, "one full capture")
 	assert.Equal(t, map[string]int{"": 3}, uploadsTo(srv, fakeserver.M3Fin), "every cycle sends its closing call")
 	assert.Empty(t, srv.Violations())
+}
+
+// sampleBodies returns the bodies of the samples srv received under dataType, in the
+// order they arrived.
+func sampleBodies(t *testing.T, srv *fakeserver.Server, dataType string) []string {
+	t.Helper()
+
+	var bodies []string
+
+	for _, r := range srv.Requests() {
+		if r.DT == dataType {
+			body, err := r.Body()
+			require.NoError(t, err)
+
+			bodies = append(bodies, string(body))
+		}
+	}
+
+	return bodies
 }
 
 // sampleRow returns the value of key's row in a sample's key,value blocks.

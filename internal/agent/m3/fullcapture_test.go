@@ -148,11 +148,11 @@ func TestProcessFinResponseStartsNoFullCaptureOnceStopped(t *testing.T) {
 		"started, since the agent is stopping."}, messagesContaining(logs(), "asked for a full capture"))
 }
 
-func TestProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t *testing.T) {
-	runForEachEngine(t, testProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags)
+func TestProcessFinResponseTagsTheFullCaptureWithTheConfiguredReplyAndEngineTags(t *testing.T) {
+	runForEachEngine(t, testProcessFinResponseTagsTheFullCaptureWithTheConfiguredReplyAndEngineTags)
 }
 
-func testProcessFinResponseTagsTheFullCaptureWithTheConfiguredAndTheReplyTags(t *testing.T, e engineCase) {
+func testProcessFinResponseTagsTheFullCaptureWithTheConfiguredReplyAndEngineTags(t *testing.T, e engineCase) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
 	e.monitor(t, srv)
 	setOneSecondFullCapture(t, e.target())
