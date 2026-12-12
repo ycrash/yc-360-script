@@ -24,6 +24,7 @@ import (
 	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/capture/java"
+	"yc-agent/internal/capture/mysql"
 	"yc-agent/internal/capture/postgres"
 	runtimedetect "yc-agent/internal/capture/runtime"
 	"yc-agent/internal/config"
@@ -84,9 +85,10 @@ type CaptureOptions struct {
 	SkipPostgres bool
 	SkipMySQL    bool
 
-	// PostgresLastKnown is what the M3 cycles that start the capture last read of the
-	// database, used where the capture cannot read it itself.
+	// PostgresLastKnown and MySQLLastKnown are what the M3 cycles that start the capture
+	// last read of the database, used where the capture cannot read it itself.
 	PostgresLastKnown postgres.LastKnown
+	MySQLLastKnown    mysql.LastKnown
 
 	// Incident is when the server dated the incident a capture-db asked about, which
 	// the database capture's log history ends 15 minutes after; zero writes none.
@@ -697,7 +699,11 @@ Ignored errors: %v
 	// The same switch for engine: mysql; a db: block names one engine.
 	var myCapture chan capture.Result
 	if my := config.GlobalConfig.MySQL; my.IsConfigured() && !opt.SkipMySQL {
-		myCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.MySQLCapture{Target: my, RunCtx: stopping}))
+		myCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.MySQLCapture{
+			Target:    my,
+			RunCtx:    stopping,
+			LastKnown: opt.MySQLLastKnown,
+		}))
 	}
 
 	useGlobalConfigAppLogs := false

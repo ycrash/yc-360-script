@@ -73,6 +73,10 @@ type MySQLCapture struct {
 	// RunCtx ends the window early, like Kill but also before Run starts. nil never ends.
 	RunCtx context.Context
 
+	// LastKnown is what the M3 cycles that started the capture last read of the
+	// database, used where the capture cannot read it itself; zero for any other capture.
+	LastKnown mysql.LastKnown
+
 	// mu guards cancel, set by Run and read by Kill from another goroutine.
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -125,15 +129,21 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 		mysql.Collectors(metadata, c.Target.Explain, fast, normal, expensive), "")
 	window.Dir = cctx.Dir
 
-	results := window.Run(ctx)
+	// Logged once dialled, before a host capture a refused my_metadata may start.
+	window.AfterDial = func(results []mysql.ArtifactResult) {
+		logConnectFailures("MySQL", results, func(err error) dbcore.ConnectFailure {
+			return mysql.DescribeConnectFailure(err, target)
+		})
+	}
 
-	logConnectFailures("MySQL", results, func(err error) dbcore.ConnectFailure {
-		return mysql.DescribeConnectFailure(err, target)
-	})
+	mysql.SetLastKnown(window.Collectors, c.LastKnown)
+
+	results := window.Run(ctx)
 
 	collected := metadata.ResolveHostDecision()
 
-	// Never reached the server: only the operator's declaration allows host capture.
+	// Host capture did not start in the window: the decision skips it, which is logged
+	// here, after any refused connection, or the run stopped before deciding.
 	if !hostStarted {
 		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
 	}
@@ -211,17 +221,27 @@ func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext
 		return nil
 	}
 
-	logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
-		m.AgentOnDBHostBy, window)
+	if m.AgentOnDBHostBy == dbcore.OnDBHostByCarried {
+		logger.Log("This run could not check which machine runs the database; the M3 cycles last found it is "+
+			"this one, so host data is captured over the %s window.", window)
+	} else {
+		logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
+			m.AgentOnDBHostBy, window)
+	}
 
-	return runHostCollectors(ctx, cctx, c.Endpoint(), window)
+	return startHostCollectors(ctx, cctx, c.Endpoint(), window)
 }
 
 // logHostCaptureSkipped states the skip and, where one exists, the deployment change
 // that would allow host capture.
 func (c *MySQLCapture) logHostCaptureSkipped(m mysql.Metadata, connected bool) {
-	logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
-		"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
+	if m.AgentOnDBHostBy == dbcore.OnDBHostByCarried {
+		logger.Log("Host capture skipped: this run could not check which machine runs the database, and the M3 "+
+			"cycles last found it runs on another machine (reason=%s).", m.AgentOnDBHostReason)
+	} else {
+		logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
+			"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
+	}
 
 	hint := mysql.HostCaptureHint(m.AgentOnDBHostReason)
 	if connected {

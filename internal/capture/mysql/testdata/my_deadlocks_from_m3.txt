@@ -1,0 +1,12 @@
+# engine=mysql source=my_deadlocks v=1 format=text scope=cluster db= status=started window=30s schedule=every interval=10s samples_expected=3 ts=2026-10-30T09:00:00.000Z
+# engine=mysql source=my_deadlocks v=1 format=text scope=cluster db= sample=1 innodb_print_all_deadlocks= log_error_verbosity= fallback="my_buffer_pool.txt:LATEST DETECTED DEADLOCK" log_path=/var/lib/mysql/error.log log_access=direct from_offset=106 to_offset=106 matched=0 redacted=0 bytes=0 ts=2026-10-30T09:00:00.000Z
+# engine=mysql source=my_deadlocks v=1 format=text scope=cluster db= sample=2 innodb_print_all_deadlocks= log_error_verbosity= fallback="my_buffer_pool.txt:LATEST DETECTED DEADLOCK" from_offset=106 to_offset=577 matched=1 redacted=2 bytes=489 ts=2026-10-30T09:00:10.000Z
+2026-10-27T13:29:48.410257Z 0 [Note] [MY-012468] [InnoDB] Transactions deadlock detected, dumping detailed information.
+2026-10-27T13:29:48.411828Z 0 [Note] [MY-012469] [InnoDB]  *** (1) TRANSACTION:
+TRANSACTION 2582, ACTIVE 3 sec starting index read
+MySQL thread id 793, OS thread handle 2814, query id 1586 127.0.0.1 root updating
+UPDATE yc_app.orders SET status='<redacted>' WHERE id=<redacted>
+2026-10-27T13:29:48.440892Z 0 [Note] [MY-012469] [InnoDB] *** WE ROLL BACK TRANSACTION (1)
+# engine=mysql source=my_deadlocks v=1 format=text scope=cluster db= sample=3 innodb_print_all_deadlocks= log_error_verbosity= fallback="my_buffer_pool.txt:LATEST DETECTED DEADLOCK" from_offset=577 to_offset=683 matched=0 redacted=0 bytes=0 ts=2026-10-30T09:00:20.000Z
+# engine=mysql source=my_deadlocks v=1 format=text scope=cluster db= drain=true innodb_print_all_deadlocks= log_error_verbosity= fallback="my_buffer_pool.txt:LATEST DETECTED DEADLOCK" from_offset=683 to_offset=683 matched=0 redacted=0 bytes=0 ts=2026-10-30T09:00:30.000Z
+# engine=mysql source=my_deadlocks v=1 format=text scope=cluster db= status=connect_failed samples_expected=3 samples_written=3 samples_skipped=0 connect_error=too_many_connections ts=2026-10-30T09:00:30.000Z

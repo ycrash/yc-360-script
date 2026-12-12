@@ -10,6 +10,7 @@ import (
 	"yc-agent/internal/agent/common"
 	"yc-agent/internal/agent/ondemand"
 	"yc-agent/internal/capture/dbcore"
+	"yc-agent/internal/capture/mysql"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
@@ -300,17 +301,18 @@ func TestAPostgreSQLInstallationGivesTheFullCaptureWhatItsSamplerLastRead(t *tes
 	assert.Equal(t, sampler.LastKnown(), opts.PostgresLastKnown)
 }
 
-func TestProcessFinResponseOfAMySQLInstallationLeavesPostgresLastKnownEmpty(t *testing.T) {
-	useStoragePath(t, t.TempDir())
-
+func TestAMySQLInstallationGivesTheFullCaptureWhatItsSamplerLastRead(t *testing.T) {
 	d := newMySQLDatabase(&config.MySQL{DBTarget: config.DBTarget{ID: cycleTargetID}}, time.Minute)
-	held := holdFullCaptures(t, d)
 
-	require.NoError(t, d.processFinResponse([]byte(`{"actions":["capture-db orders-primary"]}`), time.Now()))
+	sampler, ok := d.sampler.(*mysql.Sampler)
+	require.True(t, ok)
+	require.NotNil(t, d.setLastKnown)
 
-	opts := waitFor(t, held.started)
+	var opts ondemand.CaptureOptions
+	d.setLastKnown(&opts)
+
+	assert.Equal(t, sampler.LastKnown(), opts.MySQLLastKnown)
 	assert.Zero(t, opts.PostgresLastKnown)
-	assert.True(t, opts.CreateDir)
 }
 
 func TestProcessFinResponseIgnoresACaptureDBWhileTheFullCaptureRuns(t *testing.T) {

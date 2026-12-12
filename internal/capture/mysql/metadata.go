@@ -199,7 +199,7 @@ func configuredTargetFields(m Metadata) []dbcore.Field {
 
 // serverFields is every connected row, written whether or not its read succeeded.
 func serverFields(m Metadata) []dbcore.Field {
-	return []dbcore.Field{
+	fields := []dbcore.Field{
 		{Key: "version", Value: m.Version},
 		{Key: "version_comment", Value: m.VersionComment},
 		{Key: "mysql_variant", Value: m.MySQLVariant},
@@ -258,7 +258,39 @@ func serverFields(m Metadata) []dbcore.Field {
 		{Key: "innodb_tables", Value: m.InnodbTables},
 		{Key: "innodb_tables_share", Value: m.InnodbTablesShare},
 		{Key: "other_engines", Value: m.OtherEngines},
+	}
 
+	fields = append(fields, sameHostFields(m)...)
+
+	return append(fields,
+		dbcore.Field{Key: "server_facts_error", Value: m.ServerFactsError},
+		dbcore.Field{Key: "settings_error", Value: m.SettingsError},
+		dbcore.Field{Key: "uptime_error", Value: m.UptimeError},
+		dbcore.Field{Key: "capabilities_error", Value: m.CapabilitiesError},
+		dbcore.Field{Key: "privileges_error", Value: m.PrivilegesError},
+		dbcore.Field{Key: "table_engines_error", Value: m.TableEnginesError},
+		dbcore.Field{Key: "connect_ms", Value: m.ConnectMS},
+	)
+}
+
+// agentFields are the server block's error log and same-host rows, in its order: those
+// known without the server, written in its place where the connection was refused.
+func agentFields(m Metadata) []dbcore.Field {
+	return append([]dbcore.Field{
+		{Key: "datadir", Value: m.Datadir},
+		{Key: "log_error", Value: m.LogError},
+		{Key: "log_error_services", Value: m.LogErrorServices},
+		{Key: "log_error_resolved", Value: m.LogErrorResolved},
+		{Key: "log_access", Value: m.LogAccess},
+		{Key: "log_access_reason", Value: m.LogAccessReason},
+		{Key: "log_open_error", Value: m.LogOpenError},
+		{Key: "has_mysql_error_log_access", Value: strconv.FormatBool(m.LogAccess == LogAccessDirect)},
+	}, sameHostFields(m)...)
+}
+
+// sameHostFields are the rows of the same-host decision.
+func sameHostFields(m Metadata) []dbcore.Field {
+	return []dbcore.Field{
 		{Key: "agent_on_db_host", Value: m.AgentOnDBHost},
 		{Key: "agent_on_db_host_by", Value: m.AgentOnDBHostBy},
 		{Key: "agent_on_db_host_evidence", Value: m.AgentOnDBHostEvidence},
@@ -267,14 +299,6 @@ func serverFields(m Metadata) []dbcore.Field {
 
 		// host_artifacts as a true|false flag.
 		{Key: "host_metrics_available", Value: strconv.FormatBool(m.HostArtifacts == dbcore.HostArtifactsCaptured)},
-
-		{Key: "server_facts_error", Value: m.ServerFactsError},
-		{Key: "settings_error", Value: m.SettingsError},
-		{Key: "uptime_error", Value: m.UptimeError},
-		{Key: "capabilities_error", Value: m.CapabilitiesError},
-		{Key: "privileges_error", Value: m.PrivilegesError},
-		{Key: "table_engines_error", Value: m.TableEnginesError},
-		{Key: "connect_ms", Value: m.ConnectMS},
 	}
 }
 
@@ -286,6 +310,7 @@ type MetadataCollector struct {
 	agentNow     time.Time
 
 	declaredOnDBHost bool
+	lastKnown        LastKnown
 	afterCollect     func(Metadata)
 
 	// inspect is the same-host probe's process table; nil is the real one.
@@ -343,8 +368,14 @@ func targetMetadata(t Target, agentNow time.Time) Metadata {
 // DeclareOnDBHost records mysql.agentOnDbHost; it only turns unknown into yes.
 func (m *MetadataCollector) DeclareOnDBHost(declared bool) { m.declaredOnDBHost = declared }
 
-// AfterCollect sets fn to run after the server block is written, on the window's
-// goroutine, so it must return promptly.
+// SetLastKnown records what the M3 cycles last read: the same-host answer, used where
+// this run's check reaches none, and the error log's settings, written where the
+// connection was refused.
+func (m *MetadataCollector) SetLastKnown(k LastKnown) { m.lastKnown = k }
+
+// AfterCollect sets fn to run once host_artifacts is decided inside the window: after the
+// server block, or after a refused dial where host data is captured. It runs on the
+// window's goroutine, so it must return promptly.
 func (m *MetadataCollector) AfterCollect(fn func(Metadata)) { m.afterCollect = fn }
 
 // String and GoString redact the password through Target's own.
@@ -397,11 +428,31 @@ func (m *MetadataCollector) Sample(ctx context.Context, q Querier, w io.Writer, 
 	return err
 }
 
+// WriteUnconnected writes, in place of the server block, the error log's location and
+// the host decision as far as they are known without the server, then runs
+// AfterCollect's function where host data is captured.
+func (m *MetadataCollector) WriteUnconnected(w io.Writer, s SampleContext) error {
+	collectKnownLog(&m.collected, m.lastKnown.errorLog)
+	collected := m.ResolveHostDecision()
+
+	err := writeMetadataBlock(w, "my_metadata_agent", location(s), agentFields(collected), s.At)
+
+	// After the block, so a failed write cannot also lose the host capture.
+	if collected.HostArtifacts == dbcore.HostArtifactsCaptured && m.afterCollect != nil {
+		m.afterCollect(collected)
+	}
+
+	return err
+}
+
 // Collected is what the run knows; just the target if it never connected.
 func (m *MetadataCollector) Collected() Metadata { return m.collected }
 
-// ResolveHostDecision applies the declaration and settles host_artifacts. Idempotent.
+// ResolveHostDecision applies the M3 cycles' last answer and the declaration, and settles
+// host_artifacts. Idempotent.
 func (m *MetadataCollector) ResolveHostDecision() Metadata {
+	applyCarriedAnswer(&m.collected, m.lastKnown.SameHost)
+
 	if m.declaredOnDBHost {
 		switch m.collected.AgentOnDBHost {
 		case dbcore.OnDBHostUnknown:
@@ -409,7 +460,8 @@ func (m *MetadataCollector) ResolveHostDecision() Metadata {
 			m.collected.AgentOnDBHostBy = hostConfirmedByConfigured
 
 		case dbcore.OnDBHostNo:
-			m.collected.DeclarationContradicted = true
+			// A carried no is no disagreement: this run measured nothing.
+			m.collected.DeclarationContradicted = m.collected.AgentOnDBHostBy != dbcore.OnDBHostByCarried
 		}
 	}
 
@@ -767,6 +819,40 @@ func collectTableEngines(ctx context.Context, q Querier, s SampleContext, m *Met
 	if total > 0 {
 		m.InnodbTablesShare = strconv.FormatFloat(float64(innodb)/float64(total), 'f', 3, 64)
 	}
+}
+
+// applyCarriedAnswer writes the M3 cycles' last yes or no where this run's check reached
+// no answer (no connection, a failed statement, a timeout); a measured unknown is kept.
+func applyCarriedAnswer(m *Metadata, last dbcore.SameHostAnswer) {
+	if !last.Measured() || m.AgentOnDBHost != dbcore.OnDBHostUnknown {
+		return
+	}
+
+	switch m.AgentOnDBHostReason {
+	case hostReasonNoConnection, hostReasonUptimeUnread, hostReasonProbeTimeout:
+	default:
+		return
+	}
+
+	carried := last.Carried()
+
+	m.AgentOnDBHost = carried.OnDBHost
+	m.AgentOnDBHostBy = carried.By
+	m.AgentOnDBHostEvidence = carried.Evidence
+	m.AgentOnDBHostReason = carried.Reason
+}
+
+// collectKnownLog records the error log from the settings the M3 cycles last read, and
+// whether this process can open it.
+func collectKnownLog(m *Metadata, known errorLogSettings) {
+	if !known.read {
+		return
+	}
+
+	m.LogError, m.Datadir, m.LogErrorServices = known.logError, known.datadir, known.logErrorServices
+	m.settingsRead = true
+
+	collectLogAccess(m)
 }
 
 // collectLogAccess resolves @@log_error and tests whether this process can open it.

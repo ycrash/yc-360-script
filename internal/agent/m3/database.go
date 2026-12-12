@@ -110,7 +110,10 @@ func newMySQLDatabase(my *config.MySQL, interval time.Duration) *database {
 	d.fileName = mysql.M3FileName
 	d.dataType = capture.MySQLM3DataType
 	d.hostCaptureHint = mysql.HostCaptureHint
-	d.sampler = capture.NewMySQLSampler(my, interval, d.fullCaptureStartedAt)
+
+	sampler := capture.NewMySQLSampler(my, interval, d.fullCaptureStartedAt)
+	d.sampler = sampler
+	d.setLastKnown = func(opts *ondemand.CaptureOptions) { opts.MySQLLastKnown = sampler.LastKnown() }
 
 	return d
 }

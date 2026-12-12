@@ -580,6 +580,19 @@ order - and compares each file with its golden. No server is needed.
   replay of each.
 - `my_metadata_connect_failure.txt`, `my_sessions_connect_failure.txt` - a run
   refused a connection slot; every other file's failure is the same envelope.
+  In place of the server block, `my_metadata.txt` has a `my_metadata_agent`
+  block: the server block's error-log and same-host rows, in its order, here
+  `log_access=unknown` with `settings_unread` and `unknown` with
+  `no_connection`.
+- `my_metadata_from_m3.txt` and `my_deadlocks_from_m3.txt` - a full capture an
+  M3 run started, every connection refused, given what the run's cycle read on
+  the database's host: its settings, which name a test log written as
+  `/var/lib/mysql/error.log`, and its measured yes. `my_metadata_agent` has the
+  log's settings, `log_access=direct` and the yes as `agent_on_db_host_by=carried`
+  with no evidence; `my_deadlocks.txt` reads the log at each sample, the
+  server's `innodb_print_all_deadlocks=` and `log_error_verbosity=` empty, and
+  closes `connect_failed` with the samples it wrote. Not replayed from a
+  recording: `lastknown_test.go` writes them from a refused dial.
 - `my_m3_connect_failed.txt` - an M3 sample, one file per cycle, from a cycle
   refused a connection slot (error 1040). The opening line has
   `schedule=periodic`, the cycle's period as `interval=` and

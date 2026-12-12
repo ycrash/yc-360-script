@@ -60,7 +60,7 @@ func newTestLog(t *testing.T) *testLog {
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 
 	settings := &errorLogSettings{}
-	settings.set(path, dir)
+	settings.set(path, dir, "")
 
 	block := &m3LogBlock{settings: settings}
 	t.Cleanup(block.tail.close)
@@ -792,7 +792,7 @@ func TestLogBlockOpensTheNewPathWhenTheSettingsChange(t *testing.T) {
 
 	moved := filepath.Join(filepath.Dir(l.path), "moved.log")
 	require.NoError(t, os.WriteFile(moved, []byte(pageCorruptionLine+"\n"), 0o600))
-	l.block.settings.set(moved, filepath.Dir(moved))
+	l.block.settings.set(moved, filepath.Dir(moved), "")
 
 	header, text := l.read()
 
@@ -808,7 +808,7 @@ func TestLogBlockOpensTheLogAtANewPathWithNoCrashReportOpen(t *testing.T) {
 
 	moved := &testLog{t: t, path: filepath.Join(filepath.Dir(l.path), "moved.log")}
 	require.NoError(t, os.WriteFile(moved.path, nil, 0o600))
-	l.block.settings.set(moved.path, filepath.Dir(moved.path))
+	l.block.settings.set(moved.path, filepath.Dir(moved.path), "")
 	l.read()
 
 	moved.append("Thread pointer: 0x7fff80012a40", pageCorruptionLine)

@@ -27,11 +27,6 @@ const m3MaxLineBytes = 256 << 10
 // lineCutMark ends a line cut at m3MaxLineBytes.
 const lineCutMark = "..."
 
-// logFirstBytes is how many of the log's first bytes the tail keeps: a file truncated and
-// grown back past the tail's position has other first bytes, which its size alone does
-// not show.
-const logFirstBytes = 64
-
 // logReadChunk is the most bytes one read of the file asks for.
 const logReadChunk = 1 << 20
 
@@ -68,17 +63,18 @@ var knownCrashReportLine = regexp.MustCompile(`^(?:` + strings.Join([]string{
 	`Writing a core file`,
 }, "|") + `)$`)
 
-// errorLogSettings are the variables that give the error log's path, as my_metadata_server
-// last read them in the process.
+// errorLogSettings are the variables that give the error log's path, and the sinks the
+// server writes errors to, as my_metadata_server last read them in the process.
 type errorLogSettings struct {
-	logError string
-	datadir  string
-	read     bool
+	logError         string
+	datadir          string
+	logErrorServices string
+	read             bool
 }
 
 // set records the variables a cycle read.
-func (s *errorLogSettings) set(logError, datadir string) {
-	s.logError, s.datadir, s.read = logError, datadir, true
+func (s *errorLogSettings) set(logError, datadir, logErrorServices string) {
+	s.logError, s.datadir, s.logErrorServices, s.read = logError, datadir, logErrorServices, true
 }
 
 // m3LogBlock is the sample's log_error_lines block: the error log's new [ERROR] entries
@@ -309,7 +305,7 @@ func (t *errorLogTail) open(s errorLogSettings) error {
 // file counts the failure.
 func (t *errorLogTail) setFile(file *os.File, offset int64) {
 	t.file, t.offset = file, offset
-	t.firstBytes, _ = t.currentFirstBytes(offset)
+	t.firstBytes, _ = firstBytes(t.file, offset)
 	t.partialLine, t.lineCut, t.inCrashReport = t.partialLine[:0], false, false
 	t.skipRestOfLine = !t.atLineStart()
 }
@@ -380,7 +376,7 @@ func (t *errorLogTail) readFile(r *logReadResult) {
 
 	size := info.Size()
 
-	first, err := t.currentFirstBytes(size)
+	first, err := firstBytes(t.file, size)
 	if err != nil {
 		t.closeAfterReadError(r)
 
@@ -430,19 +426,6 @@ func (t *errorLogTail) closeAfterReadError(r *logReadResult) {
 	r.readErrors++
 	t.dropUnfinished(r, false)
 	t.close()
-}
-
-// currentFirstBytes returns the file's first bytes, at most logFirstBytes and none past
-// size, and those it read before an error.
-func (t *errorLogTail) currentFirstBytes(size int64) ([]byte, error) {
-	first := make([]byte, min(size, logFirstBytes))
-
-	n, err := t.file.ReadAt(first, 0)
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-
-	return first[:n], err
 }
 
 // atLineStart reports whether the tail's position follows a line break or is the file's start.

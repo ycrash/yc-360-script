@@ -42,6 +42,7 @@ const (
 // ("TRANSACTION <id>, ACTIVE"), and back-to-back reports read as one. A crash report's
 // first line and its statement end a report, so the statement is never copied. If the
 // log is unreadable, the fallback is my_buffer_pool.txt's LATEST DETECTED DEADLOCK.
+// Where its connection was refused, it reads the log the M3 cycles' settings name.
 type Deadlocks struct {
 	Interval time.Duration
 
@@ -52,13 +53,25 @@ type Deadlocks struct {
 	verbosity  string
 	file       *os.File
 	offset     int64
+	firstBytes []byte
 	pending    []byte
 	event      []string
 	inEvent    bool
 	announced  bool
 	rotated    bool
 	readErrors int
+
+	// knownSettings are the error log's settings the M3 cycles last read, used only
+	// where the connection was refused.
+	knownSettings errorLogSettings
 }
+
+// SetLastKnown gives the tail the error log's settings the M3 cycles last read.
+func (d *Deadlocks) SetLastKnown(k LastKnown) { d.knownSettings = k.errorLog }
+
+// SamplesWithoutConnection implements dbcore.ConnectionOptional: a tail given the
+// cycles' settings reads the log where its connection could not be opened.
+func (d *Deadlocks) SamplesWithoutConnection() bool { return d.knownSettings.read }
 
 func (d *Deadlocks) Artifact() Artifact {
 	return Artifact{
@@ -72,7 +85,15 @@ func (d *Deadlocks) Artifact() Artifact {
 }
 
 func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s SampleContext) error {
-	if !d.resolved {
+	switch {
+	case q == nil:
+		// No connection: the path the cycles' settings give is tried at each sample
+		// until the file opens, so a log that becomes readable is read.
+		if d.file == nil {
+			d.open(resolveErrorLog(d.knownSettings.logError, d.knownSettings.datadir))
+		}
+
+	case !d.resolved:
 		d.resolve(ctx, q, s)
 	}
 
@@ -120,14 +141,19 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 	d.printAll = values["innodb_print_all_deadlocks"]
 	d.verbosity = values["log_error_verbosity"]
 
-	path, reason := resolveErrorLog(values["log_error"], values["datadir"])
+	d.open(resolveErrorLog(values["log_error"], values["datadir"]))
+}
+
+// open opens the log at path at its end, or records why it cannot: reason where the
+// settings give no path.
+func (d *Deadlocks) open(path, reason string) {
+	d.path = path
+
 	if path == "" {
 		d.reason = reason
 
 		return
 	}
-
-	d.path = path
 
 	file, err := os.Open(path)
 	if err != nil {
@@ -144,8 +170,8 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 		return
 	}
 
-	d.file = file
-	d.offset = info.Size()
+	d.file, d.offset = file, info.Size()
+	d.firstBytes, _ = firstBytes(file, d.offset)
 }
 
 // readNew returns the reports completed since the last read and the offsets read.
@@ -153,6 +179,15 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 func (d *Deadlocks) readNew(drain bool) (events []string, from, to int64) {
 	from = d.offset
 	d.rotated = false
+
+	// A log cut back in place is read again from its start.
+	if d.truncated() {
+		if event, done := d.finish(); done {
+			events = append(events, event)
+		}
+
+		d.offset, d.pending, d.rotated = 0, nil, true
+	}
 
 	// Finish the held file, then follow a rotation from the new file's start.
 	d.readChunk()
@@ -228,7 +263,34 @@ func (d *Deadlocks) readChunk() {
 	d.pending = append(d.pending, chunk...)
 }
 
-// followRotation detects a replaced or truncated log and rewinds to its start,
+// truncated reports whether the held file was cut back since the last read: it is shorter
+// than the position read to, or its first bytes changed, as when it was cut and grew back
+// past that position. It keeps more of the first bytes as the file grows.
+func (d *Deadlocks) truncated() bool {
+	info, err := d.file.Stat()
+	if err != nil {
+		return false
+	}
+
+	first, err := firstBytes(d.file, info.Size())
+	if err != nil {
+		return false
+	}
+
+	if info.Size() < d.offset || !bytes.HasPrefix(first, d.firstBytes) {
+		d.firstBytes = first
+
+		return true
+	}
+
+	if len(first) > len(d.firstBytes) {
+		d.firstBytes = first
+	}
+
+	return false
+}
+
+// followRotation detects a log replaced by a new file and opens that file at its start,
 // dropping the old file's unfinished line.
 func (d *Deadlocks) followRotation() bool {
 	current, err := os.Stat(d.path)
@@ -237,28 +299,17 @@ func (d *Deadlocks) followRotation() bool {
 	}
 
 	held, err := d.file.Stat()
+	if err != nil || os.SameFile(current, held) {
+		return false
+	}
+
+	file, err := os.Open(d.path)
 	if err != nil {
 		return false
 	}
 
-	switch {
-	case !os.SameFile(current, held):
-		file, err := os.Open(d.path)
-		if err != nil {
-			return false
-		}
-
-		d.file.Close()
-		d.file = file
-
-	case held.Size() < d.offset:
-
-	default:
-		return false
-	}
-
-	d.offset = 0
-	d.pending = nil
+	d.file.Close()
+	d.file, d.offset, d.firstBytes, d.pending = file, 0, nil, nil
 
 	return true
 }

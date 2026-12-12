@@ -148,7 +148,10 @@ The server takes its clock and `Uptime` as it begins the statement, so a slow
 answer does not move the start it gives (measured). The check gives no answer,
 `unknown` with `reason=probe_timeout`, where reading this machine's process
 table took longer than 10s. Where host data is not captured, the console says
-why and, where a change would allow it, which.
+why and, where a change would allow it, which. Under `-m3`, the yes or no a
+cycle last measured decides in its place where a cycle, or a full capture the
+server asks for, cannot check, and a carried no is not reported as a
+disagreement (see *A full capture when the server asks for one*).
 
 ## When the agent cannot connect
 
@@ -179,6 +182,15 @@ asks for full authentication first, and the line is the RSA-key one. A username
 that does not exist gets either line, because the server fakes its login with a
 plugin it picks for that name and keeps until it restarts. Enable TLS to see the
 server's answer.
+
+The run still completes, and every `my_*.txt` file closes with
+`status=connect_failed`. In place of the server block, `my_metadata.txt` has a
+`my_metadata_agent` block: the rows of the server block the agent can fill
+without the server, the error log's and the same-host verdict's, which in a
+one-shot capture say there was nothing to go on (`log_access=unknown`,
+`agent_on_db_host=unknown` with `agent_on_db_host_reason=no_connection`). Host
+capture is skipped, unless `agentOnDbHost: true` allows it; it then starts once
+the connections are refused, after the error line, and runs over the window.
 
 ## A database capture is its own run
 
@@ -369,8 +381,25 @@ As for PostgreSQL: the server can answer a cycle's closing call with
 `id`. A `capture-db` that arrives while one runs is ignored, with a console
 line. It opens three connections beside the held connection and the health
 check's, which the user's limit of six leaves room for. Every other action is
-ignored, with a console line. Unlike PostgreSQL's, it takes nothing the cycles
-read, and writes no log history.
+ignored, with a console line. Unlike PostgreSQL's, it writes no log history.
+
+**The full capture takes what the cycles know.** It is started with what the
+cycles last read that it may not be able to read itself, since a full capture
+is usually asked for while something is wrong: the yes or no a cycle last
+measured, and the error log's settings (`log_error`, `datadir` and
+`log_error_services`). Where its own same-host check reaches no answer (no
+connection, the server's clock or `Uptime` not read, or out of time),
+`my_metadata.txt` writes the cycles' answer as `agent_on_db_host_by=carried`,
+with no evidence, and a yes captures host data over the window, as a measured
+one does. A carried no stops host capture, and is not reported as contradicting
+`agentOnDbHost`. Where its connections are refused, the `my_metadata_agent`
+block names the log those settings give and whether the agent can open it, and
+`my_deadlocks.txt` still reads that log, from its end, trying it again at each
+sample until it opens; its blocks leave `innodb_print_all_deadlocks=` and
+`log_error_verbosity=` empty, which only the server can say, and the file closes
+`connect_failed` with the samples it took. A full capture whose connections
+open reads the database as a one-shot capture does: its own check and the log
+the server names decide.
 
 **`-onlyCapture` is ignored under `-m3`,** and one installation monitors each
 database, as for PostgreSQL.
@@ -436,7 +465,10 @@ Read once, at the start:
   `has_process`, `has_replication_client` and `has_performance_schema_select`
   (direct grants; `enabled_roles` lists any active role, whose privileges are
   not listed); the base tables by engine (`innodb_tables_share`, among the
-  tables the role can see); and the same-host verdict.
+  tables the role can see); and the same-host verdict. Where its connection
+  was refused, the `my_metadata_agent` block takes the place of the server's:
+  the error log's settings and location and the same-host verdict, as far as
+  the agent knows them without the server.
 
 At the fast speed:
 
@@ -540,6 +572,11 @@ in `SHOW ENGINE INNODB STATUS`'s LATEST DETECTED DEADLOCK, which
 say so (`fallback=`), whichever of the two is missing. With the setting off and the
 log readable, the log is still read, in case the setting is turned on during
 the window. On Amazon RDS and Aurora the log is not a file the agent can read.
+
+A rotation is followed as soon as another file is at the log's path, and a log
+cut back in place is read again from its start, whether it is now shorter than
+where the last read ended or has grown back past it (its first bytes changed);
+either says `rotated=true`.
 
 The statement a crash report quotes is never copied. When `mysqld` crashes it
 writes a report to the error log: a first line with the time and

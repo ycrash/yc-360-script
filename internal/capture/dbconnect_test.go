@@ -222,7 +222,7 @@ func TestPostgresCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testi
 		"cycles last found it runs on another machine (reason=title_mismatch).", skipped[0].Message)
 }
 
-// countHostCaptures replaces the PostgreSQL capture's host collectors with a stub that
+// countHostCaptures replaces a database capture's host collectors with a stub that
 // counts how often they are started.
 func countHostCaptures(t *testing.T) *int {
 	t.Helper()
@@ -319,9 +319,9 @@ func TestMySQLHostHintAfterAPartialConnectDoesNotSayTheDatabaseIsDown(t *testing
 	}
 }
 
-func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
-	chdirToCaptureDir(t)
-	logs := captureLogOutput(t)
+// unreachableMySQL returns a MySQL target with a window of d on a port nothing listens on.
+func unreachableMySQL(t *testing.T, d time.Duration) *config.MySQL {
+	t.Helper()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -329,8 +329,9 @@ func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
 	port := listener.Addr().(*net.TCPAddr).Port
 	require.NoError(t, listener.Close())
 
-	window := config.Duration(time.Minute)
-	target := &config.MySQL{DBTarget: config.DBTarget{
+	window := config.Duration(d)
+
+	return &config.MySQL{DBTarget: config.DBTarget{
 		ID:              "orders",
 		Host:            "127.0.0.1",
 		Port:            port,
@@ -338,15 +339,94 @@ func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
 		Password:        "s3cr3t-do-not-log",
 		CaptureDuration: &window,
 	}}
+}
 
-	_, err = (&MySQLCapture{Target: target}).Run(CaptureContext{})
+func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
+	chdirToCaptureDir(t)
+	logs := captureLogOutput(t)
+
+	target := unreachableMySQL(t, time.Minute)
+
+	_, err := (&MySQLCapture{Target: target}).Run(CaptureContext{})
 	require.NoError(t, err)
 
 	failures := entriesContaining(logEntries(t, logs), "connection failed")
 	require.Len(t, failures, 1)
 	assert.Equal(t, "error", failures[0].Level)
 	assert.True(t, strings.HasPrefix(failures[0].Message, "MySQL connection failed: nothing is accepting connections at "+
-		"127.0.0.1:"+strconv.Itoa(port)+". Check port and host in the db: block, and that the database is running. "+
+		"127.0.0.1:"+strconv.Itoa(target.Port)+". Check port and host in the db: block, and that the database is running. "+
 		"No database data was captured. Details: "), failures[0].Message)
 	assert.NotContains(t, failures[0].Message, "s3cr3t-do-not-log")
+}
+
+func TestMySQLCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testing.T) {
+	chdirToCaptureDir(t)
+	logs := captureLogOutput(t)
+
+	task := &MySQLCapture{
+		Target: unreachableMySQL(t, time.Second),
+		LastKnown: mysql.LastKnown{SameHost: dbcore.SameHostAnswer{
+			OnDBHost: dbcore.OnDBHostNo, Reason: "no_server_process",
+		}},
+	}
+
+	_, err := task.Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Contains(t, readSampledArtifact(t, MySQLMetadataFileName),
+		"agent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,no_server_process\n"+
+			"host_artifacts,skipped\n")
+
+	skipped := entriesContaining(logEntries(t, logs), "Host capture skipped")
+	require.Len(t, skipped, 1)
+	assert.Equal(t, "Host capture skipped: this run could not check which machine runs the database, and the M3 "+
+		"cycles last found it runs on another machine (reason=no_server_process).", skipped[0].Message)
+}
+
+func TestMySQLCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusal(t *testing.T) {
+	chdirToCaptureDir(t)
+	logs := captureLogOutput(t)
+	started := countHostCaptures(t)
+
+	task := &MySQLCapture{
+		Target: unreachableMySQL(t, time.Second),
+		LastKnown: mysql.LastKnown{SameHost: dbcore.SameHostAnswer{
+			OnDBHost: dbcore.OnDBHostYes, By: "process_start_time",
+		}},
+	}
+
+	_, err := task.Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, *started, "started once, when the connection was refused, and not again after the window")
+	assert.Contains(t, readSampledArtifact(t, MySQLMetadataFileName),
+		"agent_on_db_host,yes\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,\n"+
+			"host_artifacts,captured\n")
+
+	entries := logEntries(t, logs)
+	require.Len(t, entriesContaining(entries, "connection failed"), 1)
+
+	carried := entriesContaining(entries, "could not check which machine runs the database")
+	require.Len(t, carried, 1)
+	assert.Equal(t, "This run could not check which machine runs the database; the M3 cycles last found it is "+
+		"this one, so host data is captured over the 1s window.", carried[0].Message)
+
+	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "could not check"),
+		"the cause comes before what follows from it")
+}
+
+func TestMySQLCaptureStatesTheRefusalBeforeTheHostCaptureTheDeclarationAllows(t *testing.T) {
+	chdirToCaptureDir(t)
+	logs := captureLogOutput(t)
+	started := countHostCaptures(t)
+
+	target := unreachableMySQL(t, time.Second)
+	target.AgentOnDBHost = true
+
+	_, err := (&MySQLCapture{Target: target}).Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, *started)
+	assert.Less(t, strings.Index(logs.String(), "connection failed"),
+		strings.Index(logs.String(), "Confirmed this machine runs the database (configured)"))
 }

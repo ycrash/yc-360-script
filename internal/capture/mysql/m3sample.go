@@ -15,7 +15,12 @@ const m3Source = "my_m3"
 const m3Version = 1
 
 // Sampler writes one MySQL target's M3 sample, a file per cycle (see dbcore.Sampler).
-type Sampler = dbcore.Sampler[Querier, Facts]
+type Sampler struct {
+	*dbcore.Sampler[Querier, Facts]
+
+	sameHost *dbcore.SameHostBlock[Querier, Facts]
+	errorLog *errorLogSettings
+}
 
 // SamplerOptions is what an M3 sampler needs beyond its target.
 type SamplerOptions struct {
@@ -56,7 +61,7 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 	instrumented := &cycleValue[string]{}
 	digests := &m3DigestList{}
 
-	return &Sampler{
+	core := &dbcore.Sampler[Querier, Facts]{
 		Monitor:  newMonitor(t, dial),
 		Source:   m3Source,
 		Version:  m3Version,
@@ -83,4 +88,6 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 			&dbcore.HostVolumesBlock[Querier, Facts]{SameHost: sameHost, Directories: directories},
 		},
 	}
+
+	return &Sampler{Sampler: core, sameHost: sameHost, errorLog: errorLog}
 }

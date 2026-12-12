@@ -61,7 +61,7 @@ func (p *PostgresCapture) startHostCapture(ctx context.Context, cctx CaptureCont
 	return startHostCollectors(ctx, cctx, p.Endpoint(), window)
 }
 
-// startHostCollectors starts a PostgreSQL capture's host collectors; replaced in tests.
+// startHostCollectors starts a database capture's host collectors; replaced in tests.
 var startHostCollectors = runHostCollectors
 
 // runHostCollectors starts the host collectors over the window. The caller must

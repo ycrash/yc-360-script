@@ -121,7 +121,7 @@ func (b m3ServerBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer)
 		b.directories.Set(volumeDirectories(variables))
 
 		values := namedValues(variables)
-		b.errorLog.set(values["log_error"], values["datadir"])
+		b.errorLog.set(values["log_error"], values["datadir"], values["log_error_services"])
 
 	case c.Run.Refused[serverVariablesStatement]:
 		b.directories.Set(nil)

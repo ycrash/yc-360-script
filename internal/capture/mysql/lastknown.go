@@ -1,0 +1,29 @@
+package mysql
+
+import "yc-agent/internal/capture/dbcore"
+
+// LastKnown is what the M3 cycles last read of their database, for a full capture they
+// start to use where it cannot read the database itself. The zero value means nothing is known.
+type LastKnown struct {
+	// SameHost is the last yes or no a cycle measured; its OnDBHost is empty where none was.
+	SameHost dbcore.SameHostAnswer
+
+	// errorLog is the error log's settings as the cycles last read them. The file the
+	// cycles' log block reads is always the one they resolve to.
+	errorLog errorLogSettings
+}
+
+// SetLastKnown gives what the M3 cycles last read to each collector that uses it:
+// my_metadata and the deadlock tail.
+func SetLastKnown(collectors []Collector, k LastKnown) {
+	for _, collector := range collectors {
+		if setter, ok := collector.(interface{ SetLastKnown(k LastKnown) }); ok {
+			setter.SetLastKnown(k)
+		}
+	}
+}
+
+// LastKnown returns what the cycles last read of the database. Call it between cycles.
+func (s *Sampler) LastKnown() LastKnown {
+	return LastKnown{SameHost: s.sameHost.LastMeasured(), errorLog: *s.errorLog}
+}
