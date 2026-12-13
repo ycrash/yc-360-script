@@ -8,6 +8,10 @@ type LastKnown struct {
 	// SameHost is the last yes or no a cycle measured; its OnDBHost is empty where none was.
 	SameHost dbcore.SameHostAnswer
 
+	// sameHostMatch is the last yes a cycle measured, which the full capture's own check
+	// finds again without comparing times.
+	sameHostMatch sameHostMatch
+
 	// logSettings are the error log's settings as the cycles last read them. The cycles' log
 	// block reads the file they name, or a renamed one until a new file is at the path.
 	logSettings errorLogSettings
@@ -34,5 +38,9 @@ func (k LastKnown) LogReadable() bool {
 
 // LastKnown returns what the cycles last read of the database. Call it between cycles.
 func (s *Sampler) LastKnown() LastKnown {
-	return LastKnown{SameHost: s.sameHost.LastMeasured(), logSettings: *s.logSettings}
+	return LastKnown{
+		SameHost:      s.sameHost.LastMeasured(),
+		sameHostMatch: s.sameHostChecker.lastMatch(),
+		logSettings:   *s.logSettings,
+	}
 }

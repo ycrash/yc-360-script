@@ -151,6 +151,8 @@ func TestSamplerLastKnownIsWhatItsCyclesLastRead(t *testing.T) {
 	assert.Equal(t, dbcore.OnDBHostYes, k.SameHost.OnDBHost)
 	assert.Equal(t, hostConfirmedByStartTime, k.SameHost.By,
 		"the answer as measured, which the full capture writes as carried")
+	assert.Equal(t, int32(2817), k.sameHostMatch.pid, "the process behind the yes")
+	assert.Equal(t, hostConfirmedByStartTime, k.sameHostMatch.by)
 	assert.Equal(t, errorLogSettings{
 		logError:         "/srv/mysql/log/error.log",
 		datadir:          "/srv/mysql/data/",

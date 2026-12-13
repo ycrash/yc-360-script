@@ -144,6 +144,16 @@ for the container's whole life. An agent in a container of its own sees no
 process beside it and says `unknown`, `reason=container`; one that shares the
 server container's process table (`--pid=container:<name>`) can say yes.
 
+On Linux the start the agent works out for a process from `/proc` moves with
+each correction of the wall clock, while the server's own start does not, so a
+clock stepped after the server started could turn a yes into a wrong
+`start_time_mismatch`. Once a check has matched, later ones find the same
+process again by its pid and its start in clock ticks since boot, with the
+server's start unchanged, and answer yes by the same test without comparing
+times. A full capture `capture-db` starts takes the cycles' match too. A
+restarted server, or another process, is compared by times again, and so is the
+first check of an agent started after the clock was stepped.
+
 The server takes its clock and `Uptime` as it begins the statement, so a slow
 answer does not move the start it gives (measured). The check gives no answer,
 `unknown` with `reason=probe_timeout`, where reading this machine's process

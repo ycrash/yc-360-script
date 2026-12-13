@@ -74,7 +74,8 @@ func TestM3SendsACorruptPageReportWithoutItsRows(t *testing.T) {
 	assert.Contains(t, raw, hex.EncodeToString([]byte(faults.Prefix())), "the raw error log holds the page's planted rows")
 
 	assert.Contains(t, logErrorLines(t, samples(srv)), pageCorruption, "the samples' log_error_lines")
-	assertFullCapture(t, srv, res.Console, uploadsAfterRestart(t, srv))
+	assertEverySampleOnTheHost(t, srv)
+	assertFullCapture(t, srv, res.Console, hostUploads())
 
 	history := string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory"))
 	assert.Contains(t, history, pageCorruption, "my_log_history.txt as the server received it")

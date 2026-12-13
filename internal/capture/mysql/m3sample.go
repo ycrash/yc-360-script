@@ -18,8 +18,9 @@ const m3Version = 1
 type Sampler struct {
 	*dbcore.Sampler[Querier, Facts]
 
-	sameHost    *dbcore.SameHostBlock[Querier, Facts]
-	logSettings *errorLogSettings
+	sameHost        *dbcore.SameHostBlock[Querier, Facts]
+	sameHostChecker *sameHostChecker
+	logSettings     *errorLogSettings
 }
 
 // SamplerOptions is what an M3 sampler needs beyond its target.
@@ -50,10 +51,11 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 // newSampler is NewSampler with dial and inspect in place of Connect and the process
 // table. ownStatements lists every statement a cycle sends.
 func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLister) *Sampler {
+	checker := &sameHostChecker{inspect: inspect}
 	sameHost := &dbcore.SameHostBlock[Querier, Facts]{
 		Runner:             opts.Runner,
 		DeclaredOnDBHost:   opts.DeclaredOnDBHost,
-		CheckSameHost:      (&m3SameHost{checker: sameHostChecker{inspect: inspect}}).check,
+		CheckSameHost:      (&m3SameHost{checker: checker}).check,
 		FullCaptureStarted: opts.FullCaptureStarted,
 	}
 	directories := &dbcore.VolumeDirectories{}
@@ -89,5 +91,5 @@ func newSampler(t Target, opts SamplerOptions, dial dialFunc, inspect processLis
 		},
 	}
 
-	return &Sampler{Sampler: core, sameHost: sameHost, logSettings: logSettings}
+	return &Sampler{Sampler: core, sameHost: sameHost, sameHostChecker: checker, logSettings: logSettings}
 }

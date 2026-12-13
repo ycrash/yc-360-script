@@ -87,6 +87,17 @@ func assertSamplesComplete(t *testing.T, srv *fakeserver.Server, n int) {
 	assert.GreaterOrEqual(t, len(complete), n, "complete samples")
 }
 
+// assertEverySampleOnTheHost checks that every complete sample says the agent runs on the
+// database's host, after a restart of the server too: measured, or carried where a check
+// ran out of time.
+func assertEverySampleOnTheHost(t *testing.T, srv *fakeserver.Server) {
+	t.Helper()
+
+	for i, body := range completeSamples(t, srv) {
+		assert.Contains(t, harness.Block(body, "agent"), "\nagent_on_db_host,yes\n", "complete sample %d's agent block", i+1)
+	}
+}
+
 // assertOnTheHost checks that the samples measured that the agent runs on the database's
 // host, and that the host's data went with them.
 func assertOnTheHost(t *testing.T, srv *fakeserver.Server) {

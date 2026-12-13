@@ -9,7 +9,7 @@ import (
 // m3SameHost runs the full capture's same-host test in an M3 cycle, over the held
 // connection, one check at a time across the cycles.
 type m3SameHost struct {
-	checker sameHostChecker
+	checker *sameHostChecker
 }
 
 // check reads the server's start and the paths that support a yes, and looks for the

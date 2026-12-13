@@ -156,8 +156,27 @@ type serverProcess struct {
 	pid     int32
 	started time.Time
 
+	// ticks is its start in clock ticks since boot, from /proc; zero if unknown.
+	ticks uint64
+
 	// threadsStarted is its earliest non-main thread's start; zero if unknown.
 	threadsStarted time.Time
+}
+
+// sameHostMatch is a yes the test measured: the server's start by its own clock, and the
+// local process it matched, by its pid and its start in ticks since boot. The zero value
+// is no match.
+type sameHostMatch struct {
+	serverStart time.Time
+	pid         int32
+	ticks       uint64
+	by          string
+}
+
+// matches reports whether p is the process m matched and the server still has the start it
+// had. The ticks do not move with the wall clock, as the start /proc gives by the clock does.
+func (m sameHostMatch) matches(p serverProcess, f sameHostFacts) bool {
+	return m.by != "" && m.ticks != 0 && p.pid == m.pid && p.ticks == m.ticks && startsTogether(f.serverStart, m.serverStart)
 }
 
 // processLister reads the local process table.
@@ -200,10 +219,12 @@ func (localProcesses) serverProcesses(ctx context.Context) ([]serverProcess, boo
 		}
 
 		started := time.UnixMilli(created)
+		ticks, _ := startTicks(filepath.Join("/proc", strconv.Itoa(int(p.Pid)), "stat"))
 
 		found = append(found, serverProcess{
 			pid:            p.Pid,
 			started:        started,
+			ticks:          ticks,
 			threadsStarted: firstThreadStart("/proc", p.Pid, started),
 		})
 	}
@@ -232,11 +253,6 @@ func isServerProcessName(name string) bool {
 	return false
 }
 
-// checkSameHost runs one check with a checker of its own.
-func checkSameHost(ctx context.Context, f sameHostFacts, inspect processLister) dbcore.SameHostAnswer {
-	return (&sameHostChecker{inspect: inspect}).check(ctx, f)
-}
-
 // sameHostChecker runs one same-host check at a time, so a process read that never
 // returns holds one goroutine, not one more each cycle.
 type sameHostChecker struct {
@@ -244,6 +260,26 @@ type sameHostChecker struct {
 	inspect processLister
 
 	running atomic.Bool
+
+	// matched is the last yes a check measured, which later checks find again without
+	// comparing times; nil before one.
+	matched atomic.Pointer[sameHostMatch]
+}
+
+// lastMatch returns the last yes a check measured; the zero value before one.
+func (c *sameHostChecker) lastMatch() sameHostMatch {
+	if m := c.matched.Load(); m != nil {
+		return *m
+	}
+
+	return sameHostMatch{}
+}
+
+// remember records m for later checks, unless it is no match.
+func (c *sameHostChecker) remember(m sameHostMatch) {
+	if m.by != "" {
+		c.matched.Store(&m)
+	}
 }
 
 // check decides within sameHostTimeout and before ctx ends, else answers probe_timeout,
@@ -266,9 +302,12 @@ func (c *sameHostChecker) check(ctx context.Context, f sameHostFacts) dbcore.Sam
 	// In a goroutine of its own, so a read that cannot stop does not keep the caller
 	// past the limit.
 	decided := make(chan dbcore.SameHostAnswer, 1)
+	// Released before the answer is sent, so a check the caller starts next is not refused.
 	go func() {
-		defer c.running.Store(false)
-		decided <- decideSameHost(ctx, f, inspect)
+		answer, match := decideSameHost(ctx, f, inspect, c.lastMatch())
+		c.remember(match)
+		c.running.Store(false)
+		decided <- answer
 	}()
 
 	select {
@@ -279,11 +318,14 @@ func (c *sameHostChecker) check(ctx context.Context, f sameHostFacts) dbcore.Sam
 	}
 }
 
-// decideSameHost compares the server's start with the local server processes'. A
-// missing process is a no only where other users' processes can be seen.
-func decideSameHost(ctx context.Context, f sameHostFacts, inspect processLister) dbcore.SameHostAnswer {
-	unknown := func(reason string) dbcore.SameHostAnswer {
-		return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: reason}
+// decideSameHost compares the server's start with the local server processes', and
+// returns the match behind a yes. A process before matched finds its yes again by the same
+// test. A missing process is a no only where other users' processes can be seen.
+func decideSameHost(ctx context.Context, f sameHostFacts, inspect processLister,
+	before sameHostMatch,
+) (dbcore.SameHostAnswer, sameHostMatch) {
+	unknown := func(reason string) (dbcore.SameHostAnswer, sameHostMatch) {
+		return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: reason}, sameHostMatch{}
 	}
 
 	if f.serverStart.IsZero() {
@@ -308,32 +350,44 @@ func decideSameHost(ctx context.Context, f sameHostFacts, inspect processLister)
 		return unknown(hostReasonForeignProcesses)
 
 	case len(processes) == 0:
-		return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: hostReasonNoServerProcess}
+		return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: hostReasonNoServerProcess}, sameHostMatch{}
 	}
 
 	for _, p := range processes {
-		var by string
-
-		switch {
-		case startsTogether(p.started, f.serverStart):
-			by = hostConfirmedByStartTime
-
-		case p.started.Before(f.serverStart) && !p.threadsStarted.IsZero() && startsTogether(p.threadsStarted, f.serverStart):
-			by = hostConfirmedByThreadStart
-
-		default:
+		by := matchedBy(p, f, before)
+		if by == "" {
 			continue
 		}
 
-		return dbcore.SameHostAnswer{
+		answer := dbcore.SameHostAnswer{
 			OnDBHost: dbcore.OnDBHostYes,
 			By:       by,
 			Evidence: strings.Join(sameHostEvidence(f, p.pid), ","),
 		}
+
+		return answer, sameHostMatch{serverStart: f.serverStart, pid: p.pid, ticks: p.ticks, by: by}
 	}
 
 	// A local server, but not the connected one.
-	return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: hostReasonStartMismatch}
+	return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: hostReasonStartMismatch}, sameHostMatch{}
+}
+
+// matchedBy returns the test by which p is the connected server, or "" where none finds
+// it. On Linux the start /proc gives by the clock moves with corrections of the wall clock,
+// so a process before matched is found again by its pid and ticks, not by comparing times.
+func matchedBy(p serverProcess, f sameHostFacts, before sameHostMatch) string {
+	switch {
+	case before.matches(p, f):
+		return before.by
+
+	case startsTogether(p.started, f.serverStart):
+		return hostConfirmedByStartTime
+
+	case p.started.Before(f.serverStart) && !p.threadsStarted.IsZero() && startsTogether(p.threadsStarted, f.serverStart):
+		return hostConfirmedByThreadStart
+	}
+
+	return ""
 }
 
 func startsTogether(a, b time.Time) bool {

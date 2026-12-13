@@ -402,7 +402,10 @@ func (m *MetadataCollector) WriteOpening(w io.Writer, s SampleContext) error {
 
 // Sample writes the server block; only the write can fail.
 func (m *MetadataCollector) Sample(ctx context.Context, q Querier, w io.Writer, s SampleContext) error {
-	collected := collect(ctx, q, m.target, m.agentNow, m.inspect, s.Now)
+	checker := &sameHostChecker{inspect: m.inspect}
+	checker.remember(m.lastKnown.sameHostMatch)
+
+	collected := collect(ctx, q, m.target, m.agentNow, checker, s.Now)
 
 	collected.YC360Version = m.yc360Version
 	collected.ExplainMode = m.collected.ExplainMode
@@ -493,11 +496,12 @@ func writeMetadataBlock(w io.Writer, source string, header []dbcore.HeaderField,
 // Collect runs the probes, each recording its own failure, split by privilege so
 // one missing grant costs one section.
 func Collect(ctx context.Context, q Querier, t Target, agentNow time.Time, inspect processLister) Metadata {
-	return collect(ctx, q, t, agentNow, inspect, time.Now)
+	return collect(ctx, q, t, agentNow, &sameHostChecker{inspect: inspect}, time.Now)
 }
 
-// collect is Collect with the clock that times its statements.
-func collect(ctx context.Context, q Querier, t Target, agentNow time.Time, inspect processLister,
+// collect is Collect with the same-host checker to use, and the clock that times its
+// statements.
+func collect(ctx context.Context, q Querier, t Target, agentNow time.Time, checker *sameHostChecker,
 	clock func() time.Time,
 ) Metadata {
 	m := targetMetadata(t, agentNow)
@@ -514,7 +518,7 @@ func collect(ctx context.Context, q Querier, t Target, agentNow time.Time, inspe
 	collectTableEngines(ctx, q, s, &m)
 
 	collectLogAccess(&m)
-	collectSameHost(ctx, &m, inspect)
+	collectSameHost(ctx, &m, checker)
 
 	return m
 }
@@ -632,8 +636,8 @@ func collectUptime(ctx context.Context, q Querier, s SampleContext, m *Metadata)
 }
 
 // collectSameHost decides agent_on_db_host from what collectUptime read.
-func collectSameHost(ctx context.Context, m *Metadata, inspect processLister) {
-	answer := checkSameHost(ctx, m.sameHostFacts, inspect)
+func collectSameHost(ctx context.Context, m *Metadata, checker *sameHostChecker) {
+	answer := checker.check(ctx, m.sameHostFacts)
 
 	m.AgentOnDBHost = answer.OnDBHost
 	m.AgentOnDBHostBy = answer.By
