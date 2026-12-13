@@ -112,6 +112,8 @@ const (
 	errAccessDenied     = 1045 // wrong username or password, or host not allowed
 	errUnknownDatabase  = 1049
 	errHostNotAllowed   = 1130 // no account for this host
+	errHostBlocked      = 1129 // max_connect_errors reached; until FLUSH HOSTS
+	errServerShutdown   = 1053
 	errSecureTransport  = 3159 // require_secure_transport
 	errTableAccess      = 1142
 	errColumnAccess     = 1143
@@ -717,6 +719,25 @@ func ConnectErrorText(err error, t Target) string {
 
 	case errors.Is(err, ErrPublicKeyRetrieval):
 		return ErrPublicKeyRetrieval.Error()
+	}
+
+	return errorText(err, t.Password)
+}
+
+// publicKeyDetail is the console's short form of publicKeyAdvice, whose cause and fix
+// the failure's own line already gives.
+const publicKeyDetail = "the server asked for the account's RSA public key, which the agent never requests"
+
+// ConnectDetailText renders a Connect failure for the console: the error as the file
+// would write it, without the token that classifies it, and the public key refusal in
+// short.
+func ConnectDetailText(err error, t Target) string {
+	switch {
+	case errors.Is(err, ErrPublicKeyRetrieval):
+		return publicKeyDetail
+
+	case errors.Is(err, ErrTooManyConnections):
+		err = errors.New(strings.TrimPrefix(err.Error(), ErrTooManyConnections.Error()+": "))
 	}
 
 	return errorText(err, t.Password)

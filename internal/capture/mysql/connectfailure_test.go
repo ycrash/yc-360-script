@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 
 	gomysql "github.com/go-sql-driver/mysql"
@@ -96,13 +97,24 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 		},
 		{
 			number: 1040,
-			cause:  "the server has no free connection slot (max_connections, or the account's max_user_connections)",
-			fix:    "Free a connection or raise the limit",
+			cause:  "the account or the server reached a connection limit (max_connections, max_user_connections or MAX_CONNECTIONS_PER_HOUR)",
+			fix:    "Raise the limit that was reached; the details at the end say which",
+		},
+		{
+			number: 1129,
+			cause: "the server blocked this machine after too many interrupted connection attempts (max_connect_errors), " +
+				"and refuses every connection from it until it is unblocked",
+			fix: "Run FLUSH HOSTS (or mysqladmin flush-hosts) on the server, or from MySQL 8.0 TRUNCATE " +
+				"performance_schema.host_cache, then raise max_connect_errors or fix what interrupts the connections",
+		},
+		{
+			number: 1053,
+			cause:  "the server is shutting down and is not accepting connections",
 		},
 		{
 			number: 3118,
 			cause:  "the server refused the connection (error 3118)",
-			fix:    "The server's reason is in the details below",
+			fix:    "The server's reason is in the details at the end",
 		},
 	}
 
@@ -142,6 +154,27 @@ func TestDescribeConnectFailureNamesTheAgentsOwnRefusals(t *testing.T) {
 
 func TestDescribeConnectFailureFallsBackToTheAddress(t *testing.T) {
 	failure := DescribeConnectFailure(gomysql.ErrInvalidConn, Target{Host: "db", Port: 8080})
-	assert.Equal(t, "the connection to db:8080 failed", failure.Cause)
-	assert.Equal(t, "Check host, port and tls in the db: block", failure.Fix)
+	assert.Equal(t, "the connection to db:8080 failed for a reason the agent does not recognise", failure.Cause)
+	assert.Equal(t, "The driver's error is in the details at the end", failure.Fix)
+}
+
+func TestDescribeConnectFailureAsksForARetryOnlyWhereTheServerIsShuttingDown(t *testing.T) {
+	assert.True(t, DescribeConnectFailure(&gomysql.MySQLError{Number: errServerShutdown}, Target{}).TryAgainLater)
+	assert.False(t, DescribeConnectFailure(&gomysql.MySQLError{Number: errHostBlocked}, Target{}).TryAgainLater)
+}
+
+func TestConnectDetailTextIsShortForTheKeyRefusalAndKeepsTheServersWords(t *testing.T) {
+	target := Target{Password: "s3cret-password"}
+
+	guard := &keyRequestGuard{}
+	guard.refused.Store(true)
+
+	refused := classifyConnectError(errors.New("write: refused"), guard)
+	assert.Equal(t, "the server asked for the account's RSA public key, which the agent never requests",
+		ConnectDetailText(refused, target))
+	assert.Contains(t, errorText(refused, target.Password), "caching_sha2_password", "the sample files keep the whole advice")
+
+	limit := classifyConnectError(&gomysql.MySQLError{Number: errUserLimit, Message: "User 'yc' has exceeded the 'max_user_connections' resource"}, &keyRequestGuard{})
+	assert.Equal(t, "Error 1226: User 'yc' has exceeded the 'max_user_connections' resource", ConnectDetailText(limit, target))
+	assert.True(t, strings.HasPrefix(errorText(limit, target.Password), "too_many_connections: "), "the sample files keep the token")
 }

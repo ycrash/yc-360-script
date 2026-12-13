@@ -281,11 +281,12 @@ captured.
 | the host address, or a firewall in the way | `host:port` did not answer within 5s |
 | the database name | database `"…"` does not exist on the server |
 | the username or the password | the server rejected the login of user `"…"`: the username or the password is wrong |
-| the username, where `pg_hba.conf` trusts the connection; a role without `LOGIN`; or no `pg_hba.conf` entry admits this machine, user and database | the server refused user `"…"` on database `"…"`: the user does not exist, may not log in, or pg_hba.conf does not admit it from this machine |
+| the username, where `pg_hba.conf` trusts the connection; a role without `LOGIN`; or, with `tls` enabled, no `pg_hba.conf` entry admits this machine, user and database | the server refused user `"…"` on database `"…"`: the user does not exist, may not log in, or pg_hba.conf does not admit it from this machine |
 | the role has no `CONNECT` on the database | user `"…"` may not connect to database `"…"` (no CONNECT privilege) |
-| the server is starting, stopping or recovering | the server is starting up, shutting down or recovering … |
+| the server is starting, stopping or recovering | the server is starting up, shutting down or recovering, and is not accepting connections yet (a full capture adds `Run the capture again once the database is up.`; `-m3` tries again each cycle) |
 | no free connection slot | the server has no free connection slot … |
-| `tls: enabled` against a server without SSL | tls is enabled for this target, but the server does not accept encrypted connections |
+| with `tls: enabled: false`, no `pg_hba.conf` entry admits this machine, user and database unencrypted (there may be only a `hostssl` one) | pg_hba.conf has no entry that admits user `"…"` on database `"…"` from this machine without encryption, then: If pg_hba.conf admits it with hostssl, set tls: enabled: true in the db: block; otherwise add an entry for it |
+| `tls: enabled` against a server without TLS | tls is enabled for this target, but the server does not accept encrypted connections |
 | a certificate `verifyServerCertificate` rejects | the server's TLS certificate failed verification |
 
 **A wrong username reads the same as a wrong password.** With password
@@ -297,12 +298,15 @@ user that does not exist gets the "refused user" line instead, the same SQLSTATE
 as a role without `LOGIN` and a connection `pg_hba.conf` does not admit.
 
 A cause the table does not list is still reported, with the address or the
-server's SQLSTATE, and its details. The password never appears in the line;
+server's SQLSTATE, and its details; a failure the agent cannot name says so
+(`failed for a reason the agent does not recognise`), and the driver's error after
+`Details:` is the reason. A stop (Ctrl-C) during the dial is a warning, not an error. The password never appears in the line;
 the driver's error names the user and the database, as it does in the
 `connect_error=` row every file but `pg_errors.txt` closes with.
 
 The run itself still completes. Every `pg_*.txt` file but `pg_errors.txt`, which
-stays empty, closes with `status=connect_failed`, the bundle is uploaded, and the agent exits as usual,
+stays empty, closes with `status=connect_failed` (the run's result line for each says
+`the connection failed (see the error above)`, not the driver's error again), the bundle is uploaded, and the agent exits as usual,
 because the bundle's record of the failed attempt is what tells a database that
 could not be reached apart from one that was never configured. In place of the
 server block, `pg_metadata.txt` has a `pg_metadata_agent` block: the rows of the

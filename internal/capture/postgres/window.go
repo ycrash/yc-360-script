@@ -130,6 +130,7 @@ func newEngine(target Target, connect connectFunc) dbcore.Engine[RowQuerier, Fac
 
 		ErrorText:        func(err error) string { return errorText(err, target.Password) },
 		ConnectErrorText: func(err error) string { return ConnectErrorText(err, target) },
+		ConnectDetail:    func(err error) string { return ConnectDetailText(err, target) },
 
 		// A refusal at max_connections, a role's CONNECTION LIMIT and a database's
 		// are all SQLSTATE 53300 with three different fixes, told apart only by the

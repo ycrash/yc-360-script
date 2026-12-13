@@ -103,7 +103,7 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 		{
 			sqlState: "57P03",
 			cause:    "the server is starting up, shutting down or recovering, and is not accepting connections yet",
-			fix:      "Run the capture again once the database is up",
+			fix:      "",
 		},
 		{
 			sqlState: "53300",
@@ -113,7 +113,7 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 		{
 			sqlState: "08P01",
 			cause:    "the server refused the connection (SQLSTATE 08P01)",
-			fix:      "The server's reason is in the details below",
+			fix:      "The server's reason is in the details at the end",
 		},
 	}
 
@@ -129,7 +129,7 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 func TestDescribeConnectFailureNamesAServerThatRefusesTLS(t *testing.T) {
 	cause, fix := describeRealConnect(t, refusingServer(t, ""))
 	assert.Equal(t, "tls is enabled for this target, but the server does not accept encrypted connections", cause)
-	assert.Equal(t, "Enable SSL on the server, or set tls: enabled: false in the db: block", fix)
+	assert.Equal(t, "Enable TLS on the server, or set tls: enabled: false in the db: block", fix)
 }
 
 func TestDescribeConnectFailureNamesAClosedPort(t *testing.T) {
@@ -156,6 +156,48 @@ func TestDescribeConnectFailurePrefersTheServersAnswerToARefusedAddress(t *testi
 
 func TestDescribeConnectFailureFallsBackToTheAddress(t *testing.T) {
 	failure := DescribeConnectFailure(errors.New("unexpected EOF"), Target{Host: "db", Port: 8080})
-	assert.Equal(t, "the connection to db:8080 failed", failure.Cause)
-	assert.Equal(t, "Check host, port and tls in the db: block", failure.Fix)
+	assert.Equal(t, "the connection to db:8080 failed for a reason the agent does not recognise", failure.Cause)
+	assert.Equal(t, "The driver's error is in the details at the end", failure.Fix)
+}
+
+func TestDescribeConnectFailureAsksForARetryOnlyWhereTheServerIsStarting(t *testing.T) {
+	assert.True(t, DescribeConnectFailure(&pgconn.PgError{Code: cannotConnectNow}, Target{}).TryAgainLater)
+	assert.False(t, DescribeConnectFailure(&pgconn.PgError{Code: tooManyConnections}, Target{}).TryAgainLater)
+	assert.False(t, DescribeConnectFailure(errors.New("unexpected EOF"), Target{}).TryAgainLater)
+}
+
+func TestDescribeConnectFailureSuggestsTLSWhereNoEntryAdmitsAnUnencryptedConnection(t *testing.T) {
+	err := fmt.Errorf("failed to connect: %w", &pgconn.PgError{
+		Code:    invalidAuthorization,
+		Message: `no pg_hba.conf entry for host "10.0.0.5", user "postg", database "orders_db", no encryption`,
+	})
+
+	failure := DescribeConnectFailure(err, Target{Username: "postg", Database: "orders_db", TLS: TLS{Disabled: true}})
+	assert.Equal(t, `pg_hba.conf has no entry that admits user "postg" on database "orders_db" from this machine `+
+		"without encryption", failure.Cause)
+	assert.Equal(t, "If pg_hba.conf admits it with hostssl, set tls: enabled: true in the db: block; otherwise add "+
+		"an entry for it", failure.Fix)
+
+	other := &pgconn.PgError{Code: invalidAuthorization, Message: `no pg_hba.conf entry for host "10.0.0.5", user "postg", database "orders_db", SSL encryption`}
+	assert.Contains(t, DescribeConnectFailure(other, Target{TLS: TLS{Disabled: true}}).Cause, "pg_hba.conf does not admit it",
+		"a refusal of an encrypted connection is not advice to encrypt")
+
+	encrypted := &pgconn.PgError{Code: invalidAuthorization, Message: `no pg_hba.conf entry for host "10.0.0.5", user "postg", database "orders_db", no encryption`}
+	assert.Contains(t, DescribeConnectFailure(encrypted, Target{}).Cause, "pg_hba.conf does not admit it",
+		"with tls enabled the advice to enable it would be wrong")
+}
+
+func TestConnectDetailTextDropsTheTokenAndKeepsTheServersWords(t *testing.T) {
+	target := Target{Password: testPassword}
+	refusal := &pgconn.PgError{Severity: "FATAL", Code: tooManyConnections, Message: "sorry, too many clients already"}
+
+	err := classifyConnectError(fmt.Errorf("failed to connect: %w", refusal))
+	require.ErrorIs(t, err, ErrTooManyConnections)
+
+	assert.Equal(t, "failed to connect: FATAL: sorry, too many clients already (SQLSTATE 53300)", ConnectDetailText(err, target))
+	assert.Equal(t, "too_many_connections: failed to connect: FATAL: sorry, too many clients already (SQLSTATE 53300)",
+		errorText(err, testPassword), "the sample files keep the token")
+
+	plain := errors.New("connect failed for password=" + testPassword)
+	assert.Equal(t, errorText(plain, testPassword), ConnectDetailText(plain, target))
 }

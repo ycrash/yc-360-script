@@ -22,6 +22,10 @@ const (
 	cannotConnectNow     = "57P03" // starting up, shutting down, or recovering
 )
 
+// unencryptedEnding ends the server's "no pg_hba.conf entry" message for a connection
+// that was not encrypted.
+const unencryptedEnding = ", no encryption"
+
 // tlsRefusedText is pgx's error for a server that declines TLS.
 const tlsRefusedText = "server refused TLS connection"
 
@@ -47,6 +51,15 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 		}
 
 	case invalidAuthorization:
+		if t.TLS.Disabled && refusedAsUnencrypted(err) {
+			return dbcore.ConnectFailure{
+				Cause: fmt.Sprintf("pg_hba.conf has no entry that admits user %q on database %q from this machine "+
+					"without encryption", t.Username, t.Database),
+				Fix: "If pg_hba.conf admits it with hostssl, set tls: enabled: true in the db: block; " +
+					"otherwise add an entry for it",
+			}
+		}
+
 		return dbcore.ConnectFailure{
 			Cause: fmt.Sprintf("the server refused user %q on database %q: the user does not exist, may not log in, "+
 				"or pg_hba.conf does not admit it from this machine", t.Username, t.Database),
@@ -67,21 +80,21 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 
 	case cannotConnectNow:
 		return dbcore.ConnectFailure{
-			Cause: "the server is starting up, shutting down or recovering, and is not accepting connections yet",
-			Fix:   "Run the capture again once the database is up",
+			Cause:         "the server is starting up, shutting down or recovering, and is not accepting connections yet",
+			TryAgainLater: true,
 		}
 
 	default:
 		return dbcore.ConnectFailure{
 			Cause: fmt.Sprintf("the server refused the connection (SQLSTATE %s)", code),
-			Fix:   "The server's reason is in the details below",
+			Fix:   "The server's reason is in the details at the end",
 		}
 	}
 
 	if err != nil && strings.Contains(err.Error(), tlsRefusedText) {
 		return dbcore.ConnectFailure{
 			Cause: "tls is enabled for this target, but the server does not accept encrypted connections",
-			Fix:   "Enable SSL on the server, or set tls: enabled: false in the db: block",
+			Fix:   "Enable TLS on the server, or set tls: enabled: false in the db: block",
 		}
 	}
 
@@ -90,7 +103,15 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 	}
 
 	return dbcore.ConnectFailure{
-		Cause: "the connection to " + address + " failed",
-		Fix:   dbcore.CheckSettings(configBlock, "host", "port", "tls"),
+		Cause: "the connection to " + address + " failed for a reason the agent does not recognise",
+		Fix:   "The driver's error is in the details at the end",
 	}
+}
+
+// refusedAsUnencrypted reports whether the server refused the connection because no
+// pg_hba.conf entry admits it unencrypted.
+func refusedAsUnencrypted(err error) bool {
+	pgErr := findSQLState(err, invalidAuthorization)
+
+	return pgErr != nil && strings.HasSuffix(pgErr.Message, unencryptedEnding)
 }

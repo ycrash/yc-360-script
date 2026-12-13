@@ -545,6 +545,16 @@ func ConnectErrorText(err error, t Target) string {
 	}
 }
 
+// ConnectDetailText renders a Connect failure for the console: the error as the file
+// would write it, without the token that classifies it.
+func ConnectDetailText(err error, t Target) string {
+	if errors.Is(err, ErrTooManyConnections) {
+		err = errors.New(strings.TrimPrefix(err.Error(), ErrTooManyConnections.Error()+": "))
+	}
+
+	return errorText(err, t.Password)
+}
+
 // ConnectMessageText returns connect_message=: the server's own message beside
 // too_many_connections, with its SQLSTATE, since the bare word cannot say whether the
 // server, the role or the database ran out. Empty for any other refusal.

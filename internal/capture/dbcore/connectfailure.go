@@ -21,6 +21,13 @@ type ConnectFailure struct {
 	// NothingListening is set where the address answered that nothing accepts
 	// connections there, as a database that is down does.
 	NothingListening bool
+
+	// TryAgainLater is set where the refusal passes by itself, as a database
+	// starting up or shutting down does.
+	TryAgainLater bool
+
+	// Stopped is set where the dial ended because the run was stopped.
+	Stopped bool
 }
 
 // Summary returns the start of every console message for a refused connection:
@@ -71,7 +78,7 @@ func NetworkFailure(err error, block, address string, timeout time.Duration) (fa
 		}, true
 
 	case errors.Is(err, context.Canceled):
-		return ConnectFailure{Cause: "the run was stopped before the connection opened"}, true
+		return ConnectFailure{Cause: "the run was stopped before the connection opened", Stopped: true}, true
 
 	case timedOut(err):
 		return ConnectFailure{

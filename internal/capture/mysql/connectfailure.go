@@ -20,8 +20,9 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 	switch {
 	case errors.Is(err, ErrTooManyConnections):
 		return dbcore.ConnectFailure{
-			Cause: "the server has no free connection slot (max_connections, or the account's max_user_connections)",
-			Fix:   "Free a connection or raise the limit",
+			Cause: "the account or the server reached a connection limit " +
+				"(max_connections, max_user_connections or MAX_CONNECTIONS_PER_HOUR)",
+			Fix: "Raise the limit that was reached; the details at the end say which",
 		}
 
 	case errors.Is(err, ErrPublicKeyRetrieval):
@@ -67,6 +68,20 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 			Fix:   dbcore.CheckSettings(configBlock, "username") + accountHost,
 		}
 
+	case errHostBlocked:
+		return dbcore.ConnectFailure{
+			Cause: "the server blocked this machine after too many interrupted connection attempts (max_connect_errors), " +
+				"and refuses every connection from it until it is unblocked",
+			Fix: "Run FLUSH HOSTS (or mysqladmin flush-hosts) on the server, or from MySQL 8.0 TRUNCATE " +
+				"performance_schema.host_cache, then raise max_connect_errors or fix what interrupts the connections",
+		}
+
+	case errServerShutdown:
+		return dbcore.ConnectFailure{
+			Cause:         "the server is shutting down and is not accepting connections",
+			TryAgainLater: true,
+		}
+
 	case errSecureTransport:
 		return dbcore.ConnectFailure{
 			Cause: "the server accepts only encrypted connections (require_secure_transport)",
@@ -76,7 +91,7 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 	default:
 		return dbcore.ConnectFailure{
 			Cause: fmt.Sprintf("the server refused the connection (error %d)", number),
-			Fix:   "The server's reason is in the details below",
+			Fix:   "The server's reason is in the details at the end",
 		}
 	}
 
@@ -85,7 +100,7 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 	}
 
 	return dbcore.ConnectFailure{
-		Cause: "the connection to " + t.address() + " failed",
-		Fix:   dbcore.CheckSettings(configBlock, "host", "port", "tls"),
+		Cause: "the connection to " + t.address() + " failed for a reason the agent does not recognise",
+		Fix:   "The driver's error is in the details at the end",
 	}
 }

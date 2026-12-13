@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // DefaultArtifactVersion is v= for an artifact that sets no Version.
@@ -293,11 +294,65 @@ func RedactError(err error, password string) string {
 
 	msg := SingleLine(err.Error())
 
-	if password != "" {
-		msg = strings.ReplaceAll(msg, password, "<redacted>")
+	return RedactPassword(msg, password)
+}
+
+// shortPassword is the length below which a password is a common substring.
+const shortPassword = 8
+
+// RedactPassword replaces password in text. A short one is not replaced where it
+// continues a word, a letter, digit or underscore at its edge joining one beside it,
+// so it does not garble the words around it.
+func RedactPassword(text, password string) string {
+	if password == "" {
+		return text
 	}
 
-	return msg
+	if len(password) >= shortPassword {
+		return strings.ReplaceAll(text, password, "<redacted>")
+	}
+
+	first, _ := utf8.DecodeRuneInString(password)
+	last, _ := utf8.DecodeLastRuneInString(password)
+
+	var (
+		out  strings.Builder
+		from int
+	)
+
+	for from <= len(text) {
+		i := strings.Index(text[from:], password)
+		if i < 0 {
+			break
+		}
+
+		start := from + i
+		end := start + len(password)
+
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, _ := utf8.DecodeRuneInString(text[end:])
+
+		out.WriteString(text[from:start])
+
+		joinsBefore := start > 0 && isWordRune(first) && isWordRune(before)
+		joinsAfter := end < len(text) && isWordRune(last) && isWordRune(after)
+
+		if joinsBefore || joinsAfter {
+			out.WriteString(password)
+		} else {
+			out.WriteString("<redacted>")
+		}
+
+		from = end
+	}
+
+	out.WriteString(text[from:])
+
+	return out.String()
+}
+
+func isWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // DeadlineStatus is TIMEOUT for an expired context, ERROR otherwise.

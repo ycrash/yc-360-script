@@ -559,8 +559,7 @@ func TestPostgresResultMessage(t *testing.T) {
 				LogAccess:    postgres.LogAccessUnknown,
 				ConnectError: "failed to connect to `host=127.0.0.1`: connection refused",
 			},
-			want: "pg_metadata.txt written; postgres connect failed: " +
-				"failed to connect to `host=127.0.0.1`: connection refused",
+			want: "pg_metadata.txt written; the connection failed (see the error above)",
 		},
 		{
 
@@ -569,7 +568,7 @@ func TestPostgresResultMessage(t *testing.T) {
 				LogAccess:    postgres.LogAccessUnknown,
 				ConnectError: "too_many_connections",
 			},
-			want: "pg_metadata.txt written; postgres connect failed: too_many_connections",
+			want: "pg_metadata.txt written; the connection failed (see the error above)",
 		},
 		{
 
@@ -693,28 +692,30 @@ func TestPostgresCaptureRunUnreachableTarget(t *testing.T) {
 	assert.Contains(t, result.Msg, PostgresBloatFileName+" written (0/2 samples)",
 		"the whole-table reads at the expensive speed, at least 5m")
 	assert.Contains(t, result.Msg, PostgresCapacityFileName+" written (0/2 samples)")
-	assert.Contains(t, result.Msg, PostgresIndexUsageFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresIndexUsageFileName+" written (0/2 samples); the connection failed",
 		"the eleventh artifact takes the cadence too, and reports the refusal like the rest")
-	assert.Contains(t, result.Msg, PostgresTablespacesFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresTablespacesFileName+" written (0/2 samples); the connection failed",
 		"and the twelfth")
-	assert.Contains(t, result.Msg, PostgresCheckpointLogFileName+" written (0/12 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresCheckpointLogFileName+" written (0/12 samples); the connection failed",
 		"and the third log tail, on its siblings' 10s poll rather than the cadence")
-	assert.Contains(t, result.Msg, PostgresXIDAgeFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresXIDAgeFileName+" written (0/2 samples); the connection failed",
 		"and pg_xid_age.txt, on the cadence")
-	assert.Contains(t, result.Msg, PostgresNonDefaultSettingsFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresNonDefaultSettingsFileName+" written (0/2 samples); the connection failed",
 		"and pg_nondefault_settings.txt")
-	assert.Contains(t, result.Msg, PostgresCatalogMapFileName+" written (0/1 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresCatalogMapFileName+" written (0/1 samples); the connection failed",
 		"and pg_catalog_map.txt, read once")
-	assert.Contains(t, result.Msg, PostgresMemoryFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresMemoryFileName+" written (0/2 samples); the connection failed",
 		"and pg_memory.txt, on the cadence")
 	assert.Equal(t, len(postgresArtifactsAwaitingDT), strings.Count(result.Msg, "; not uploaded: dt value not yet assigned"),
 		"and exactly the held-back ones say why, after the refusal rather than instead of it")
 	assert.Contains(t, result.Msg, PostgresSlowQueriesFileName+" written (0/2 samples)")
 	assert.Contains(t, result.Msg, PostgresExplainFileName+" written (0/2 samples)",
 		"and pg_explain takes the cadence too: every sample walks that tick's statements read")
-	assert.Contains(t, result.Msg, PostgresMetadataFileName+" written; postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresMetadataFileName+" written; the connection failed",
 		"every artifact reports the one refusal, and they report it identically")
-	assert.Contains(t, result.Msg, PostgresErrorsFileName+" written (0/12 samples); postgres connect failed",
+	assert.NotContains(t, result.Msg, "failed to connect",
+		"the driver's error is on the console once, not in every file's line")
+	assert.Contains(t, result.Msg, PostgresErrorsFileName+" written (0/12 samples); the connection failed",
 		"and the fourth log tail, on the same 10s poll")
 	assert.Less(t, strings.Index(result.Msg, PostgresCheckpointLogFileName),
 		strings.Index(result.Msg, PostgresErrorsFileName), "after the other three tails")
@@ -852,7 +853,7 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 	}
 
 	assert.NotContains(t, byDT, pgDTErrors, "an empty pg_errors.txt is not sent")
-	assert.Regexp(t, `pg_errors\.txt written \(0/1 samples\); postgres connect failed: [^|;]*; empty file, not uploaded`, result.Msg,
+	assert.Regexp(t, `pg_errors\.txt written \(0/1 samples\); the connection failed \(see the error above\); empty file, not uploaded`, result.Msg,
 		"a tail that never sampled adds nothing to the connection's own failure")
 	assert.Equal(t, 1, strings.Count(result.Msg, "; empty file, not uploaded"), "only pg_errors.txt can be empty")
 
@@ -957,7 +958,7 @@ func TestPostgresCaptureMetadataLineKeepsItsProbeClauses(t *testing.T) {
 	artifact.Err = "too_many_connections"
 
 	assert.Equal(t,
-		PostgresMetadataFileName+" written; postgres connect failed: too_many_connections",
+		PostgresMetadataFileName+" written; the connection failed (see the error above)",
 		postgresArtifactSummary(artifact, postgres.Metadata{LogAccess: postgres.LogAccessUnknown}),
 		"a refusal reaches this line through the window, since the collector never ran")
 
@@ -1261,7 +1262,7 @@ func TestPostgresCaptureMessage(t *testing.T) {
 				Artifact: artifact, Status: postgres.StatusConnectFailed,
 				SamplesExpected: 2, Err: "too_many_connections",
 			},
-			want: "pg_bloat.txt written (0/2 samples); postgres connect failed: too_many_connections",
+			want: "pg_bloat.txt written (0/2 samples); the connection failed (see the error above)",
 		},
 		{
 			name: "partial",

@@ -60,7 +60,19 @@ func entriesContaining(entries []logEntry, text string) []logEntry {
 var (
 	errTestRefused = errors.New("refused")
 	errTestSlots   = errors.New("no slot")
+	errTestStarted = errors.New("starting up")
 )
+
+// detailedError is a cause with the text the console shows for it.
+type detailedError struct {
+	cause  error
+	detail string
+}
+
+func (e detailedError) Error() string { return e.detail }
+func (e detailedError) Unwrap() error { return e.cause }
+
+func testFailureDetail(err error) string { return err.Error() }
 
 func describeTestFailure(err error) dbcore.ConnectFailure {
 	switch {
@@ -69,13 +81,21 @@ func describeTestFailure(err error) dbcore.ConnectFailure {
 
 	case errors.Is(err, errTestSlots):
 		return dbcore.ConnectFailure{Cause: "the server has no free connection slot"}
+
+	case errors.Is(err, errTestStarted):
+		return dbcore.ConnectFailure{Cause: "the server is starting up", TryAgainLater: true}
+
+	case errors.Is(err, context.Canceled):
+		return dbcore.ConnectFailure{Cause: "the run was stopped", Stopped: true}
 	}
 
 	return dbcore.ConnectFailure{Cause: "the connection failed"}
 }
 
 func refusedResult(err error, detail string) dbcore.ArtifactResult {
-	return dbcore.ArtifactResult{Status: dbcore.StatusConnectFailed, ConnectErr: err, Err: detail}
+	return dbcore.ArtifactResult{
+		Status: dbcore.StatusConnectFailed, ConnectErr: detailedError{cause: err, detail: detail}, Err: detail,
+	}
 }
 
 func TestAConnectFailureOnEveryFileIsOneError(t *testing.T) {
@@ -85,7 +105,7 @@ func TestAConnectFailureOnEveryFileIsOneError(t *testing.T) {
 		refusedResult(errTestRefused, "dial tcp db:5433: connect: connection refused"),
 		refusedResult(errTestRefused, "dial tcp db:5433: connect: connection refused"),
 		refusedResult(errTestRefused, "dial tcp db:5433: connect: connection refused"),
-	}, false, describeTestFailure)
+	}, false, describeTestFailure, testFailureDetail)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 1, "one refusal, one line, however many files it emptied")
@@ -99,7 +119,7 @@ func TestAConnectFailureOnEveryFileSaysTheLogWasStillRead(t *testing.T) {
 
 	refused := refusedResult(errTestSlots, "Error 1226: User 'yc_monitor' has exceeded the 'max_user_connections' resource")
 
-	logConnectFailures("MySQL", []dbcore.ArtifactResult{refused, refused}, true, describeTestFailure)
+	logConnectFailures("MySQL", []dbcore.ArtifactResult{refused, refused}, true, describeTestFailure, testFailureDetail)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 1)
@@ -117,7 +137,7 @@ func TestAConnectFailureOnSomeFilesIsAWarning(t *testing.T) {
 		{Status: dbcore.StatusComplete},
 		refusedResult(errTestSlots, "Error 1040: Too many connections"),
 		{Status: dbcore.StatusPartial},
-	}, false, describeTestFailure)
+	}, false, describeTestFailure, testFailureDetail)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 1)
@@ -134,7 +154,7 @@ func TestEachDistinctConnectFailureIsItsOwnLine(t *testing.T) {
 		refusedResult(errTestSlots, "first slot refusal"),
 		refusedResult(errTestSlots, "second slot refusal"),
 		refusedResult(errTestRefused, "refused"),
-	}, false, describeTestFailure)
+	}, false, describeTestFailure, testFailureDetail)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 2, "grouped by what the operator is told, not by the driver's text")
@@ -143,10 +163,46 @@ func TestEachDistinctConnectFailureIsItsOwnLine(t *testing.T) {
 	assert.Contains(t, entries[1].Message, "nothing is accepting connections")
 }
 
+func TestAConnectFailureThatPassesAsksForTheCaptureToBeRunAgain(t *testing.T) {
+	logs := captureLogOutput(t)
+
+	logConnectFailures("PostgreSQL", []dbcore.ArtifactResult{refusedResult(errTestStarted, "FATAL: the database system is starting up")},
+		false, describeTestFailure, testFailureDetail)
+
+	entries := logEntries(t, logs)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "PostgreSQL connection failed: the server is starting up. No database data was captured. "+
+		"Run the capture again once the database is up. Details: FATAL: the database system is starting up",
+		entries[0].Message)
+
+	logs.Reset()
+
+	logConnectFailures("PostgreSQL", []dbcore.ArtifactResult{
+		refusedResult(errTestStarted, "starting"), {Status: dbcore.StatusComplete},
+	}, false, describeTestFailure, testFailureDetail)
+
+	entries = logEntries(t, logs)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "warn", entries[0].Level)
+	assert.Contains(t, entries[0].Message, "1 of 2 files were not captured; the rest were. "+
+		"Run the capture again once the database is up. Details: starting")
+}
+
+func TestAStopDuringTheDialIsNotAnError(t *testing.T) {
+	logs := captureLogOutput(t)
+
+	logConnectFailures("MySQL", []dbcore.ArtifactResult{refusedResult(context.Canceled, "context canceled")},
+		false, describeTestFailure, testFailureDetail)
+
+	entries := logEntries(t, logs)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "warn", entries[0].Level, "the user stopped the run; nothing failed")
+}
+
 func TestNoConnectFailureLogsNothing(t *testing.T) {
 	logs := captureLogOutput(t)
 
-	logConnectFailures("PostgreSQL", []dbcore.ArtifactResult{{Status: dbcore.StatusComplete}}, false, describeTestFailure)
+	logConnectFailures("PostgreSQL", []dbcore.ArtifactResult{{Status: dbcore.StatusComplete}}, false, describeTestFailure, testFailureDetail)
 	assert.Empty(t, logs.String())
 }
 
@@ -200,7 +256,7 @@ func TestLogConnectFailuresSaysWhetherNothingIsListening(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			captureLogOutput(t)
 
-			assert.Equal(t, tt.want, logConnectFailures("PostgreSQL", tt.results, false, describeTestFailure))
+			assert.Equal(t, tt.want, logConnectFailures("PostgreSQL", tt.results, false, describeTestFailure, testFailureDetail))
 		})
 	}
 }

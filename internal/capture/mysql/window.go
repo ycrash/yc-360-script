@@ -158,6 +158,7 @@ func engine(t Target, dial dialFunc) dbcore.Engine[Querier, Facts] {
 
 		ErrorText:        func(err error) string { return errorText(err, t.Password) },
 		ConnectErrorText: func(err error) string { return ConnectErrorText(err, t) },
+		ConnectDetail:    func(err error) string { return ConnectDetailText(err, t) },
 		SlotRefused:      func(err error) bool { return errors.Is(err, ErrTooManyConnections) },
 		ReadStatus:       readStatus,
 

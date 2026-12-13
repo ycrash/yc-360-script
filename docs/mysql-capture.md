@@ -174,7 +174,12 @@ error when no connection opened and a warning when only some did; the error says
 started can open the error log the M3 cycles' settings name, which it then reads
 (below), and `No database data was captured.` otherwise. The network causes
 (a closed port, a name that does not resolve, no answer within 5s, a
-certificate that failed verification) read the same. MySQL's own answers:
+certificate that failed verification) read the same, a failure the agent cannot name
+says `failed for a reason the agent does not recognise` (the driver's error after
+`Details:` is the reason), and a stop (Ctrl-C) during the dial is a warning, not an
+error. The `Details:` text is the driver's error without the file's
+`too_many_connections:` or `public_key_retrieval_refused:` token, and for the RSA-key
+refusal one short sentence; the sample files keep the whole text. MySQL's own answers:
 
 | What is wrong | What the line says |
 | --- | --- |
@@ -185,7 +190,9 @@ certificate that failed verification) read the same. MySQL's own answers:
 | `require_secure_transport` with `tls: enabled: false` | the server accepts only encrypted connections (require_secure_transport) |
 | `tls: enabled` against a server without TLS | tls is enabled for this target, but the server does not accept encrypted connections |
 | a plaintext login that needs the server's RSA key (see `tls`) | the login needs the server's RSA public key over a plaintext connection … |
-| no free connection slot | the server has no free connection slot … |
+| `max_connections`, the account's `max_user_connections` or one of its per-hour limits (error 1040, 1203, 1226) | the account or the server reached a connection limit (max_connections, max_user_connections or MAX_CONNECTIONS_PER_HOUR). Raise the limit that was reached; the details at the end say which |
+| the server blocked this machine after too many interrupted connections (error 1129, `max_connect_errors`) | the server blocked this machine after too many interrupted connection attempts (max_connect_errors), and refuses every connection from it until it is unblocked. Run `FLUSH HOSTS` (or `mysqladmin flush-hosts`) on the server, or from MySQL 8.0 `TRUNCATE performance_schema.host_cache` |
+| the server is shutting down (error 1053) | the server is shutting down and is not accepting connections (a full capture adds `Run the capture again once the database is up.`) |
 
 Error 1045 covers a user that does not exist, a wrong password and an account
 whose host part does not match this machine, so the line names all three. A

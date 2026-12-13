@@ -267,6 +267,8 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 		AfterDial: func(results []postgres.ArtifactResult) {
 			nothingListening = logConnectFailures("PostgreSQL", results, p.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
 				return postgres.DescribeConnectFailure(err, target)
+			}, func(err error) string {
+				return postgres.ConnectDetailText(err, target)
 			})
 		},
 
@@ -502,7 +504,7 @@ func postgresArtifactMessage(artifact postgres.ArtifactResult) string {
 
 	switch artifact.Status {
 	case postgres.StatusConnectFailed:
-		return summary + "; postgres connect failed: " + artifact.Err
+		return summary + "; the connection failed (see the error above)"
 
 	case postgres.StatusCancelled:
 		return summary + "; window cancelled"
@@ -557,8 +559,7 @@ func postgresTLS(pg *config.Postgres) postgres.TLS {
 // postgresResultMessage interpolates only values already stripped of the password.
 func postgresResultMessage(metadata postgres.Metadata) string {
 	if metadata.ConnectError != "" {
-		return fmt.Sprintf("%s written; postgres connect failed: %s",
-			PostgresMetadataFileName, metadata.ConnectError)
+		return PostgresMetadataFileName + " written; the connection failed (see the error above)"
 	}
 
 	// The two together: log_access is a permission, agent_on_db_host a location, and

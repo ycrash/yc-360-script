@@ -356,6 +356,37 @@ func TestDatabaseSampleReportsARefusedConnectionTheSamplerPassesOn(t *testing.T)
 	}, messagesContaining(logs(), "connection failed"))
 }
 
+func TestDatabaseSampleReportsNoStoppedDialOnceMonitoringStops(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	stopped := sampleResult(dbcore.StatusConnectFailed, dbcore.SameHostAnswer{
+		OnDBHost: dbcore.OnDBHostUnknown, Reason: dbcore.HostReasonNoConnection,
+	})
+	stopped.Failure = dbcore.ConnectFailure{Cause: "the run was stopped before the connection opened", Stopped: true}
+	stopped.Report = &dbcore.ConnectReport{ConnectFailure: stopped.Failure, Detail: "context canceled"}
+
+	logs := captureLogEntries(t)
+
+	sampler := &fakeSampler{results: []dbcore.SampleResult{stopped}, file: "x\n"}
+	d := testDatabase(sampler)
+
+	// The stop arrives while the cycle dials.
+	sampler.onSample = func(_ context.Context, answer func()) {
+		d.cancel()
+		answer()
+	}
+
+	d.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+
+	require.Len(t, sampler.cycles, 1, "the cycle was sampled")
+
+	entries := logs()
+	assert.Empty(t, messagesContaining(entries, "connection failed"), "a stop is not a failed connection")
+	assert.Len(t, messagesContaining(entries, cycleTargetID+": sample sent; no database data, since monitoring was stopped "+
+		"before the connection to PostgreSQL opened."), 1, "the cycle's line points at no error, since none was printed")
+}
+
 func TestDatabaseSampleSaysWhenAMeasurementReplacesAgentOnDbHost(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
 	useFakeServer(t, srv)

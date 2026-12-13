@@ -193,7 +193,7 @@ func (c Cycle[Q, E]) Cancelled() bool {
 type ConnectReport struct {
 	ConnectFailure
 
-	// Detail is the error in full, password removed.
+	// Detail is the error as the console shows it, password removed.
 	Detail string
 }
 
@@ -351,7 +351,7 @@ func (m *Monitor[Q, E]) failedCycle(at time.Time, err error) Cycle[Q, E] {
 
 	if m.lastReported == nil || *m.lastReported != failure {
 		m.lastReported = &failure
-		cycle.Report = &ConnectReport{ConnectFailure: failure, Detail: m.errorText(err)}
+		cycle.Report = &ConnectReport{ConnectFailure: failure, Detail: m.Engine.ConnectDetailText(err)}
 	}
 
 	return cycle

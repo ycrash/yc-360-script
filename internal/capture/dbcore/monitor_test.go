@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,6 +275,17 @@ func TestMonitorReportsARefusalOnlyWhenItIsNewOrChanges(t *testing.T) {
 	assert.Nil(t, reports[3])
 	assert.Nil(t, reports[4], "a connected cycle has nothing to report")
 	assert.NotNil(t, reports[5], "the same refusal after a connection opened is new again")
+}
+
+func TestMonitorReportsTheConsolesDetailOfARefusal(t *testing.T) {
+	m := newTestMonitor(errors.New("tag: the server's words"))
+	m.Engine.ConnectDetail = func(err error) string { return strings.TrimPrefix(err.Error(), "tag: ") }
+
+	cycle := m.Begin(context.Background(), cycleStart(1), 0, nil)
+
+	require.NotNil(t, cycle.Report)
+	assert.Equal(t, "the server's words", cycle.Report.Detail)
+	assert.Equal(t, "token:tag: the server's words", m.End(cycle, false).ConnectError, "the sample keeps its own text")
 }
 
 func TestConnectReportMessageStartsWithTheFullCapturesSummary(t *testing.T) {

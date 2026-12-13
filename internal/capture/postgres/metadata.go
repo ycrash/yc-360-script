@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // Log access, detected rather than configured: whether this process can open the file
@@ -681,9 +683,5 @@ func errorText(err error, password string) string {
 
 	msg := singleLine(err.Error())
 
-	if password != "" {
-		msg = strings.ReplaceAll(msg, password, "<redacted>")
-	}
-
-	return msg
+	return dbcore.RedactPassword(msg, password)
 }

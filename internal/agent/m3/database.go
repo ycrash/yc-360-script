@@ -278,7 +278,9 @@ func (d *database) upload(dir, endpoint string, sample []byte) (msg string, ok b
 // with the error it was lost on, and every cycle whose deadline kept a read from
 // starting.
 func (d *database) describeIncompleteCycle(result dbcore.SampleResult) {
-	if result.Report != nil {
+	// A dial ended by the stop is not a failure, and nothing is tried again.
+	stoppedDial := result.Report != nil && result.Report.Stopped && d.stopped()
+	if result.Report != nil && !stoppedDial {
 		logger.Error().Msg(result.Report.Message(d.engine))
 	}
 
@@ -487,6 +489,9 @@ func (d *database) cycleLine(result dbcore.SampleResult, sent bool) string {
 
 	case dbcore.StatusConnectFailed:
 		held = "no database data, since the agent could not connect to " + d.engine + " (the connection error above says why)"
+		if result.Failure.Stopped {
+			held = "no database data, since monitoring was stopped before the connection to " + d.engine + " opened"
+		}
 
 	case dbcore.StatusConnectionLost:
 		held = "the connection to " + d.engine + " was lost during the cycle, so the reads after it are missing"

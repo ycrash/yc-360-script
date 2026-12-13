@@ -375,6 +375,10 @@ type Engine[Q, E any] struct {
 	// ConnectErrorText renders a refused dial as connect_error='s token.
 	ConnectErrorText func(error) string
 
+	// ConnectDetail renders a refused dial for the console, password removed; nil is
+	// ErrorText.
+	ConnectDetail func(error) string
+
 	// SlotRefused reports a refusal for want of a connection slot, which fails
 	// only its own timeline; any other refusal fails the rest undialled.
 	SlotRefused func(error) bool
@@ -1084,6 +1088,19 @@ func (e Engine[Q, E]) location(s SampleContext[E]) []HeaderField {
 	}
 
 	return e.Location(s)
+}
+
+// ConnectDetailText renders a refused dial for the console, password removed.
+func (e Engine[Q, E]) ConnectDetailText(err error) string {
+	if e.ConnectDetail != nil {
+		return e.ConnectDetail(err)
+	}
+
+	if e.ErrorText == nil {
+		return RedactError(err, "")
+	}
+
+	return e.ErrorText(err)
 }
 
 func (w *Window[Q, E]) errorText(err error) string {

@@ -146,6 +146,8 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 	window.AfterDial = func(results []mysql.ArtifactResult) {
 		nothingListening = logConnectFailures("MySQL", results, c.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
 			return mysql.DescribeConnectFailure(err, target)
+		}, func(err error) string {
+			return mysql.ConnectDetailText(err, target)
 		})
 	}
 
@@ -317,7 +319,7 @@ func mysqlArtifactSummary(artifact mysql.ArtifactResult, collected mysql.Metadat
 	}
 
 	if artifact.Status == mysql.StatusConnectFailed {
-		return fmt.Sprintf("%s written; mysql connect failed: %s", MySQLMetadataFileName, artifact.Err)
+		return MySQLMetadataFileName + " written; the connection failed (see the error above)"
 	}
 
 	parts := []string{fmt.Sprintf("%s written (mysql_variant=%s, log_access=%s, agent_on_db_host=%s)",
@@ -353,7 +355,7 @@ func mysqlArtifactMessage(artifact mysql.ArtifactResult) string {
 
 	switch artifact.Status {
 	case mysql.StatusConnectFailed:
-		return summary + "; mysql connect failed: " + artifact.Err
+		return summary + "; the connection failed (see the error above)"
 
 	case mysql.StatusCancelled:
 		return summary + "; window cancelled"
