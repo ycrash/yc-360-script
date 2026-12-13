@@ -338,6 +338,44 @@ func TestFindLatestFileInRotatingLogFiles_WithSpecificModTimes(t *testing.T) {
 	assert.Equal(t, expected, result, "Should return the file with latest modification time")
 }
 
+func TestFindLatestFileInRotatingLogFilesPrefersTheWrittenFileOnATie(t *testing.T) {
+	rotated := time.Now().Add(-time.Minute)
+	older := rotated.Add(-time.Minute)
+
+	tests := []struct {
+		name     string
+		files    map[string]time.Time
+		expected string
+	}{
+		{
+			name:     "the base file, created in the tick its predecessor was renamed",
+			files:    map[string]time.Time{"gc.log.0": older, "gc.log.1": rotated, "gc.log": rotated},
+			expected: "gc.log",
+		},
+		{
+			name:     "a .current file, created in the tick its predecessor was renamed",
+			files:    map[string]time.Time{"gc.log.0": rotated, "gc.log.1.current": rotated},
+			expected: "gc.log.1.current",
+		},
+		{
+			name:     "a newer archive over an older base file",
+			files:    map[string]time.Time{"gc.log": older, "gc.log.0": rotated},
+			expected: "gc.log.0",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, modTime := range tc.files {
+				createTestFileWithModTime(t, filepath.Join(dir, name), name, modTime)
+			}
+
+			assert.Equal(t, filepath.Join(dir, tc.expected), findLatestFileInRotatingLogFiles(filepath.Join(dir, "gc.log")))
+		})
+	}
+}
+
 func TestProcessGCLogFile_RealFiles(t *testing.T) {
 	tmpDir := t.TempDir()
 

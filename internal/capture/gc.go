@@ -403,26 +403,38 @@ func findLatestFileInRotatingLogFiles(gcPath string) string {
 
 	if err != nil {
 		logger.Log("%s", err.Error())
-	} else {
-		fileInfos := []os.FileInfo{}
 
-		for _, match := range matches {
-			fileInfo, err := os.Lstat(match)
-			if err != nil {
-				logger.Log("%s", err.Error())
-			}
-			fileInfos = append(fileInfos, fileInfo)
+		return gcPath
+	}
+
+	var latest os.FileInfo
+
+	for _, match := range matches {
+		fileInfo, err := os.Lstat(match)
+		if err != nil {
+			// The JVM can rotate a file away between the glob and this read.
+			logger.Log("%s", err.Error())
+
+			continue
 		}
 
-		// descending
-		sort.Slice(fileInfos, func(i, j int) bool {
-			return fileInfos[i].ModTime().After(fileInfos[j].ModTime())
-		})
-
-		if len(fileInfos) > 0 {
-			gcPath = filepath.Join(filepath.Dir(gcPath), fileInfos[0].Name())
+		// The JVM creates its new file in the same clock tick it renames the old one,
+		// so on equal times the name it always writes to wins.
+		if latest == nil || fileInfo.ModTime().After(latest.ModTime()) ||
+			(fileInfo.ModTime().Equal(latest.ModTime()) && isCurrentGCLog(gcPath, match)) {
+			latest = fileInfo
 		}
 	}
 
+	if latest != nil {
+		gcPath = filepath.Join(filepath.Dir(gcPath), latest.Name())
+	}
+
 	return gcPath
+}
+
+// isCurrentGCLog reports whether path is a name the JVM always writes to: the base
+// file of a rotating log, or the .current file of the JDK 8 rotation.
+func isCurrentGCLog(gcPath, path string) bool {
+	return path == gcPath || strings.HasSuffix(path, ".current")
 }
