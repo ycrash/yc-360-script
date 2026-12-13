@@ -269,9 +269,10 @@ It is an error when no connection opened, so nothing was read from the
 database. Where a full capture `capture-db` started can still open the log file
 the M3 cycles read, which its log artifacts then read (see *Monitoring a database
 with `-m3`*), the error says `Only the server log was read, from its file.` in
-place of `No database data was captured.` It is a warning when only some connections opened, which in
-practice means the server ran out of connection slots partway through
-dialling. The warning says how many files were not captured.
+place of `No database data was captured.` It is a warning when only some
+connections opened, which in practice means the server ran out of connection
+slots partway through dialling. The warning says how many files were not
+captured.
 
 | What is wrong | What the line says |
 | --- | --- |
@@ -633,8 +634,9 @@ way, except where the cycles found the file through `pg_current_logfile()`,
 which needs a connection; and they close `connect_failed` with the samples they
 took. `pg_errors.txt` has no header line to say either, and holds only the
 entries it read. Where the agent can open the cycles' file, the console's
-connection error says that only the server log was read. `pg_metadata_agent` names the file, the log settings, the data directory,
-`lc_messages` and `log_timezone`. A full capture whose connections open reads the database as a
+connection error says that only the server log was read. `pg_metadata_agent`
+names the file, the log settings, the data directory, `lc_messages` and
+`log_timezone`. A full capture whose connections open reads the database as a
 one-shot capture does: its own check and its own log settings decide.
 
 **The log before the incident.** A full capture that `capture-db` starts also
