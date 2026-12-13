@@ -167,20 +167,6 @@ func (c *Container) docker(t *testing.T, args ...string) string {
 	return string(out)
 }
 
-// FreePort is a TCP port on this machine's loopback that nothing listened on a moment
-// ago, for a port a test publishes, or one it needs nothing to listen on.
-func FreePort(t *testing.T) int {
-	t.Helper()
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-
-	return ln.Addr().(*net.TCPAddr).Port
-}
-
 // HostAddress is the address on this machine that a container started with
 // ContainerHostOption reaches as host.docker.internal: the loopback, which Docker
 // Desktop forwards to, or on Linux the gateway of Docker's default bridge. A server for
