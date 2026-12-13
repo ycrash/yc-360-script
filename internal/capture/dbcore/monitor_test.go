@@ -217,6 +217,26 @@ func TestMonitorRefusedCycleIsARunOfOneSample(t *testing.T) {
 	assert.Nil(t, m.RunState("run-1"))
 }
 
+func TestMonitorCycleSaysWhetherAConnectionOpenedSinceTheMonitorStarted(t *testing.T) {
+	refused := errors.New("refused")
+	m := newTestMonitor(refused, nil, refused)
+
+	var connectedSinceStart []bool
+
+	for i := 1; i <= 3; i++ {
+		cycle := m.Begin(context.Background(), cycleStart(i), 0, nil)
+		connectedSinceStart = append(connectedSinceStart, cycle.ConnectedSinceStart())
+
+		m.End(cycle, cycle.Connected())
+
+		if cycle.Connected() {
+			m.conns[0].lost = true
+		}
+	}
+
+	assert.Equal(t, []bool{false, true, true}, connectedSinceStart, "refused, connected, refused again")
+}
+
 func TestMonitorPartialWhenTheConnectionStayedAndNoReadSucceeded(t *testing.T) {
 	m := newTestMonitor()
 

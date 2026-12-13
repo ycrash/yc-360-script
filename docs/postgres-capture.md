@@ -519,9 +519,10 @@ the console says so. So while the database is down on this machine, `top`, `df`
 and `host_volumes` are still sent, the volumes those of the directories the
 database last named, which is when they matter most. A check that answered
 `unknown` is not kept. `agentOnDbHost: true` counts only until a cycle has
-measured a yes or a no; from then on the last measured answer decides, and
-`host_volumes` says `reason=no_connection` while no cycle has read the
-directories.
+measured a yes or a no; from then on the last measured answer decides.
+`host_volumes` says `reason=no_connection` while no cycle has connected since
+the agent started, and `reason=settings_unread` where cycles connected but no
+read of the server's settings has named the directories.
 
 **The server log's errors, where the agent can read the log.** Each sample has a
 `log_error_lines` block with the entries the server logged at `ERROR`, `FATAL`

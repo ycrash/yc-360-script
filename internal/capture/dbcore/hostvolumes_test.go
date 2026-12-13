@@ -170,6 +170,29 @@ func TestHostVolumesBlockWithNoDirectoriesNamedSaysThereWasNoConnection(t *testi
 	), hostVolumesBlockOf(file))
 }
 
+func TestHostVolumesBlockAfterAConnectionWhereNoReadNamedTheDirectoriesSaysTheSettingsWereNotRead(t *testing.T) {
+	tm := newTestMonitor(nil, errors.New("refused"))
+	sameHost := newTestSameHostBlock(checked(OnDBHostYes, "backend_pid", "", ""))
+
+	// No server block, as where the server's settings read fails in every cycle.
+	sampler := samplerWithSameHostBlock(tm, sameHost)
+	sampler.Blocks = append(sampler.Blocks, &HostVolumesBlock[*fakeQuerier, fakeFacts]{
+		SameHost: sameHost.SameHostBlock, Directories: &VolumeDirectories{}, Usage: usageOf(nil, nil),
+	})
+
+	_, connected := sample(t, sampler, cycleStart(1), 0)
+
+	tm.conns[0].lost = true
+
+	result, refused := sample(t, sampler, cycleStart(2), 0)
+	require.Equal(t, StatusConnectFailed, result.Status)
+
+	for i, file := range []string{connected, refused} {
+		assert.Contains(t, hostVolumesBlockOf(file), " status=OK rows=0 truncated=false scope=cluster reason=settings_unread ",
+			"sample %d's host_volumes", i+1)
+	}
+}
+
 func TestHostVolumesBlockOfARoleThatMayNotReadTheDirectoriesSaysPermissionDenied(t *testing.T) {
 	sameHost := newTestSameHostBlock(checked(OnDBHostYes, "backend_pid", "", ""))
 

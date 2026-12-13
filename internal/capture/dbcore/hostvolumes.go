@@ -17,6 +17,10 @@ var hostVolumesColumns = []string{"directory", "path", "used_bytes", "total_byte
 // host_volumes row's error= for a directory the agent may not read.
 const reasonPermissionDenied = "permission_denied"
 
+// reasonSettingsUnread is host_volumes' reason= where cycles have connected since the
+// agent started but no read of the server's settings named the directories.
+const reasonSettingsUnread = "settings_unread"
+
 // A host_volumes row's error= for a directory that could not be measured, other than
 // for want of permission.
 const (
@@ -81,16 +85,19 @@ func (b *HostVolumesBlock[Q, E]) Applies(Cycle[Q, E]) bool {
 
 // Read measures each directory's volume. A directory that cannot be measured keeps
 // its row, with empty sizes and an error=. With no directories the block has no rows
-// and says why: none named since the agent started, or the role may not read them.
-// The block runs no statement, so its times are empty.
-func (b *HostVolumesBlock[Q, E]) Read(_ context.Context, _ Cycle[Q, E], body io.Writer) (SampleHeader, error) {
+// and says why: no connection since the agent started, no read that named them, or
+// the role may not read them. The block runs no statement, so its times are empty.
+func (b *HostVolumesBlock[Q, E]) Read(_ context.Context, cycle Cycle[Q, E], body io.Writer) (SampleHeader, error) {
 	header := SampleHeader{Status: StatusOK}
 
 	var rows [][]string
 
 	switch {
-	case !b.Directories.set:
+	case !b.Directories.set && !cycle.ConnectedSinceStart():
 		header.Fields = []HeaderField{{Key: "reason", Value: HostReasonNoConnection}}
+
+	case !b.Directories.set:
+		header.Fields = []HeaderField{{Key: "reason", Value: reasonSettingsUnread}}
 
 	case len(b.Directories.list) == 0:
 		header.Fields = []HeaderField{{Key: "reason", Value: reasonPermissionDenied}}

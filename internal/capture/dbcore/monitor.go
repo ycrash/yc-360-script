@@ -40,6 +40,9 @@ type Monitor[Q, E any] struct {
 	// lastReported is the connection failure the console last showed; nil once a
 	// connection opens.
 	lastReported *ConnectFailure
+
+	// connected records that a cycle has held a connection since the monitor started.
+	connected bool
 }
 
 type run[Q any] struct {
@@ -150,10 +153,17 @@ type Cycle[Q, E any] struct {
 
 	// cancelled is closed when the cycle is cancelled; nil for a cycle that cannot be.
 	cancelled <-chan struct{}
+
+	// connectedBefore is whether an earlier cycle of the monitor held a connection.
+	connectedBefore bool
 }
 
 // Connected reports whether the cycle holds a connection.
 func (c Cycle[Q, E]) Connected() bool { return c.ConnectErr == nil }
+
+// ConnectedSinceStart reports whether this cycle or an earlier one has held a
+// connection since the monitor started.
+func (c Cycle[Q, E]) ConnectedSinceStart() bool { return c.Connected() || c.connectedBefore }
 
 // Lost reports whether the cycle held a connection that the driver has since
 // closed. A block that reads the connection without needing it checks this first.
@@ -310,6 +320,7 @@ func (m *Monitor[Q, E]) open(ctx context.Context) error {
 	}
 
 	m.lastReported = nil
+	m.connected = true
 	m.current = &run[Q]{
 		querier:         querier,
 		conn:            conn,
@@ -325,7 +336,7 @@ func (m *Monitor[Q, E]) open(ctx context.Context) error {
 // failedCycle returns a cycle that could not connect: a run of its own, one sample
 // long.
 func (m *Monitor[Q, E]) failedCycle(at time.Time, err error) Cycle[Q, E] {
-	cycle := Cycle[Q, E]{Sample: m.sampleContext(m.newCaptureID(), 1, at), ConnectErr: err}
+	cycle := Cycle[Q, E]{Sample: m.sampleContext(m.newCaptureID(), 1, at), ConnectErr: err, connectedBefore: m.connected}
 
 	var failure ConnectFailure
 	if m.DescribeConnectFailure != nil {
