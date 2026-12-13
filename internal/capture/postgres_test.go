@@ -913,7 +913,7 @@ func TestPostgresCaptureUploadsAnErrorsFileOnlyWhenItHoldsEntries(t *testing.T) 
 	entry := "2026-12-03 11:13:05.123 UTC [4711] ERROR:  division by zero\n"
 
 	result, err := task.uploadArtifacts([]postgres.ArtifactResult{errorsArtifact(""), errorsArtifact(entry)},
-		postgres.Metadata{}, postgres.TailSummary{Read: true, Entries: 1})
+		postgres.Metadata{}, map[string]string{PostgresErrorsFileName: postgres.TailSummary{Read: true, Entries: 1}.String()})
 	require.NoError(t, err)
 
 	uploads := srv.Requests()

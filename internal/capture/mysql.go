@@ -21,6 +21,10 @@ import (
 // -onlyCapture or -d=false.
 const MySQLMetadataFileName = "my_metadata.txt"
 
+// MySQLLogHistoryFileName is the error log before an incident, written only in a capture
+// an M3 server asks for.
+const MySQLLogHistoryFileName = "my_log_history.txt"
+
 // MySQLM3DataType is dt= on the upload of the M3 sample, mysql.M3FileName.
 const MySQLM3DataType = "myM3"
 
@@ -152,6 +156,9 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	collected := metadata.ResolveHostDecision()
 
+	logState, sampled := mysql.ErrorLogState(window.Collectors)
+	logUnreadServerLog("MySQL error log", c.logLacks(), collected.AgentOnDBHost, logState, sampled)
+
 	// Not started in the window: the decision skips host capture, logged here after any
 	// refused connection, or the run stopped before deciding.
 	if !hostStarted {
@@ -160,7 +167,9 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
 
-	result, err := c.uploadArtifacts(results, collected)
+	notes := map[string]string{MySQLLogHistoryFileName: mysql.LogHistorySummary(window.Collectors).String()}
+
+	result, err := c.uploadArtifacts(results, collected, notes)
 	if err != nil {
 		return result, err
 	}
@@ -196,6 +205,17 @@ func (c *MySQLCapture) setCancel(cancel context.CancelFunc) {
 	defer c.mu.Unlock()
 
 	c.cancel = cancel
+}
+
+// logLacks is what the capture lacks where the error log was not read: every deadlock but
+// the latest, which InnoDB keeps in its status.
+func (c *MySQLCapture) logLacks() string {
+	lacks := "This capture has only the latest deadlock, which InnoDB keeps in its status"
+	if !c.Incident.IsZero() {
+		lacks += ", and none of the log from before the incident"
+	}
+
+	return lacks
 }
 
 func (c *MySQLCapture) captureDuration() time.Duration {
@@ -263,7 +283,11 @@ func (c *MySQLCapture) logHostCaptureSkipped(m mysql.Metadata, connected bool) {
 	}
 }
 
-func (c *MySQLCapture) uploadArtifacts(artifacts []mysql.ArtifactResult, collected mysql.Metadata) (Result, error) {
+// uploadArtifacts uploads each artifact and sums up how each fared; notes adds what a
+// file's own summary cannot say, by file name.
+func (c *MySQLCapture) uploadArtifacts(
+	artifacts []mysql.ArtifactResult, collected mysql.Metadata, notes map[string]string,
+) (Result, error) {
 	defer func() {
 		for _, artifact := range artifacts {
 			if artifact.File != nil {
@@ -287,6 +311,10 @@ func (c *MySQLCapture) uploadArtifacts(artifacts []mysql.ArtifactResult, collect
 		}
 
 		summary := mysqlArtifactSummary(artifact, collected)
+
+		if note := notes[artifact.Artifact.FileName]; note != "" {
+			summary += "; " + note
+		}
 
 		dt := mySampledDataType(artifact.Artifact)
 		if dt == "" {

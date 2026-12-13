@@ -3,6 +3,7 @@ package m3
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -38,8 +39,9 @@ type database struct {
 	// targetID is the configured id: target_id= on the sample's upload and on m3-fin.
 	targetID string
 
-	// engine names the database's engine in console messages.
-	engine string
+	// engine names the database's engine in console messages, and logName its log.
+	engine  string
+	logName string
 
 	// fileName is the sample's file in the cycle's directory, and dataType dt= on
 	// its upload.
@@ -50,8 +52,21 @@ type database struct {
 	// agent_on_db_host_reason; empty where there is none.
 	hostCaptureHint func(reason string) string
 
-	// lastSameHost is the same-host answer the console last described.
+	// lastSameHost is the same-host answer the console last described, and
+	// lastMeasured the last of them not carried from an earlier cycle.
 	lastSameHost dbcore.SameHostAnswer
+	lastMeasured dbcore.SameHostAnswer
+
+	// lastLog is what the console last said of the server log; nil before the first
+	// cycle that said anything.
+	lastLog *logLineKey
+
+	// failedCycles counts the cycles in a row whose connection was refused, the
+	// first of them scheduled at failingSince; connectedBefore reports whether a
+	// cycle has connected in this process.
+	failedCycles    int
+	failingSince    time.Time
+	connectedBefore bool
 
 	// stopping ends when monitoring stops, and cancels the cycle in flight; cancel
 	// ends it.
@@ -93,6 +108,7 @@ func newDatabase(targetID string, interval time.Duration) *database {
 func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database {
 	d := newDatabase(pg.ID, interval)
 	d.engine = "PostgreSQL"
+	d.logName = "PostgreSQL server log"
 	d.fileName = postgres.M3FileName
 	d.dataType = capture.PostgresM3DataType
 	d.hostCaptureHint = postgres.HostCaptureHint
@@ -107,6 +123,7 @@ func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database 
 func newMySQLDatabase(my *config.MySQL, interval time.Duration) *database {
 	d := newDatabase(my.ID, interval)
 	d.engine = "MySQL"
+	d.logName = "MySQL error log"
 	d.fileName = mysql.M3FileName
 	d.dataType = capture.MySQLM3DataType
 	d.hostCaptureHint = mysql.HostCaptureHint
@@ -211,7 +228,9 @@ func (d *database) sample(dir, endpoint string, at time.Time, skipped int, onDBH
 	})
 
 	d.describeIncompleteCycle(result)
+	d.describeReconnect(result, at)
 	d.describeSameHost(result)
+	d.describeLog(result)
 
 	var (
 		msg string
@@ -277,16 +296,73 @@ func (d *database) describeIncompleteCycle(result dbcore.SampleResult) {
 	}
 }
 
-// describeSameHost says whether host data is sent, and why not, when the answer
-// differs from the last cycle's.
-func (d *database) describeSameHost(result dbcore.SampleResult) {
-	answer := result.SameHost
-	if answer.OnDBHost == d.lastSameHost.OnDBHost && answer.By == d.lastSameHost.By &&
-		answer.Reason == d.lastSameHost.Reason {
+// describeReconnect says, on the first cycle that connects after cycles whose
+// connection was refused, how many were refused and since when. The cycle scheduled
+// at is the one described.
+func (d *database) describeReconnect(result dbcore.SampleResult, at time.Time) {
+	switch result.Status {
+	case dbcore.StatusConnectFailed:
+		if d.failedCycles == 0 {
+			d.failingSince = at
+		}
+
+		d.failedCycles++
+
+		return
+
+	case dbcore.StatusCancelled:
 		return
 	}
 
+	if d.failedCycles > 0 {
+		cycles := "1 failed cycle"
+		if d.failedCycles > 1 {
+			cycles = fmt.Sprintf("%d failed cycles", d.failedCycles)
+		}
+
+		since := clockTime(d.failingSince, at)
+
+		if d.connectedBefore {
+			logger.Log("%s connection restored after %s (unreachable since %s).", d.engine, cycles, since)
+		} else {
+			logger.Log("Connected to %s after %s (unreachable since %s).", d.engine, cycles, since)
+		}
+	}
+
+	d.failedCycles = 0
+	d.connectedBefore = true
+}
+
+// clockTime writes t as a time of day, with its date where it is not now's.
+func clockTime(t, now time.Time) string {
+	t, now = t.Local(), now.Local()
+
+	if y, m, day := t.Date(); now.Year() != y || now.Month() != m || now.Day() != day {
+		return t.Format("2006-01-02 15:04:05")
+	}
+
+	return t.Format("15:04:05")
+}
+
+// describeSameHost says whether host data is sent, and why not, when the answer
+// differs from the last cycle's. A measured answer that is the one measured before
+// cycles that carried it, as after an outage, is not said again.
+func (d *database) describeSameHost(result dbcore.SampleResult) {
+	answer := result.SameHost
+	if sameAnswer(answer, d.lastSameHost) {
+		return
+	}
+
+	carriedBefore := d.lastSameHost.By == dbcore.OnDBHostByCarried
 	d.lastSameHost = answer
+
+	if answer.By != dbcore.OnDBHostByCarried {
+		if carriedBefore && sameAnswer(answer, d.lastMeasured) {
+			return
+		}
+
+		d.lastMeasured = answer
+	}
 
 	if result.DeclarationContradicted {
 		logger.Warn().Msgf("agentOnDbHost is set, but this cycle measured that the database is on "+
@@ -317,6 +393,87 @@ func (d *database) describeSameHost(result dbcore.SampleResult) {
 			logger.Log("Host capture: %s", hint)
 		}
 	}
+}
+
+// sameAnswer reports whether a and b say the same: the answer, how it was reached and why.
+func sameAnswer(a, b dbcore.SameHostAnswer) bool {
+	return a.OnDBHost == b.OnDBHost && a.By == b.By && a.Reason == b.Reason
+}
+
+// describeLog says, on the first cycle that does not read the server log and whenever
+// that changes, why and what would let it be read; a cycle whose connection failed is
+// passed over, since its error says why.
+func (d *database) describeLog(result dbcore.SampleResult) {
+	state := result.Log
+	if state == nil {
+		return
+	}
+
+	if !state.Read {
+		switch result.Status {
+		case dbcore.StatusConnectFailed, dbcore.StatusConnectionLost, dbcore.StatusCancelled:
+			return
+		}
+	}
+
+	key := newLogLineKey(*state, result.SameHost.OnDBHost)
+	if d.lastLog != nil && key == *d.lastLog {
+		return
+	}
+
+	first := d.lastLog == nil
+	d.lastLog = &key
+
+	// A log read from the first cycle on needs no line.
+	if state.Read && first {
+		return
+	}
+
+	line, warn := d.logLine(*state, result.SameHost.OnDBHost)
+	if warn {
+		logger.Warn().Msg(line)
+	} else {
+		logger.Log("%s", line)
+	}
+}
+
+// logLineKey is what a cycle's line about the server log says, apart from the file it
+// names, which a rotation changes.
+type logLineKey struct {
+	read, notOnDBHost bool
+	why               string
+}
+
+// newLogLineKey returns what the line for state says, where onDBHost is the cycle's
+// same-host answer.
+func newLogLineKey(state dbcore.LogState, onDBHost string) logLineKey {
+	why := state.Why
+	if state.Path != "" {
+		why = strings.ReplaceAll(why, state.Path, "")
+	}
+
+	return logLineKey{read: state.Read, notOnDBHost: !state.Read && onDBHost == dbcore.OnDBHostNo, why: why}
+}
+
+// logLine is the console line for what a cycle found of the server log, and whether it
+// is a warning. onDBHost is the cycle's same-host answer.
+func (d *database) logLine(state dbcore.LogState, onDBHost string) (line string, warn bool) {
+	switch {
+	case state.Read:
+		return fmt.Sprintf("The %s at %s is read; the samples carry its errors from this cycle on.",
+			d.logName, state.Path), false
+
+	case onDBHost == dbcore.OnDBHostNo:
+		return fmt.Sprintf("The %s is not read, since the agent does not run on the database's machine. "+
+			"The samples carry none of its errors.", d.logName), false
+	}
+
+	line = fmt.Sprintf("The %s is not read: %s. The samples carry none of its errors.", d.logName, state.Why)
+	if state.Fix != "" {
+		line += " " + state.Fix
+	}
+
+	return line, true
 }
 
 // reasonText is reason= in the cycle's console line; empty where there is no reason.

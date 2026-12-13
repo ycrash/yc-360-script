@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -251,6 +252,13 @@ type logSource struct {
 	// functionSkipped: the function route was not called, since this role may not
 	// execute pg_current_logfile.
 	functionSkipped bool
+
+	// settingsHidden: no route found the log, and this role may not read data_directory
+	// or log_directory, which say where it is.
+	settingsHidden bool
+
+	// missing: the file named, which could not be read, does not exist on this machine.
+	missing bool
 }
 
 // rotationRoute is the route a rotation is checked through: the one that found the file.
@@ -350,6 +358,8 @@ func resolveLogSource(ctx context.Context, q Querier, s logSettings, redact func
 		src.reason = reasonSettingsUnread
 	}
 
+	src.settingsHidden = s.read && (s.dataDirectory == "" || s.logDirectory == "")
+
 	return src
 }
 
@@ -365,6 +375,9 @@ func finishLogSource(src logSource, s logSettings) logSource {
 
 	if !isReadable(resolved) {
 		src.reason = reasonUnreadable
+
+		_, err := os.Stat(resolved)
+		src.missing = errors.Is(err, fs.ErrNotExist)
 	}
 
 	return src
@@ -1229,6 +1242,8 @@ func (t *logTail) writeReasonBlock(w io.Writer, sc SampleContext) error {
 	t.summary.UnreadSamples++
 	t.summary.NotRead = source.reason
 	t.summary.NotReadPath = source.path
+	t.summary.SettingsHidden = source.settingsHidden
+	t.summary.unread = source.unreadState()
 
 	// bytes=0, not omitted: absent bytes= is the window's own preamble/closing-block
 	// signature.

@@ -17,6 +17,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // The incident is the sample's time, so the window opens at 08:45.
@@ -214,10 +216,17 @@ func TestLogHistorySaysWhyItDidNotReachTheWindowStart(t *testing.T) {
 		earlier []byte
 		block   int
 		reason  string
+		words   string
 	}{
-		{name: "no earlier file", block: 0, reason: notReachedNoEarlierFile},
-		{name: "a compressed earlier file", earlier: compressed.Bytes(), block: 0, reason: notReachedEarlierFileCompressed},
-		{name: "an earlier file inside the window", earlier: []byte(unsafeStatementEntry), block: 0, reason: notReachedFileLimit},
+		{name: "no earlier file", block: 0, reason: notReachedNoEarlierFile, words: "the log has no earlier file"},
+		{
+			name: "a compressed earlier file", earlier: compressed.Bytes(), block: 0, reason: notReachedEarlierFileCompressed,
+			words: "the earlier file is compressed",
+		},
+		{
+			name: "an earlier file inside the window", earlier: []byte(unsafeStatementEntry), block: 0,
+			reason: notReachedFileLimit, words: "it reads one earlier file at most",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path, q := historyLog(t, accessDenied)
@@ -225,11 +234,13 @@ func TestLogHistorySaysWhyItDidNotReachTheWindowStart(t *testing.T) {
 				require.NoError(t, os.WriteFile(path+".1", c.earlier, 0o600))
 			}
 
-			text := readHistory(t, newLogHistory(historyIncident), q)
+			h := newLogHistory(historyIncident)
+			text := readHistory(t, h, q)
 
 			assert.Equal(t, "false", blockHeaderValue(t, text, c.block, "window_start_reached"))
 			assert.Equal(t, c.reason, blockHeaderValue(t, text, c.block, "window_start_reached_reason"))
 			assert.Equal(t, 1, strings.Count(text, "window_start_reached=false"), "only the oldest block says it")
+			assert.Equal(t, "does not go back the full 15 minutes before the incident ("+c.words+")", h.summary.String())
 		})
 	}
 }
@@ -276,6 +287,9 @@ func TestLogHistoryKeepsTheLatestEntriesTheLimitsAllow(t *testing.T) {
 	assert.Equal(t, "1", blockHeaderValue(t, text, 0, "lines_dropped"))
 	assert.NotContains(t, text, "Access denied", "the oldest is dropped")
 	assert.Contains(t, text, "Unsafe statement")
+	assert.Equal(t, []int{2, 1}, []int{h.summary.Kept, h.summary.Dropped}, "entries kept and dropped")
+	assert.Equal(t, h.summary, LogHistorySummary([]Collector{&Deadlocks{}, h}), "found among the collectors")
+	assert.Equal(t, dbcore.HistorySummary{}, LogHistorySummary([]Collector{&Deadlocks{}}))
 
 	h = newLogHistory(historyIncident)
 	h.maxBytes = len(signalEntry) + len(accessDenied)

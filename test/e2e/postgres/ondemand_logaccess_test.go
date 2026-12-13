@@ -37,6 +37,11 @@ func TestOnDemandLogTheAgentCannotReadIsExplained(t *testing.T) {
 	assert.True(t, hasLine(res.Console, "pg_errors.txt written (",
 		"; log file not read (cannot open /var/lib/postgresql/18/docker/log/postgresql-",
 		"); empty file, not uploaded"), "the console's line for pg_errors.txt names the file it could not open:\n%s", res.Console)
+	assert.True(t, hasLine(res.Console,
+		"The PostgreSQL server log was not read: the agent cannot open /var/lib/postgresql/18/docker/log/postgresql-",
+		". This capture has none of the log's errors, deadlocks, lock timeouts or checkpoints. "+
+			"Run the agent as the postgres OS user, or let its account read the log:"),
+		"the console warns that the log was not read, and says how to let the agent read it:\n%s", res.Console)
 
 	// The rest of the capture is sent; pg_errors.txt, empty, is not.
 	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
@@ -76,6 +81,9 @@ func TestOnDemandLogNotWrittenToAFileIsExplained(t *testing.T) {
 	assert.True(t, hasLine(res.Console, "pg_errors.txt written (",
 		"; log file not read (logging_collector is off); empty file, not uploaded"),
 		"the console's line for pg_errors.txt says the server writes no log file:\n%s", res.Console)
+	assert.Contains(t, res.Console, "The PostgreSQL server log was not read: logging_collector is off, so PostgreSQL "+
+		"writes no log file the agent can find. This capture has none of the log's errors, deadlocks, lock timeouts "+
+		"or checkpoints. Set logging_collector = on and restart PostgreSQL.", "the console")
 	assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 
 	for _, dt := range logFiles {

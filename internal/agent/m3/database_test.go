@@ -74,6 +74,7 @@ func testDatabase(sampler *fakeSampler) *database {
 	d := newDatabase(cycleTargetID, time.Minute)
 	d.sampler = sampler
 	d.engine = "PostgreSQL"
+	d.logName = "PostgreSQL server log"
 	d.fileName = "pg_m3.txt"
 	d.dataType = "pgM3"
 	d.hostCaptureHint = func(reason string) string {
@@ -850,6 +851,189 @@ func TestDatabaseSampleDescribesACarriedAnswer(t *testing.T) {
 		{"info: Host data is not sent: this cycle could not establish that this machine runs the database (agent_on_db_host=no, reason=pid_absent)."},
 		{"info: This cycle could not check which machine runs the database; host data is still not sent, since the last check found it runs on another machine (reason=pid_absent)."},
 	}, described)
+}
+
+func TestDatabaseSampleSaysNothingOfTheSameHostAnswerItHadBeforeAnOutage(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	carriedNo := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, By: dbcore.OnDBHostByCarried, Reason: "pid_absent"}
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{
+			sampleResult(dbcore.StatusComplete, offHostAnswer),
+			sampleResult(dbcore.StatusConnectFailed, carriedNo),
+			sampleResult(dbcore.StatusComplete, offHostAnswer),
+			sampleResult(dbcore.StatusComplete, onHostAnswer),
+		},
+		file: "x\n",
+	}
+	db := testDatabase(sampler)
+	logs := captureLogEntries(t)
+
+	var described [][]string
+
+	for range sampler.results {
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+		described = append(described, messagesContaining(logs(), "runs the database"))
+	}
+
+	assert.Equal(t, [][]string{
+		{"info: Host data is not sent: this cycle could not establish that this machine runs the database (agent_on_db_host=no, reason=pid_absent)."},
+		{"info: This cycle could not check which machine runs the database; host data is still not sent, since the last check found it runs on another machine (reason=pid_absent)."},
+		nil,
+		{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
+	}, described, "the answer measured again after the outage is the one said before it")
+}
+
+func TestDatabaseSampleSaysWhenTheConnectionIsBack(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	first := time.Date(2026, 12, 13, 10, 9, 44, 0, time.Local)
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{
+			sampleResult(dbcore.StatusComplete, onHostAnswer),
+			sampleResult(dbcore.StatusConnectFailed, noConnectionAnswer),
+			sampleResult(dbcore.StatusConnectFailed, noConnectionAnswer),
+			sampleResult(dbcore.StatusPartial, onHostAnswer),
+			sampleResult(dbcore.StatusComplete, onHostAnswer),
+			sampleResult(dbcore.StatusConnectFailed, noConnectionAnswer),
+			sampleResult(dbcore.StatusConnectionLost, onHostAnswer),
+		},
+		file: "x\n",
+	}
+	db := testDatabase(sampler)
+	logs := captureLogEntries(t)
+
+	var described [][]string
+
+	for i := range sampler.results {
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), first.Add(time.Duration(i)*time.Minute), 0, nil)
+		described = append(described, messagesContaining(logs(), "after"))
+	}
+
+	assert.Equal(t, [][]string{
+		nil,
+		nil,
+		nil,
+		{"info: PostgreSQL connection restored after 2 failed cycles (unreachable since 10:10:44)."},
+		nil,
+		nil,
+		{"info: PostgreSQL connection restored after 1 failed cycle (unreachable since 10:14:44)."},
+	}, described, "a cycle that connects ends the outage, whatever it read after")
+}
+
+func TestDatabaseSampleSaysWhenItFirstConnectsAfterFailedCycles(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	first := time.Date(2026, 12, 13, 23, 59, 0, 0, time.Local)
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{
+			sampleResult(dbcore.StatusConnectFailed, noConnectionAnswer),
+			sampleResult(dbcore.StatusCancelled, noConnectionAnswer),
+			sampleResult(dbcore.StatusComplete, onHostAnswer),
+		},
+		file: "x\n",
+	}
+	db := testDatabase(sampler)
+	logs := captureLogEntries(t)
+
+	for i := range sampler.results {
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), first.Add(time.Duration(i)*time.Minute), 0, nil)
+	}
+
+	assert.Equal(t, []string{"info: Connected to PostgreSQL after 1 failed cycle (unreachable since 2026-12-13 23:59:00)."},
+		messagesContaining(logs(), "after"), "never connected before; a cancelled cycle neither fails nor connects")
+}
+
+func logStateResult(status string, answer dbcore.SameHostAnswer, log dbcore.LogState) dbcore.SampleResult {
+	result := sampleResult(status, answer)
+	result.Log = &log
+
+	return result
+}
+
+func TestDatabaseSampleSaysWhenTheServerLogIsNotRead(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	unreadable := func(path string) dbcore.LogState {
+		return dbcore.LogState{Path: path, Why: "the agent cannot open " + path, Fix: "Run the agent as the postgres OS user."}
+	}
+	settingsUnread := dbcore.LogState{Why: "the server's log settings could not be read"}
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{
+			logStateResult(dbcore.StatusComplete, onHostAnswer, unreadable("/log/a.log")),
+			logStateResult(dbcore.StatusComplete, onHostAnswer, unreadable("/log/b.log")),
+			logStateResult(dbcore.StatusConnectFailed, noConnectionAnswer, settingsUnread),
+			logStateResult(dbcore.StatusComplete, onHostAnswer, dbcore.LogState{Read: true, Path: "/log/b.log"}),
+			logStateResult(dbcore.StatusComplete, onHostAnswer, dbcore.LogState{Read: true, Path: "/log/c.log"}),
+			logStateResult(dbcore.StatusComplete, offHostAnswer, settingsUnread),
+			logStateResult(dbcore.StatusComplete, noConnectionAnswer, settingsUnread),
+			sampleResult(dbcore.StatusComplete, noConnectionAnswer),
+		},
+		file: "x\n",
+	}
+	db := testDatabase(sampler)
+	logs := captureLogEntries(t)
+
+	var described [][]string
+
+	for range sampler.results {
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+		described = append(described, messagesContaining(logs(), "server log"))
+	}
+
+	assert.Equal(t, [][]string{
+		{"warn: The PostgreSQL server log is not read: the agent cannot open /log/a.log. The samples carry none of its errors. " +
+			"Run the agent as the postgres OS user."},
+		nil,
+		nil,
+		{"info: The PostgreSQL server log at /log/b.log is read; the samples carry its errors from this cycle on."},
+		nil,
+		{"info: The PostgreSQL server log is not read, since the agent does not run on the database's machine. " +
+			"The samples carry none of its errors."},
+		{"warn: The PostgreSQL server log is not read: the server's log settings could not be read. " +
+			"The samples carry none of its errors."},
+		nil,
+	}, described, "said on the first cycle and when it changes; not for a new file, nor where a refused "+
+		"connection explains it, nor for a sample with no log block")
+}
+
+func TestDatabaseSampleSaysNothingOfALogReadFromItsFirstCycle(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	read := dbcore.LogState{Read: true, Path: "/log/a.log"}
+
+	sampler := &fakeSampler{
+		results: []dbcore.SampleResult{
+			logStateResult(dbcore.StatusConnectFailed, noConnectionAnswer, dbcore.LogState{Why: "the server's log settings could not be read"}),
+			logStateResult(dbcore.StatusComplete, onHostAnswer, read),
+			logStateResult(dbcore.StatusComplete, onHostAnswer, read),
+		},
+		file: "x\n",
+	}
+	db := testDatabase(sampler)
+	logs := captureLogEntries(t)
+
+	for range sampler.results {
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+	}
+
+	assert.Empty(t, messagesContaining(logs(), "server log"))
+}
+
+func TestClockTimeWritesTheDateOnlyForAnotherDay(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.Local)
+
+	assert.Equal(t, "09:58:12", clockTime(time.Date(2026, 12, 13, 9, 58, 12, 0, time.Local), now))
+	assert.Equal(t, "2026-12-12 23:59:30", clockTime(time.Date(2026, 12, 12, 23, 59, 30, 0, time.Local), now))
 }
 
 func TestAnM3DatabaseCycleLeavesTheWorkingDirectoryAlone(t *testing.T) {

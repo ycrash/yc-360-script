@@ -882,6 +882,45 @@ func TestSamplerTellsNoBlockWhoseBodyWasDropped(t *testing.T) {
 	assert.Empty(t, tm.RunState("run-1").TextsAcknowledged)
 }
 
+type serverLogBlock struct {
+	*fakeBlock
+
+	state LogState
+}
+
+func (b *serverLogBlock) LogState() LogState { return b.state }
+
+func TestSamplerPassesOnWhatTheLogBlockFoundOfTheLog(t *testing.T) {
+	log := &serverLogBlock{fakeBlock: logBlock(), state: LogState{Path: "/log/a.log", Why: "the agent cannot open /log/a.log"}}
+
+	sampler := newTestSampler(newTestMonitor(), readBlock("counters"))
+	sampler.Blocks = append(sampler.Blocks, log)
+
+	result, _ := sample(t, sampler, cycleStart(1), 0)
+	require.NotNil(t, result.Log)
+	assert.Equal(t, log.state, *result.Log)
+
+	log.state = LogState{Read: true, Path: "/log/a.log"}
+
+	result, _ = sample(t, sampler, cycleStart(2), 0)
+	require.NotNil(t, result.Log)
+	assert.Equal(t, log.state, *result.Log, "each cycle's own")
+}
+
+func TestSamplerPassesOnNoLogStateWhereNoLogBlockWasRead(t *testing.T) {
+	result, _ := sample(t, newTestSampler(newTestMonitor(), readBlock("counters"), logBlock()), cycleStart(1), 0)
+	assert.Nil(t, result.Log, "no block reads the log")
+
+	log := &serverLogBlock{fakeBlock: logBlock(), state: LogState{Read: true}}
+	log.err = errors.New("short write")
+
+	sampler := newTestSampler(newTestMonitor())
+	sampler.Blocks = append(sampler.Blocks, log)
+
+	result, _ = sample(t, sampler, cycleStart(1), 0)
+	assert.Nil(t, result.Log, "a block whose body was dropped")
+}
+
 func TestSamplerUploadAnsweredAfterItsRunEndedReachesNoRunState(t *testing.T) {
 	tm := newTestMonitor()
 	texts := newListeningBlock()

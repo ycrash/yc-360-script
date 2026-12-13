@@ -3,6 +3,7 @@ package mysql
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // A deadlock at log_error_verbosity=2: no note before it.
@@ -284,6 +287,67 @@ func TestDeadlocksNamesTheFallbackWhereTheLogCannotBeRead(t *testing.T) {
 	out.Reset()
 	require.NoError(t, d.WriteClosing(&out, testSample(2, 2)))
 	assert.Empty(t, out.String())
+}
+
+func TestErrorLogStateSaysWhatTheDeadlockTailFoundOfTheLog(t *testing.T) {
+	path, q := deadlockLog(t)
+
+	d := &Deadlocks{Interval: time.Minute}
+	collectors := []Collector{&BufferPool{}, d}
+
+	_, sampled := ErrorLogState(collectors)
+	assert.False(t, sampled, "a tail that never sampled")
+
+	var out bytes.Buffer
+
+	require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
+
+	state, sampled := ErrorLogState(collectors)
+	assert.True(t, sampled)
+	assert.Equal(t, dbcore.LogState{Read: true, Path: path}, state)
+
+	_, sampled = ErrorLogState([]Collector{&BufferPool{}})
+	assert.False(t, sampled, "no deadlock tail")
+}
+
+func TestErrorLogStateSaysWhyTheLogWasNotRead(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "error.log")
+
+	for _, tc := range []struct {
+		name     string
+		logError string
+		want     dbcore.LogState
+	}{
+		{"stderr", "stderr", unreadLogState(logReasonStderr, "", "")},
+		{"no such file", missing, unreadLogState(logReasonUnreadable, missing, logOpenNotFound)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := (&fakeQuerier{}).on("SHOW GLOBAL VARIABLES", fakeResult{
+				columns: []string{"Variable_name", "Value"},
+				rows:    [][]any{{"log_error", tc.logError}, {"datadir", "/var/lib/mysql/"}},
+			})
+
+			d := &Deadlocks{Interval: time.Minute}
+
+			var out bytes.Buffer
+
+			require.NoError(t, d.Sample(context.Background(), q, &out, testSample(1, 2)))
+
+			state, sampled := ErrorLogState([]Collector{d})
+			assert.True(t, sampled)
+			assert.Equal(t, tc.want, state)
+		})
+	}
+
+	d := &Deadlocks{Interval: time.Minute}
+
+	var out bytes.Buffer
+
+	refused := (&fakeQuerier{}).on("SHOW GLOBAL VARIABLES", fakeResult{err: errors.New("Error 1227: Access denied")})
+	require.NoError(t, d.Sample(context.Background(), refused, &out, testSample(1, 2)))
+
+	state, _ := ErrorLogState([]Collector{d})
+	assert.Equal(t, unreadLogState(logReasonSettingsUnread, "", ""), state, "the settings could not be read")
 }
 
 func TestDeadlocksNamesTheFallbackWhileTheServerLogsNoReports(t *testing.T) {

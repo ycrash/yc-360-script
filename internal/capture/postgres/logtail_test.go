@@ -635,6 +635,17 @@ func TestResolveLogSourceRoutes(t *testing.T) {
 		assert.Equal(t, reasonUnresolved, source.reason)
 		assert.Equal(t, LogAccessNone, source.logAccess())
 		assert.Empty(t, source.path)
+		assert.True(t, source.settingsHidden, "the role is not told where the log is")
+	})
+
+	t.Run("settings that point at no file are not hidden ones", func(t *testing.T) {
+		dir := newLogDir(t)
+		require.NoError(t, os.Remove(dir.path))
+
+		source := resolveLogSource(context.Background(), deniedQuerier(dir.settings()), dir.settings(), nil)
+
+		assert.Equal(t, reasonUnresolved, source.reason)
+		assert.False(t, source.settingsHidden)
 	})
 
 	t.Run("logging_collector off is a cause of its own", func(t *testing.T) {
@@ -665,6 +676,18 @@ func TestResolveLogSourceRoutes(t *testing.T) {
 			"the default outcome of a correct-looking Mode H deployment: log files are 0600")
 		assert.Equal(t, dir.path, source.path, "and the path is named, so an operator knows what to chmod")
 		assert.Equal(t, LogAccessNone, source.logAccess())
+		assert.False(t, source.missing, "the file is there")
+	})
+
+	t.Run("a file the server names that is not on this machine", func(t *testing.T) {
+		dir := newLogDir(t)
+		dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+		require.NoError(t, os.Remove(dir.path))
+
+		source := resolveLogSource(context.Background(), deniedQuerier(dir.settings()), dir.settings(), nil)
+
+		assert.Equal(t, reasonUnreadable, source.reason)
+		assert.True(t, source.missing)
 	})
 
 	t.Run("a failed settings read is a different cause from an empty answer", func(t *testing.T) {

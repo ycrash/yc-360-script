@@ -85,6 +85,27 @@ type UploadListener interface {
 	Uploaded(run *RunState, ok bool)
 }
 
+// LogBlock is a block that reads the server's log, and says after each Read what it
+// found.
+type LogBlock interface {
+	LogState() LogState
+}
+
+// LogState is what a block found of the server's log: whether it read the log and,
+// where it did not, why and what would let it, in words for the console.
+type LogState struct {
+	// Read reports whether the log was read.
+	Read bool
+
+	// Path is the log file read, or the one that could not be opened; empty where none
+	// was named.
+	Path string
+
+	// Why says why the log was not read, and Fix what would let it be read; both empty
+	// where it was read, and Fix empty where there is nothing to suggest.
+	Why, Fix string
+}
+
 // BlockInfo is what a cycle knows of a block before reading it.
 type BlockInfo struct {
 	// Source is source= on the block's sample line, and its name in blocks_not_read=.
@@ -153,6 +174,9 @@ type SampleResult struct {
 	// same-host check measured no.
 	DeclarationContradicted bool
 
+	// Log is what the sample's log block found; nil where the cycle read none.
+	Log *LogState
+
 	// listeners are the blocks read into the sample that are told how its upload
 	// was answered.
 	listeners []UploadListener
@@ -184,6 +208,7 @@ type blocksRead struct {
 
 	sameHost     SameHostAnswer
 	contradicted bool
+	log          *LogState
 
 	listeners []UploadListener
 }
@@ -260,6 +285,7 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 		Report:                  cycle.Report,
 		SameHost:                read.sameHost,
 		DeclarationContradicted: read.contradicted,
+		Log:                     read.log,
 		listeners:               read.listeners,
 		sample:                  sampleKey{cycle.Sample.CaptureID, cycle.Sample.Index},
 	}
@@ -401,6 +427,11 @@ func (s *Sampler[Q, E]) readBlocks(ctx context.Context, cycle Cycle[Q, E],
 			if onSameHostAnswer != nil {
 				onSameHostAnswer(sameHost.answer)
 			}
+		}
+
+		if logReader, ok := block.(LogBlock); ok && readErr == nil {
+			state := logReader.LogState()
+			read.log = &state
 		}
 
 		// A block whose body was dropped sent nothing, so it is not told of the upload.

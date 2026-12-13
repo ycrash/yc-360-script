@@ -3,6 +3,7 @@
 package mysql
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -249,6 +250,14 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	for i := outageStart + 1; i < outageEnd; i++ {
 		assert.Equal(t, "connect_failed", statuses[i], "the status of sample %d, while the database was down", sent[i].Seq)
 	}
+
+	failed := "1 failed cycle"
+	if n := outageEnd - outageStart - 1; n > 1 {
+		failed = fmt.Sprintf("%d failed cycles", n)
+	}
+
+	assert.Contains(t, res.Console, "MySQL connection restored after "+failed+" (unreachable since ", "the console")
+	assert.NotContains(t, res.Console, "The MySQL error log", "the console: the log is read throughout")
 
 	// Each keeps the last answer the agent measured, ends with the volumes the database
 	// writes to, and still reads the log.

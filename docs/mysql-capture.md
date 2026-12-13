@@ -246,8 +246,9 @@ cycles run on a fixed clock, a cycle still running at the next one's time skips
 it, no read starts after the cycle's deadline, and stopping the agent sends the
 sample in progress, all as for PostgreSQL (see `postgres-capture.md`,
 *Monitoring a database with `-m3`*). So do the connection held from cycle to
-cycle, the health check on a new connection every cycle, and the same-host
-answer that holds through an outage. A `SELECT` is limited to 5 seconds on the
+cycle, with the line that says when a cycle connects again after refused ones,
+the health check on a new connection every cycle, and the same-host answer that
+holds through an outage. A `SELECT` is limited to 5 seconds on the
 server (`max_execution_time`, which MySQL applies to `SELECT` only) and every
 statement to 10 on the agent's side; a `SHOW` past the agent's 10 seconds closes
 the held connection, so `SHOW REPLICA STATUS` is the cycle's last read of the
@@ -386,7 +387,14 @@ LOGS` opens the new one, is not sent. Where the new file cannot be opened, the
 block says `reason=unreadable` until it can. Where `log_error_services` names
 only the JSON or the system-log sink, no `[ERROR]` entry reaches the file and
 the block's `matched=0` says nothing, though a crash report, which the server
-writes to the file directly, is still sent.
+writes to the file directly, is still sent. The console says when the log is not
+read, on the first cycle and when that changes, as for PostgreSQL: a warning
+with why and what would let the agent read it where it runs on the database's
+machine or cannot tell, such as
+`The MySQL error log is not read: the agent's account may not read
+/var/log/mysql/error.log. The samples carry none of its errors. Run the agent in
+the file's group: adm with Ubuntu's and Oracle's Debian packages, mysql with
+Oracle's RPMs.`, and a plain line where it does not.
 
 ### A full capture when the server asks for one
 
@@ -458,6 +466,9 @@ history reads back to the file's start, and replaces each line of every entry.
 Where the log cannot be read, the file says why as the cycles' log block does
 (`reason=`, `log_access=`). Without a connection it reads the file the cycles'
 settings name, as `my_deadlocks.txt` does. A one-shot capture writes no history.
+The run's summary line for the file says where the history is short, as for
+PostgreSQL: `10000 entries kept, 523 older ones dropped`, or `does not go back
+the full 15 minutes before the incident (the earlier file is compressed)`.
 
 **`-onlyCapture` is ignored under `-m3`,** and one installation monitors each
 database, as for PostgreSQL.
@@ -634,7 +645,11 @@ in `SHOW ENGINE INNODB STATUS`'s LATEST DETECTED DEADLOCK, which
 `my_buffer_pool.txt` already captures every sample; the deadlock file's blocks
 say so (`fallback=`), whichever of the two is missing. With the setting off and the
 log readable, the log is still read, in case the setting is turned on during
-the window. On Amazon RDS and Aurora the log is not a file the agent can read.
+the window. Where the log could not be read, the console says so once, as the
+capture ends: `The MySQL error log was not read: <why>. This capture has only
+the latest deadlock, which InnoDB keeps in its status.`, followed by what would
+let the agent read it where it runs on the database's machine or cannot tell,
+and as a plain line, with no fix, where it does not. On Amazon RDS and Aurora the log is not a file the agent can read.
 
 A rotation is followed as soon as another file is at the log's path, and a log
 truncated in place is read again from its start, whether it is now shorter than

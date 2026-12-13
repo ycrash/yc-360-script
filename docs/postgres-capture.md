@@ -473,7 +473,10 @@ cycle opens a new one. When it cannot be opened, the sample says
 `status=connect_failed` with the error, and the console reports it as a one-shot
 capture does (see [When the agent cannot
 connect](#when-the-agent-cannot-connect)): once, and again only when the answer
-changes.
+changes. The first cycle that connects after refused ones says so, with how many
+cycles were refused and since when: `PostgreSQL connection restored after 3
+failed cycles (unreachable since 10:09:44).` A same-host answer the cycles had
+before the outage is not described again after it.
 
 **A health check on a new connection, every cycle.** A server with no
 connection slot left still answers over the held connection, so each cycle also
@@ -543,7 +546,13 @@ csvlog and jsonlog the monitoring role's own entries are left out and counted in
 `monitoring_user_lines=`; a stderr line names no role, so there they are sent
 with the rest. The levels are matched by their English names, as the one-shot
 capture's log artifacts match theirs, so a translated level, such as German's
-`FEHLER`, is not matched.
+`FEHLER`, is not matched. The console says so on the first cycle that does not
+read the log, and again when that changes: why, and what would let the agent
+read it, as a warning where the agent runs on the database's machine or cannot
+tell; a plain line where it does not, since that log is out of its reach. A
+cycle that cannot connect is passed over, since its connection error says why;
+a new log file at a rotation is not a change. Where the log is read after it was
+not, a line says so.
 
 The values a message quotes are replaced with `<redacted>`, as in
 `pg_errors.txt` (see [What leaves the database](#what-leaves-the-database)).
@@ -677,7 +686,11 @@ and the history stops there. A repeated hour is placed by its abbreviation (`CES
 or `CET`). In stderr an entry at
 a level the tails do not know, such as German's `FEHLER`, is read as part of the
 entry before it and placed with it. Without a connection it reads the file the
-cycles read, as the tails do. A one-shot capture writes no history.
+cycles read, as the tails do. A one-shot capture writes no history. The run's
+summary line for the file says where the history is short: `10000 entries kept,
+523 older ones dropped`, `does not go back the full 15 minutes before the
+incident (the log has no earlier file)`, or `no entries written (log_line_prefix
+gives the entries no time)`.
 
 **`-onlyCapture` is ignored under `-m3`.** It is cleared at startup, with a
 warning that says so, and every cycle uploads. A database capture that has to
@@ -816,8 +829,9 @@ pg_errors.txt written (360/360 samples); 81234 log entries copied, size limit of
 ```
 
 It gives the entries copied (only where the log was read), why the log was not
-read and in how many samples (`cannot open <path>`, `log file not found`,
-`logging_collector is off`, `log settings not read`), the 32 MB limit, the log
+read and in how many samples (`cannot open <path>`, `this role cannot see where
+the log is`, `no log file where the settings point`, `logging_collector is off`,
+`log settings not read`), the 32 MB limit, the log
 skipped unread when more than 16 MB arrived between two reads, the times the log
 file was truncated while read, the entries cut at 256 KB, and the unfinished
 lines dropped at a gap or at the window's end. The levels are matched by their
@@ -943,7 +957,8 @@ and the block says `reason=permission_denied`, so nothing is silently missing.
 `pg_capacity.txt`'s WAL block is one: `pg_ls_waldir()` needs `pg_monitor`. The
 log tails are another, and say more: without the grant they cannot find the log
 at all, so they say `reason=unresolved` (`pg_errors.txt`, which has no header
-line, is left empty).
+line, is left empty), and the console says the role cannot see where the server
+log is and that `pg_monitor` would let it.
 
 `pg_replication.txt` is the first exception and it is worth understanding before
 reading one. `pg_stat_replication` does not refuse a least-privilege role — it
@@ -1579,7 +1594,27 @@ wrapper to `/var/log/postgresql/postgresql-NN-main.log` — a file PostgreSQL
 cannot name, so the agent refuses to guess at it. Every log artifact reports
 `reason=collector_off` (`pg_errors.txt` stays empty, and the run's summary line
 says `logging_collector is off`) in every deployment until the collector is
-enabled. The
+enabled.
+
+Whichever of these a capture meets, the console says once, as the capture ends,
+that the server log was not read, why, and what the capture lacks for it. Where
+the agent runs on the database's machine, or cannot tell, it is a warning that
+names the change that lets the agent read the log: run it as the `postgres` OS
+user or give its account read access (deployments 1 and 2), turn the collector
+on, or grant the role `pg_monitor`. Where the agent does not run there, a plain
+line says so, since the log is out of its reach:
+
+```
+WRN The PostgreSQL server log was not read: the agent cannot open
+    /var/lib/postgresql/data/log/postgresql-2026-12-03_111123.log. This capture
+    has none of the log's errors, deadlocks, lock timeouts or checkpoints. Run
+    the agent as the postgres OS user, or let its account read the log: a
+    log_directory outside the data directory, log_file_mode = 0640, and the
+    account in the postgres group.
+INF The PostgreSQL server log was not read, since the agent does not run on the
+    database's machine. This capture has none of the log's errors, deadlocks,
+    lock timeouts or checkpoints.
+``` The
 PGDG RPM packaging and the official containers run the collector, and are
 deployments 1–3 territory.
 

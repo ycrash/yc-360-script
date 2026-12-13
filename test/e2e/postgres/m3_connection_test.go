@@ -55,6 +55,9 @@ func TestM3ContinuesThroughADatabaseRestart(t *testing.T) {
 	assert.Contains(t, res.Console,
 		fmt.Sprintf("PostgreSQL connection failed: nothing is accepting connections at host.docker.internal:%d.", db.port),
 		"the console")
+	assert.Contains(t, res.Console, "PostgreSQL connection restored after ", "the console")
+	assert.Equal(t, 1, strings.Count(res.Console, "The PostgreSQL server log is not read"),
+		"lines that say the log is not read, across the restart and its new log file")
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }

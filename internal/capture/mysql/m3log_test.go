@@ -763,6 +763,51 @@ func TestLogBlockSaysPermissionDeniedForALogItMayNotOpen(t *testing.T) {
 
 	assert.Equal(t, "reason=unreadable log_access=none log_open_error=permission_denied log_path="+l.path+" bytes=0",
 		blockKeys(header))
+	assert.Equal(t, unreadLogState(logReasonUnreadable, l.path, logOpenPermissionDenied), l.block.LogState())
+
+	require.NoError(t, os.Chmod(l.path, 0o600))
+	l.read()
+
+	assert.Equal(t, dbcore.LogState{Read: true, Path: l.path}, l.block.LogState())
+}
+
+func TestUnreadLogStateSaysWhyAndWhatWouldLetTheLogBeRead(t *testing.T) {
+	const path = "/var/log/mysql/error.log"
+
+	for _, tc := range []struct {
+		name, reason, openError string
+		why, fix                string
+	}{
+		{name: "settings not read", reason: logReasonSettingsUnread, why: "the server's log settings could not be read"},
+		{
+			name: "stderr", reason: logReasonStderr,
+			why: "MySQL writes its error log to stderr, not to a file (log_error = stderr)",
+			fix: "Set log_error to a file path and restart MySQL.",
+		},
+		{
+			name: "a relative path with no data directory", reason: logReasonNoDatadir,
+			why: "log_error is a relative path, and the server did not give the data directory it is in",
+		},
+		{
+			name: "no such file", reason: logReasonUnreadable, openError: logOpenNotFound,
+			why: path + " does not exist on this machine",
+			fix: "Run the agent on the database's machine to read the log.",
+		},
+		{
+			name: "a file the agent may not read", reason: logReasonUnreadable, openError: logOpenPermissionDenied,
+			why: "the agent's account may not read " + path,
+			fix: "Run the agent in the file's group: adm with Ubuntu's and Oracle's Debian packages, mysql with Oracle's RPMs.",
+		},
+		{
+			name: "any other failure to open", reason: logReasonUnreadable, openError: logOpenOther,
+			why: "the agent cannot open " + path,
+		},
+		{name: "no reason", why: "the error log could not be found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, dbcore.LogState{Path: path, Why: tc.why, Fix: tc.fix}, unreadLogState(tc.reason, path, tc.openError))
+		})
+	}
 }
 
 func TestLogBlockOpensALogThatAppearsInALaterCycleAtItsEnd(t *testing.T) {

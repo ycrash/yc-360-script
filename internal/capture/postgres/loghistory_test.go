@@ -17,6 +17,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // historyIncident is the incident every history here is read for, so its window
@@ -370,6 +372,43 @@ func TestLogHistorySaysWhyItCannotFindTheFileBeforeARotation(t *testing.T) {
 	assert.Equal(t, reasonUnresolved, blocks[1].fields["window_start_reached_reason"])
 }
 
+func TestLogHistorySummarySaysWhyItDoesNotGoBackFarEnough(t *testing.T) {
+	log := newHistoryLog(t, logFormatStderr, inTheWindow+lastEntry)
+
+	history := newLogHistory(historyIncident)
+	sampleHistory(t, history, deniedQuerier(log.settings()))
+
+	assert.Equal(t, "does not go back the full 15 minutes before the incident (the log has no earlier file)",
+		history.summary.String())
+
+	settings := log.settings()
+	settings.logDirectory, settings.logFilename = "", ""
+
+	history = newLogHistory(historyIncident)
+	sampleHistory(t, history, deniedQuerier(settings))
+
+	assert.Equal(t, "does not go back the full 15 minutes before the incident (the earlier files cannot be listed)",
+		history.summary.String())
+}
+
+func TestLogHistorySummaryIsEmptyForAHistoryThatCoversItsTime(t *testing.T) {
+	log := newHistoryLog(t, logFormatStderr, beforeTheWindow+inTheWindow+lastEntry)
+
+	history := newLogHistory(historyIncident)
+	sampleHistory(t, history, deniedQuerier(log.settings()))
+
+	assert.Equal(t, dbcore.HistorySummary{Before: historyBeforeIncident, Kept: 4}, history.summary)
+	assert.Empty(t, history.summary.String())
+}
+
+func TestLogHistorySummaryFindsTheHistoryAmongTheCollectors(t *testing.T) {
+	history := newLogHistory(historyIncident)
+	history.summary = dbcore.HistorySummary{Kept: 3, Dropped: 1}
+
+	assert.Equal(t, history.summary, LogHistorySummary([]Collector{NewErrors(), history}))
+	assert.Equal(t, dbcore.HistorySummary{}, LogHistorySummary([]Collector{NewErrors()}))
+}
+
 func TestLogHistoryKeepsTheLatestEntriesWithinItsCaps(t *testing.T) {
 	log := newHistoryLog(t, logFormatStderr, beforeTheWindow+inTheWindow+lastEntry)
 
@@ -384,6 +423,7 @@ func TestLogHistoryKeepsTheLatestEntriesWithinItsCaps(t *testing.T) {
 	assert.Equal(t, "2", blocks[0].fields["lines_dropped"])
 	assert.True(t, strings.HasPrefix(blocks[0].body, "2026-08-15 10:12:30.000 UTC [25610] LOG:  checkpoint complete"),
 		"the oldest are the ones left out")
+	assert.Equal(t, "2 entries kept, 2 older ones dropped", history.summary.String())
 
 	const checkpointComplete = "2026-08-15 10:12:30.000 UTC [25610] LOG:  checkpoint complete: wrote 12 buffers (0.1%)\n"
 
@@ -422,10 +462,13 @@ func TestLogHistoryCannotPlaceEntriesWithoutTimes(t *testing.T) {
 	settings := log.settings()
 	settings.logLinePrefix = "[%p] "
 
-	blocks, _ := sampleHistory(t, newLogHistory(historyIncident), deniedQuerier(settings))
+	history := newLogHistory(historyIncident)
+
+	blocks, _ := sampleHistory(t, history, deniedQuerier(settings))
 	require.Len(t, blocks, 1)
 	assert.Equal(t, reasonNoEntryTimes, blocks[0].fields["reason"])
 	assert.Equal(t, LogAccessDirect, blocks[0].fields["log_access"], "the file was read; its entries cannot be placed")
+	assert.Equal(t, "no entries written (log_line_prefix gives the entries no time)", history.summary.String())
 
 	settings.logLinePrefix = ""
 

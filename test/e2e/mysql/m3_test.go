@@ -106,6 +106,8 @@ func TestM3SendsASampleEachMinuteForTenMinutes(t *testing.T) {
 		"the console")
 	assert.Contains(t, res.Console, "my_m3.txt: target_id="+targetID+" status=complete", "the console")
 	assert.NotContains(t, res.Console, "Couldn't list the running processes", "the console")
+	assert.Equal(t, 1, strings.Count(res.Console, "The MySQL error log is not read"),
+		"lines that say the error log is not read, in ten cycles")
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }

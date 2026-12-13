@@ -58,6 +58,12 @@ func TestOnDemandLoginOnlyRoleCapturesWhatItMaySee(t *testing.T) {
 		assert.Contains(t, body(dt), "reason=unresolved log_access=none", "%s as the server received it", dt)
 	}
 
+	assert.True(t, hasLine(res.Console, "pg_errors.txt written (", "; log file not read (this role cannot see where the log is)"),
+		"the console's line for pg_errors.txt:\n%s", res.Console)
+	assert.Contains(t, res.Console, "The PostgreSQL server log was not read: this role cannot see where the server log "+
+		"is. This capture has none of the log's errors, deadlocks, lock timeouts or checkpoints. Grant the role "+
+		"pg_monitor, or pg_read_all_settings, so that it may read data_directory and log_directory.", "the console")
+
 	// The agent asks before a read the role would be refused, so it logs no error.
 	var logged []string
 	for line := range strings.Lines(db.container.Exec(t, "sh", "-c", `cat "$PGDATA"/log/*.log`)) {

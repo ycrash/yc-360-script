@@ -315,6 +315,9 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 
 	collected := metadata.ResolveHostDecision()
 
+	logState, sampled := errorsLog.Summary().LogState()
+	logUnreadServerLog("PostgreSQL server log", p.logLacks(), collected.AgentOnDBHost, logState, sampled)
+
 	// Host capture did not start in the window: the decision skips it, which is
 	// logged here, after any refused connection, or the run stopped before deciding.
 	if !hostStarted {
@@ -323,12 +326,27 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
 
-	result, err := p.uploadArtifacts(results, collected, errorsLog.Summary())
+	notes := map[string]string{
+		PostgresErrorsFileName:     errorsLog.Summary().String(),
+		PostgresLogHistoryFileName: postgres.LogHistorySummary(window.Collectors).String(),
+	}
+
+	result, err := p.uploadArtifacts(results, collected, notes)
 	if err != nil {
 		return result, err
 	}
 
 	return withHostCapture(result, hostMessages, hostOK), nil
+}
+
+// logLacks is what the capture lacks where the server log was not read.
+func (p *PostgresCapture) logLacks() string {
+	lacks := "This capture has none of the log's errors, deadlocks, lock timeouts or checkpoints"
+	if !p.Incident.IsZero() {
+		lacks += ", nor its entries from before the incident"
+	}
+
+	return lacks
 }
 
 // Kill overrides Capture.Kill, which returns nil when Cmd is nil and would
@@ -386,8 +404,10 @@ func (p *PostgresCapture) explainMode() string {
 	return p.Target.Explain
 }
 
+// uploadArtifacts uploads each artifact and sums up how each fared; notes adds what a
+// file's own summary cannot say, by file name.
 func (p *PostgresCapture) uploadArtifacts(
-	artifacts []postgres.ArtifactResult, collected postgres.Metadata, errorsLog postgres.TailSummary,
+	artifacts []postgres.ArtifactResult, collected postgres.Metadata, notes map[string]string,
 ) (Result, error) {
 	defer func() {
 		for _, artifact := range artifacts {
@@ -412,10 +432,8 @@ func (p *PostgresCapture) uploadArtifacts(
 
 		summary := postgresArtifactSummary(artifact, collected)
 
-		if artifact.Artifact.FileName == PostgresErrorsFileName {
-			if text := errorsLog.String(); text != "" {
-				summary += "; " + text
-			}
+		if note := notes[artifact.Artifact.FileName]; note != "" {
+			summary += "; " + note
 		}
 
 		dt := pgSampledDataType(artifact.Artifact)

@@ -61,6 +61,14 @@ type Deadlocks struct {
 	rotated    bool
 	readErrors int
 
+	// openError is how opening the file at path failed, as log_open_error= says it.
+	openError string
+
+	// logRead reports whether a sample read the log, and unreadSamples counts those that
+	// could not.
+	logRead       bool
+	unreadSamples int
+
 	// m3Settings are the error log's settings the M3 cycles last read, used only where
 	// the connection was refused.
 	m3Settings errorLogSettings
@@ -108,12 +116,52 @@ func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s Sample
 	}
 
 	if d.file == nil {
+		d.unreadSamples++
+
 		return d.writeReason(w, s, false)
 	}
+
+	d.logRead = true
 
 	events, from, to := d.readNew(false)
 
 	return d.writeEvents(w, s, events, from, to, false)
+}
+
+// ErrorLogState is what the deadlock tail among collectors found of the error log across
+// the window, for the console: read where any sample read it. ok is false where there is
+// no deadlock tail, or it never sampled.
+func ErrorLogState(collectors []Collector) (state dbcore.LogState, ok bool) {
+	for _, collector := range collectors {
+		if d, found := collector.(*Deadlocks); found {
+			return d.logState()
+		}
+	}
+
+	return dbcore.LogState{}, false
+}
+
+// logState is what the tail found of the log across the window: read where any sample
+// read it. ok is false for a tail that never sampled.
+func (d *Deadlocks) logState() (state dbcore.LogState, ok bool) {
+	if d.logRead {
+		return dbcore.LogState{Read: true, Path: d.path}, true
+	}
+
+	if d.unreadSamples == 0 {
+		return dbcore.LogState{}, false
+	}
+
+	reason := d.reason
+
+	switch reason {
+	case deadlockReasonLogUnread:
+		reason = logReasonSettingsUnread
+	case deadlockReasonUnreadable:
+		reason = logReasonUnreadable
+	}
+
+	return unreadLogState(reason, d.path, d.openError), true
 }
 
 // WriteClosing drains the log, including any open report, and closes it.
@@ -187,7 +235,7 @@ func (d *Deadlocks) open(path, reason string) {
 
 	file, err := os.Open(path)
 	if err != nil {
-		d.reason = deadlockReasonUnreadable
+		d.reason, d.openError = deadlockReasonUnreadable, openErrorClass(err)
 
 		return
 	}
@@ -195,7 +243,7 @@ func (d *Deadlocks) open(path, reason string) {
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
-		d.reason = deadlockReasonUnreadable
+		d.reason, d.openError = deadlockReasonUnreadable, openErrorClass(err)
 
 		return
 	}

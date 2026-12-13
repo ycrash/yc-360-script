@@ -48,6 +48,9 @@ type m3LogBlock struct {
 	tail      logTail
 	redaction *errorLineRedaction
 	language  *logLanguage
+
+	// state is what the last Read found of the log.
+	state dbcore.LogState
 }
 
 func newM3LogBlock(monitoringUser string, language *logLanguage) *m3LogBlock {
@@ -67,6 +70,9 @@ func newM3LogBlock(monitoringUser string, language *logLanguage) *m3LogBlock {
 func (*m3LogBlock) Info() dbcore.BlockInfo {
 	return dbcore.BlockInfo{Source: m3LogSource, Format: dbcore.FormatText}
 }
+
+// LogState implements dbcore.LogBlock.
+func (b *m3LogBlock) LogState() dbcore.LogState { return b.state }
 
 // direct reports whether the tail has the log open, as the cycle before left it.
 func (b *m3LogBlock) direct() bool { return b.tail.file != nil }
@@ -111,13 +117,17 @@ func (b *m3LogBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) (
 
 	header := dbcore.SampleHeader{Reads: reads}
 
+	source := b.tail.source
+
 	if open {
 		text = read.body()
 		fields = b.readFields(read, len(text))
 		header.Rows = read.written
 		header.Truncated = read.dropped > 0
+		b.state = dbcore.LogState{Read: true, Path: source.path}
 	} else {
 		fields = b.reasonFields()
+		b.state = source.unreadState()
 	}
 
 	err := cmp.Or(settingsErr, routeErr)

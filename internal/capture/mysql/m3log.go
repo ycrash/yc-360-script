@@ -85,6 +85,9 @@ func (s *errorLogSettings) set(logError, datadir, logErrorServices string) {
 type m3LogBlock struct {
 	settings *errorLogSettings
 	tail     errorLogTail
+
+	// state is what the last Read found of the log.
+	state dbcore.LogState
 }
 
 // Info implements dbcore.SampleBlock. The block sends no statement, so it is neither a
@@ -92,6 +95,9 @@ type m3LogBlock struct {
 func (*m3LogBlock) Info() dbcore.BlockInfo {
 	return dbcore.BlockInfo{Source: m3LogSource, Format: dbcore.FormatText}
 }
+
+// LogState implements dbcore.LogBlock.
+func (b *m3LogBlock) LogState() dbcore.LogState { return b.state }
 
 // Read reads what was added to the log since the cycle before. The block is written in every
 // cycle: with the lines, or with why the log cannot be read. It runs no statement, so its
@@ -103,8 +109,12 @@ func (b *m3LogBlock) Read(_ context.Context, _ MonitorCycle, body io.Writer) (db
 			return dbcore.SampleHeader{}, err
 		}
 
+		b.state = unreadLogState(unavailable.reason, b.tail.path, unavailable.openError)
+
 		return dbcore.SampleHeader{Status: dbcore.StatusOK, Fields: b.reasonFields(unavailable)}, nil
 	}
+
+	b.state = dbcore.LogState{Read: true, Path: b.tail.path}
 
 	r := b.tail.read()
 
@@ -197,6 +207,44 @@ func unavailableLogFields(e *logUnavailableError, path string) []dbcore.HeaderFi
 	}
 
 	return fields
+}
+
+// unreadLogState says why the error log at path, where the settings give one, could not
+// be read for reason, with openError how opening it failed, and what would let it be read.
+func unreadLogState(reason, path, openError string) dbcore.LogState {
+	state := dbcore.LogState{Path: path}
+
+	switch reason {
+	case logReasonSettingsUnread:
+		state.Why = "the server's log settings could not be read"
+
+	case logReasonStderr:
+		state.Why = "MySQL writes its error log to stderr, not to a file (log_error = stderr)"
+		state.Fix = "Set log_error to a file path and restart MySQL."
+
+	case logReasonNoDatadir:
+		state.Why = "log_error is a relative path, and the server did not give the data directory it is in"
+
+	case logReasonUnreadable:
+		switch openError {
+		case logOpenNotFound:
+			state.Why = path + " does not exist on this machine"
+			state.Fix = "Run the agent on the database's machine to read the log."
+
+		case logOpenPermissionDenied:
+			state.Why = "the agent's account may not read " + path
+			state.Fix = "Run the agent in the file's group: adm with Ubuntu's and Oracle's Debian packages, " +
+				"mysql with Oracle's RPMs."
+
+		default:
+			state.Why = "the agent cannot open " + path
+		}
+
+	default:
+		state.Why = "the error log could not be found"
+	}
+
+	return state
 }
 
 // errorLogTail reads the error log from one cycle to the next.

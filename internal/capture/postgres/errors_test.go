@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // measured on postgres:18, 2026-09-27, one session per event, with log_destination set to
@@ -708,10 +710,17 @@ func TestErrorsUnreadableLogLeavesTheFileEmpty(t *testing.T) {
 
 	assert.Empty(t, artifactText(t, results[0]), "no entry was read, and no line in the file says why")
 
+	const path = "/var/lib/postgresql/18/docker/log/postgresql-2026-08-15_000000.log"
+
 	assert.Equal(t, TailSummary{
 		UnreadSamples: 3,
 		NotRead:       reasonUnreadable,
-		NotReadPath:   "/var/lib/postgresql/18/docker/log/postgresql-2026-08-15_000000.log",
+		NotReadPath:   path,
+		unread: dbcore.LogState{
+			Path: path,
+			Why:  path + " does not exist on this machine",
+			Fix:  "Run the agent on the database's machine to read the log.",
+		},
 	}, collector.Summary(), "the summary does")
 }
 

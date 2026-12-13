@@ -3,6 +3,8 @@ package postgres
 import (
 	"fmt"
 	"strings"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // TailSummary is what a log tail did across the window: what its block headers say,
@@ -15,10 +17,15 @@ type TailSummary struct {
 	Entries int
 
 	// UnreadSamples counts the samples in which the log file could not be read.
-	// NotRead is the reason the last of them gave and NotReadPath the file it names.
-	UnreadSamples int
-	NotRead       string
-	NotReadPath   string
+	// NotRead is the reason the last of them gave and NotReadPath the file it names;
+	// SettingsHidden reports that the role could not see where the log is.
+	UnreadSamples  int
+	NotRead        string
+	NotReadPath    string
+	SettingsHidden bool
+
+	// unread says why the last of them could not read the log, for the console.
+	unread dbcore.LogState
 
 	// LimitReached is whether the file reached MaxArtifactBytes, after which no
 	// entry was copied.
@@ -54,7 +61,7 @@ func (s TailSummary) String() string {
 	}
 
 	if s.UnreadSamples > 0 {
-		why := notReadText(s.NotRead, s.NotReadPath)
+		why := notReadText(s.NotRead, s.NotReadPath, s.SettingsHidden)
 		if s.Read {
 			parts = append(parts, fmt.Sprintf("log file not read in %s (%s)",
 				countOf(s.UnreadSamples, "sample", "samples"), why))
@@ -88,12 +95,16 @@ func (s TailSummary) String() string {
 	return strings.Join(parts, ", ")
 }
 
-func notReadText(reason, path string) string {
+func notReadText(reason, path string, settingsHidden bool) string {
 	switch reason {
 	case reasonUnreadable:
 		return "cannot open " + path
 	case reasonUnresolved:
-		return "log file not found"
+		if settingsHidden {
+			return "this role cannot see where the log is"
+		}
+
+		return "no log file where the settings point"
 	case reasonCollectorOff:
 		return "logging_collector is off"
 	case reasonSettingsUnread:
@@ -101,6 +112,60 @@ func notReadText(reason, path string) string {
 	}
 
 	return reason
+}
+
+// LogState is what the tail found of the log across the window, for the console: read
+// where any sample read it. ok is false for a tail that never sampled.
+func (s TailSummary) LogState() (state dbcore.LogState, ok bool) {
+	if s.Read {
+		return dbcore.LogState{Read: true}, true
+	}
+
+	if s.UnreadSamples == 0 {
+		return dbcore.LogState{}, false
+	}
+
+	return s.unread, true
+}
+
+// unreadState says why the log could not be read from s, and what would let it be read.
+func (s logSource) unreadState() dbcore.LogState {
+	state := dbcore.LogState{Path: s.path}
+
+	switch s.reason {
+	case reasonUnreadable:
+		if s.missing {
+			state.Why = s.path + " does not exist on this machine"
+			state.Fix = "Run the agent on the database's machine to read the log."
+
+			break
+		}
+
+		state.Why = "the agent cannot open " + s.path
+		state.Fix = "Run the agent as the postgres OS user, or let its account read the log: a log_directory " +
+			"outside the data directory, log_file_mode = 0640, and the account in the postgres group."
+
+	case reasonCollectorOff:
+		state.Why = "logging_collector is off, so PostgreSQL writes no log file the agent can find"
+		state.Fix = "Set logging_collector = on and restart PostgreSQL."
+
+	case reasonUnresolved:
+		state.Why = "no log file was found where the server's settings point"
+
+		if s.settingsHidden {
+			state.Why = "this role cannot see where the server log is"
+			state.Fix = "Grant the role pg_monitor, or pg_read_all_settings, so that it may read " +
+				"data_directory and log_directory."
+		}
+
+	case reasonSettingsUnread:
+		state.Why = "the server's log settings could not be read"
+
+	default:
+		state.Why = "the server log could not be found"
+	}
+
+	return state
 }
 
 func countOf(n int, one, many string) string {

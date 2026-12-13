@@ -585,12 +585,14 @@ func TestLogBlockFindsALogTheCollectorStartedWritingMidRun(t *testing.T) {
 
 	assert.Equal(t, reasonCollectorOff, off.fields["reason"])
 	assert.Equal(t, LogAccessNone, off.fields["log_access"])
+	assert.Equal(t, logSource{reason: reasonCollectorOff}.unreadState(), h.block.LogState())
 
 	h.q.settings.loggingCollector = "on"
 
 	on := h.cycle()
 
 	assert.Equal(t, LogAccessDirect, on.fields["log_access"], "the settings are read again every cycle")
+	assert.Equal(t, dbcore.LogState{Read: true, Path: h.dir.path}, h.block.LogState())
 	assert.Equal(t, "true", on.fields["resolved_late"])
 	assert.Equal(t, 2, h.q.settingsReads)
 }

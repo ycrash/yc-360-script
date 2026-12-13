@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -105,6 +106,21 @@ type LogHistory struct {
 	maxBytes   int
 	maxScan    int64
 	chunk      int64
+
+	// summary is what Sample kept, for the console.
+	summary dbcore.HistorySummary
+}
+
+// LogHistorySummary is what the log history among collectors kept, for the console; zero
+// where there is none.
+func LogHistorySummary(collectors []Collector) dbcore.HistorySummary {
+	for _, collector := range collectors {
+		if history, ok := collector.(*LogHistory); ok {
+			return history.summary
+		}
+	}
+
+	return dbcore.HistorySummary{}
 }
 
 // logStart is where the deadlock tail begins: the log file the history read, still open,
@@ -219,13 +235,41 @@ func (h *LogHistory) Sample(ctx context.Context, q Querier, w io.Writer, s Sampl
 
 	r.collect(files)
 
+	h.summary = dbcore.HistorySummary{Before: historyBeforeIncident, NotReached: notReachedText(files[0].notReachedReason)}
+
 	for _, f := range files {
+		h.summary.Kept += len(f.written)
+		h.summary.Dropped += f.dropped
+
 		if err := h.writeBlock(w, s, window, f); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// notReachedText says why the history does not reach its window's start, for reason;
+// empty where it does.
+func notReachedText(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case notReachedNoEarlierFile:
+		return "the log has no earlier file"
+	case notReachedEarlierFileCompressed:
+		return "the earlier file is compressed"
+	case notReachedEarlierFileUnreadable:
+		return "the earlier file cannot be opened"
+	case notReachedFileLimit:
+		return "it reads one earlier file at most"
+	case notReachedScanLimit:
+		return fmt.Sprintf("it reads back at most %d MB", maxHistoryScan>>20)
+	case notReachedReadError:
+		return "a read of the log failed"
+	}
+
+	return reason
 }
 
 // newReader returns a reader of the log for window, under the history's limits.

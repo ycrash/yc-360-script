@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 const (
@@ -83,6 +86,21 @@ type LogHistory struct {
 	maxFiles   int
 	chunk      int64
 	segment    int64
+
+	// summary is what Sample kept, for the console.
+	summary dbcore.HistorySummary
+}
+
+// LogHistorySummary is what the log history among collectors kept, for the console; zero
+// where there is none.
+func LogHistorySummary(collectors []Collector) dbcore.HistorySummary {
+	for _, collector := range collectors {
+		if history, ok := collector.(*LogHistory); ok {
+			return history.summary
+		}
+	}
+
+	return dbcore.HistorySummary{}
 }
 
 func newLogHistory(incident time.Time) *LogHistory {
@@ -166,7 +184,11 @@ func (h *LogHistory) Sample(ctx context.Context, q RowQuerier, w io.Writer, s Sa
 
 	source := t.source
 
+	h.summary.Before = historyBeforeIncident
+
 	if source.format == logFormatStderr && t.settings.logLinePrefix != "" && !prefixHasTime(t.settings.logLinePrefix) {
+		h.summary.Unplaced = unplacedText(reasonNoEntryTimes)
+
 		return h.writeReasonBlock(w, s, window, source, reasonNoEntryTimes)
 	}
 
@@ -174,6 +196,8 @@ func (h *LogHistory) Sample(ctx context.Context, q RowQuerier, w io.Writer, s Sa
 
 	scan := r.scanBackward(t.file, t.offset)
 	if reason := scan.unplacedReason(); reason != "" {
+		h.summary.Unplaced = unplacedText(reason)
+
 		return h.writeReasonBlock(w, s, window, source, reason)
 	}
 
@@ -189,6 +213,13 @@ func (h *LogHistory) Sample(ctx context.Context, q RowQuerier, w io.Writer, s Sa
 
 	blocks[len(blocks)-1].notReached = notReached
 
+	h.summary.NotReached = notReachedText(notReached)
+
+	for _, block := range blocks {
+		h.summary.Kept += len(block.events)
+		h.summary.Dropped += block.dropped
+	}
+
 	if stopped != nil {
 		if err := h.writeReasonBlock(w, s, window, stopped.source, stopped.reason); err != nil {
 			return err
@@ -202,6 +233,45 @@ func (h *LogHistory) Sample(ctx context.Context, q RowQuerier, w io.Writer, s Sa
 	}
 
 	return nil
+}
+
+// unplacedText says why the history could place no entry in time, for reason.
+func unplacedText(reason string) string {
+	switch reason {
+	case reasonNoEntryTimes:
+		return "log_line_prefix gives the entries no time"
+	case reasonTimezoneUnknown:
+		return "the agent does not know the server's log_timezone"
+	}
+
+	return reason
+}
+
+// notReachedText says why the history does not reach its window's start, for reason;
+// empty where it does.
+func notReachedText(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case notReachedNoEarlierFile:
+		return "the log has no earlier file"
+	case notReachedFileLimit:
+		return fmt.Sprintf("it reads at most %d earlier files", maxHistoryFiles)
+	case notReachedScanLimit:
+		return "it reads back at most " + byteSize(maxHistoryScan)
+	case notReachedReadError:
+		return "a read of the log failed"
+	case notReachedEntriesWithoutTime:
+		return fmt.Sprintf("more than %d entries in a row have no time", maxUntimedEntries)
+	case reasonUnresolved:
+		return "the earlier files cannot be listed"
+	case reasonUnreadable:
+		return "an earlier file cannot be opened"
+	case reasonNoEntryTimes, reasonTimezoneUnknown:
+		return "an earlier file's entries cannot be placed in time: " + unplacedText(reason)
+	}
+
+	return reason
 }
 
 // historyReader reads the log for one sample, and holds what it may still read and keep.

@@ -39,6 +39,10 @@ func TestOnDemandFromAnotherMachineUploadsEveryFile(t *testing.T) {
 	requireSummaries(t, res.Console)
 	// In a container of its own the agent cannot see the database's processes, and says it cannot tell.
 	assert.Contains(t, res.Console, "pg_metadata.txt written (log_access=none, agent_on_db_host=unknown)", "the console")
+	assert.True(t, hasLine(res.Console, "The PostgreSQL server log was not read: /var/lib/postgresql/18/docker/log/postgresql-",
+		" does not exist on this machine. This capture has none of the log's errors, deadlocks, lock timeouts or "+
+			"checkpoints. Run the agent on the database's machine to read the log."),
+		"the console says the log is on the database's machine:\n%s", res.Console)
 
 	// The log is on the database's machine: each log file says it could not be read.
 	for _, dt := range logFiles {
