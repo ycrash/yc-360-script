@@ -220,6 +220,7 @@ options:
       username: yc_monitor
       password: ${YC_ORDERS_DB_PASSWORD}
       captureDuration: 120s
+      frequency: 30s
 ```
 
 ```sh

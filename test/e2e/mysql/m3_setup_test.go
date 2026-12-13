@@ -247,6 +247,7 @@ func TestM3AsTheDocumentationSetsItUp(t *testing.T) {
 		assert.Equal(t, io[1], io[2], "the I/O wait instruments on, of those there are")
 	}
 
+	assert.Empty(t, consoleLines(res.Console, ".frequency"), "the console's warnings about the documentation's frequency")
 	assertConsoleClean(t, res.Console)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
