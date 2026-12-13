@@ -336,6 +336,10 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 		PostgresLogHistoryFileName: postgres.LogHistorySummary(window.Collectors).String(),
 	}
 
+	if mode := p.explainMode(); mode != postgres.ExplainModeLogged && mode != postgres.ExplainModeAll {
+		notes[PostgresExplainFileName] = explainOffNote
+	}
+
 	result, err := p.uploadArtifacts(results, collected, notes)
 	if err != nil {
 		return result, err
@@ -409,6 +413,9 @@ func (p *PostgresCapture) explainMode() string {
 	return p.Target.Explain
 }
 
+// explainOffNote tells a reader of the summary why pg_explain.txt holds no plans.
+const explainOffNote = "explain is off, so it holds no plans (set explain: logged or explain: all in the db: block to capture them)"
+
 // uploadArtifacts uploads each artifact and sums up how each fared; notes adds what a
 // file's own summary cannot say, by file name.
 func (p *PostgresCapture) uploadArtifacts(
@@ -443,7 +450,7 @@ func (p *PostgresCapture) uploadArtifacts(
 
 		dt := pgSampledDataType(artifact.Artifact)
 		if dt == "" {
-			messages = append(messages, summary+"; not uploaded: dt value not yet assigned")
+			messages = append(messages, summary+"; not uploaded: the yCrash server has no name for this file yet")
 			ok = false
 
 			continue
@@ -507,10 +514,10 @@ func postgresArtifactMessage(artifact postgres.ArtifactResult) string {
 		return summary + "; the connection failed (see the error above)"
 
 	case postgres.StatusCancelled:
-		return summary + "; window cancelled"
+		return summary + "; stopped early: the agent was stopped before the capture window ended"
 
 	case postgres.StatusDeadlineExceeded:
-		return summary + "; window deadline exceeded"
+		return summary + "; cut off at the end of the capture window: a read was still running past it"
 
 	case postgres.StatusPartial:
 		// Skipped ticks alone make a file partial with no error to report.

@@ -706,7 +706,7 @@ func TestPostgresCaptureRunUnreachableTarget(t *testing.T) {
 		"and pg_catalog_map.txt, read once")
 	assert.Contains(t, result.Msg, PostgresMemoryFileName+" written (0/2 samples); the connection failed",
 		"and pg_memory.txt, on the cadence")
-	assert.Equal(t, len(postgresArtifactsAwaitingDT), strings.Count(result.Msg, "; not uploaded: dt value not yet assigned"),
+	assert.Equal(t, len(postgresArtifactsAwaitingDT), strings.Count(result.Msg, "; not uploaded: the yCrash server has no name for this file yet"),
 		"and exactly the held-back ones say why, after the refusal rather than instead of it")
 	assert.Contains(t, result.Msg, PostgresSlowQueriesFileName+" written (0/2 samples)")
 	assert.Contains(t, result.Msg, PostgresExplainFileName+" written (0/2 samples)",
@@ -879,7 +879,7 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 		"every artifact the run writes but the empty pg_errors.txt goes up under a dt of its own, "+
 			"the newest under the values the agent proposed")
 	assert.Equal(t, len(postgresArtifactsAwaitingDT),
-		strings.Count(result.Msg, "; not uploaded: dt value not yet assigned"),
+		strings.Count(result.Msg, "; not uploaded: the yCrash server has no name for this file yet"),
 		"nothing is held back while no artifact lacks a value; the rule stays for one that does")
 
 	assert.True(t, result.Ok,
@@ -1298,7 +1298,7 @@ func TestPostgresCaptureMessage(t *testing.T) {
 				Artifact: artifact, Status: postgres.StatusCancelled,
 				SamplesExpected: 2, SamplesWritten: 1,
 			},
-			want: "pg_bloat.txt written (1/2 samples); window cancelled",
+			want: "pg_bloat.txt written (1/2 samples); stopped early: the agent was stopped before the capture window ended",
 		},
 		{
 			name: "deadline exceeded",
@@ -1306,7 +1306,7 @@ func TestPostgresCaptureMessage(t *testing.T) {
 				Artifact: artifact, Status: postgres.StatusDeadlineExceeded,
 				SamplesExpected: 2, SamplesWritten: 1,
 			},
-			want: "pg_bloat.txt written (1/2 samples); window deadline exceeded",
+			want: "pg_bloat.txt written (1/2 samples); cut off at the end of the capture window: a read was still running past it",
 		},
 		{
 			name: "connection lost",
@@ -1325,4 +1325,24 @@ func TestPostgresCaptureMessage(t *testing.T) {
 			assert.Equal(t, tt.want, postgresArtifactMessage(tt.result))
 		})
 	}
+}
+
+func TestPostgresCaptureSaysPgExplainHoldsNoPlansWhenExplainIsOff(t *testing.T) {
+	chdirToCaptureDir(t)
+
+	off := withWindow(t, 2*time.Minute)
+
+	result, err := (&PostgresCapture{Target: off}).Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Contains(t, result.Msg, PostgresExplainFileName+" written (0/2 samples); the connection failed (see the error above); explain is off, so it holds no plans (set explain: logged or explain: all")
+	assert.Equal(t, 1, strings.Count(result.Msg, "explain is off"), "only pg_explain.txt says it")
+
+	on := withWindow(t, 2*time.Minute)
+	on.Explain = "logged"
+
+	result, err = (&PostgresCapture{Target: on}).Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.NotContains(t, result.Msg, "explain is off", "a run that asked for plans says nothing of the kind")
 }

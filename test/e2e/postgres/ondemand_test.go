@@ -155,7 +155,7 @@ func TestOnDemandStoppedEarlySendsWhatItHas(t *testing.T) {
 			"%s as the server received it", file)
 	}
 
-	assert.Contains(t, res.Console, "window cancelled", "the console")
+	assert.Contains(t, res.Console, "stopped early: the agent was stopped before the capture window ended", "the console")
 	harness.RequireFinLast(t, srv)
 	harness.RequireNoViolations(t, srv)
 }

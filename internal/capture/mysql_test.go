@@ -61,5 +61,28 @@ func TestAMariaDBTargetIsAWarning(t *testing.T) {
 
 	warnMariaDB(mysql.Metadata{MySQLVariant: mysql.VariantMariaDB, Version: "10.11.6-MariaDB"})
 	assert.Contains(t, logs.String(), `"level":"warn"`)
-	assert.Contains(t, logs.String(), "MariaDB 10.11.6-MariaDB, which the MySQL capture does not support")
+	assert.Contains(t, logs.String(), "MariaDB (server version 10.11.6-MariaDB), which this capture does not support")
+}
+
+func TestMySQLArtifactMessagesSayWhyTheWindowStopped(t *testing.T) {
+	artifact := mysql.Artifact{Name: "my_sessions", FileName: "my_sessions.txt"}
+
+	stopped := mysqlArtifactMessage(mysql.ArtifactResult{
+		Artifact: artifact, Status: mysql.StatusCancelled, SamplesExpected: 2, SamplesWritten: 1,
+	})
+	assert.Equal(t, "my_sessions.txt written (1/2 samples); stopped early: the agent was stopped before the capture window ended", stopped)
+
+	cut := mysqlArtifactMessage(mysql.ArtifactResult{
+		Artifact: artifact, Status: mysql.StatusDeadlineExceeded, SamplesExpected: 2, SamplesWritten: 1,
+	})
+	assert.Equal(t, "my_sessions.txt written (1/2 samples); cut off at the end of the capture window: a read was still running past it", cut)
+}
+
+func TestTheMariaDBWarningIsNotRepeatedInTheMetadataSummary(t *testing.T) {
+	summary := mysqlArtifactSummary(
+		mysql.ArtifactResult{Artifact: mysql.Artifact{Name: "my_metadata", FileName: MySQLMetadataFileName}},
+		mysql.Metadata{MySQLVariant: mysql.VariantMariaDB, LogAccess: "direct", AgentOnDBHost: "yes"},
+	)
+
+	assert.Equal(t, MySQLMetadataFileName+" written (mysql_variant=mariadb, log_access=direct, agent_on_db_host=yes)", summary)
 }

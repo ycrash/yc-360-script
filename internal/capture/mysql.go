@@ -188,8 +188,8 @@ func warnMariaDB(m mysql.Metadata) {
 		return
 	}
 
-	logger.Warn().Msgf("The db: target is MariaDB %s, which the MySQL capture does not support: "+
-		"my_metadata.txt records the server, and the other my_* files what it refused or lacks.", m.Version)
+	logger.Warn().Msgf("The db: target is MariaDB (server version %s), which this capture does not support. "+
+		"The capture goes on, but many my_*.txt files will be empty or record what the server refused.", m.Version)
 }
 
 // Kill overrides Capture.Kill, which ignores a nil Cmd.
@@ -291,7 +291,7 @@ func (c *MySQLCapture) uploadArtifacts(
 
 		dt := mySampledDataType(artifact.Artifact)
 		if dt == "" {
-			messages = append(messages, summary+"; not uploaded: dt value not yet assigned")
+			messages = append(messages, summary+"; not uploaded: the yCrash server has no name for this file yet")
 			ok = false
 
 			continue
@@ -325,11 +325,6 @@ func mysqlArtifactSummary(artifact mysql.ArtifactResult, collected mysql.Metadat
 	parts := []string{fmt.Sprintf("%s written (mysql_variant=%s, log_access=%s, agent_on_db_host=%s)",
 		MySQLMetadataFileName, collected.MySQLVariant, collected.LogAccess, collected.AgentOnDBHost)}
 
-	// MariaDB lacks performance_schema tables the other files read; say so.
-	if collected.MySQLVariant == mysql.VariantMariaDB {
-		parts = append(parts, "MariaDB is not supported by the MySQL capture; the other my_* files record refusals")
-	}
-
 	for _, probe := range []struct{ name, err string }{
 		{"server facts query failed", collected.ServerFactsError},
 		{"settings query failed", collected.SettingsError},
@@ -358,10 +353,10 @@ func mysqlArtifactMessage(artifact mysql.ArtifactResult) string {
 		return summary + "; the connection failed (see the error above)"
 
 	case mysql.StatusCancelled:
-		return summary + "; window cancelled"
+		return summary + "; stopped early: the agent was stopped before the capture window ended"
 
 	case mysql.StatusDeadlineExceeded:
-		return summary + "; window deadline exceeded"
+		return summary + "; cut off at the end of the capture window: a read was still running past it"
 
 	case mysql.StatusPartial:
 		if artifact.Err == "" {
