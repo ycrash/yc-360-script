@@ -48,7 +48,7 @@ func TestMySQLWindowCeilingFollowsOnlyCapture(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, MaxCaptureDuration, m.CaptureDuration.Duration(), "an uploading run keeps the shorter ceiling")
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "db.captureDuration 16h0m0s exceeds the 2h0m0s maximum")
+	assert.Contains(t, warnings[0], "db.captureDuration 16h exceeds the 2h maximum")
 
 	m = validMySQL()
 	m.CaptureDuration = newDuration(16 * time.Hour)
@@ -100,7 +100,7 @@ func TestMySQLMessagesNameTheirOwnBlock(t *testing.T) {
 		"db.host is required",
 		"db.username is required",
 		"db.port 70000 is out of range",
-		"db.tls.caFile and tls.serverName have no effect",
+		"db.tls.caFile has no effect",
 	} {
 		assert.ErrorContains(t, err, want)
 	}

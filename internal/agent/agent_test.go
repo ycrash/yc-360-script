@@ -2,6 +2,7 @@ package agent
 
 import (
 	"testing"
+	"time"
 
 	"yc-agent/internal/config"
 	"yc-agent/internal/logger"
@@ -188,8 +189,17 @@ func TestResolvePidsFromToken(t *testing.T) {
 	})
 }
 
-func TestM3ModeLineIncludesTheDatabasesEngine(t *testing.T) {
-	assert.Equal(t, "Running M3 mode", m3ModeLine(""))
-	assert.Equal(t, "Running M3 mode: database monitoring (db: engine postgres, no application target)", m3ModeLine("postgres"))
-	assert.Equal(t, "Running M3 mode: database monitoring (db: engine mysql, no application target)", m3ModeLine("mysql"))
+func TestDatabaseModeLinesNameTheTarget(t *testing.T) {
+	assert.Equal(t, "Running M3 mode", m3ModeLine(nil, time.Minute))
+
+	postgres := config.DBTargetInfo{Engine: "PostgreSQL", ID: "orders", Address: "db1:5432"}
+	assert.Equal(t, `Monitoring the PostgreSQL database "orders" (db1:5432) every 1m.`, m3ModeLine(&postgres, time.Minute))
+
+	mysql := config.DBTargetInfo{Engine: "MySQL", ID: "shop", Address: "db2:3306"}
+	assert.Equal(t, `Monitoring the MySQL database "shop" (db2:3306) every 1m30s.`, m3ModeLine(&mysql, 90*time.Second))
+
+	postgres.CaptureDuration = 2 * time.Minute
+	assert.Equal(t, `Capturing the PostgreSQL database "orders" (db1:5432) for 2m.`, databaseCaptureLine(postgres, false))
+	assert.Equal(t, `Capturing the PostgreSQL database "orders" (db1:5432) for 2m. `+
+		"Nothing is uploaded: the files are packed into a local .zst archive, named when the capture ends.", databaseCaptureLine(postgres, true))
 }

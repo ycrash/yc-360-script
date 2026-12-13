@@ -29,7 +29,8 @@ database. `engine` is required and has no default: it decides the port, the
 defaults and the keys the entry takes, so a file without it is refused rather
 than read as one engine or the other. It takes `postgres` or `mysql`, the
 `engine=` every file this capture writes names; any other value, such as
-`oracle` or `postgresql`, is refused at startup with the engines this agent
+`oracle` or `postgresql`, is refused at startup with what to write: `postgresql`
+is answered with `engine: postgres`, any other with the two engines this agent
 captures. `id` names that target and is required. It takes ASCII letters,
 digits, `-`, `_` and `.`, starts with a letter or a digit, and is at most 64
 characters long: `orders-primary` and `orders_db.eu-1` pass, while
@@ -53,7 +54,13 @@ installations that share one environment file apart.
 capped at `2h`, or at `24h` on a run with `-onlyCapture`, which saves the
 capture locally and uploads nothing. A longer value is cut to the cap, with a
 warning that says so. `-m3` ignores `-onlyCapture`, so under `-m3` the cap stays
-`2h`.
+`2h`. Under `-m3`,
+`captureDuration` and `frequency` apply only to the full capture the yCrash server
+asks for, and the startup refusals and warnings about them say so.
+
+A value of the wrong kind, such as `port: five` or `tls: false`, is refused at
+startup with the key, its line and what to write, for example `db.port (line 5)
+must be a whole number, found "five"`.
 
 A long `-onlyCapture` window needs disk space on the machine running the agent.
 The files grow with every sample until the window closes, and most with the

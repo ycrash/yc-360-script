@@ -53,7 +53,7 @@ func TestM3RefusesAMistakeInTheConfigAtStartup(t *testing.T) {
 			name: "no captureDuration",
 			config: targetConfig("  m3Frequency: 1m\n", "id: "+targetID, "engine: mysql", "host: 127.0.0.1",
 				"username: "+monitorUser),
-			message: "db.captureDuration is required",
+			message: "db.captureDuration is required: how long a full capture lasts, for example 2m (at most 2h)",
 		},
 		{
 			name: "no id",

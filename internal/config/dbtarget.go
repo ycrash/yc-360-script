@@ -300,36 +300,72 @@ func captureDurationCeiling(onlyCapture bool) time.Duration {
 	return MaxCaptureDuration
 }
 
-// captureDurationLimit states the ceiling in a refusal, naming the longer one when it is not in force.
-func captureDurationLimit(onlyCapture bool) string {
-	if onlyCapture {
-		return fmt.Sprintf("at most %s with -onlyCapture", MaxOnlyCaptureDuration)
+// captureDurationLimit states the ceiling in a refusal, naming the longer one only where
+// -onlyCapture can still raise it: not under -m3, which drops -onlyCapture.
+func captureDurationLimit(onlyCapture, monitoring bool) string {
+	switch {
+	case onlyCapture:
+		return fmt.Sprintf("at most %s with -onlyCapture", ShortDuration(MaxOnlyCaptureDuration))
+
+	case monitoring:
+		return fmt.Sprintf("at most %s", ShortDuration(MaxCaptureDuration))
 	}
 
-	return fmt.Sprintf("at most %s, or %s with -onlyCapture", MaxCaptureDuration, MaxOnlyCaptureDuration)
+	return fmt.Sprintf("at most %s, or %s with -onlyCapture",
+		ShortDuration(MaxCaptureDuration), ShortDuration(MaxOnlyCaptureDuration))
 }
 
-// validateWindow checks and clamps captureDuration and frequency; onlyCapture raises the ceiling.
-func (t *DBTarget) validateWindow(key, fastFiles string, onlyCapture bool) (warnings []string, errs []error) {
+// ShortDuration writes a duration as the docs do, 2h and 5m rather than 2h0m0s and 5m0s.
+func ShortDuration(d time.Duration) string {
+	s := d.String()
+
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+
+	return s
+}
+
+// validateWindow checks and clamps captureDuration and frequency; onlyCapture raises the
+// ceiling. monitoring is a run under -m3, where both keys apply only to the full capture
+// the yCrash server asks for.
+func (t *DBTarget) validateWindow(key, fastFiles string, onlyCapture, monitoring bool) (warnings []string, errs []error) {
 	ceiling := captureDurationCeiling(onlyCapture)
 
 	// Over-ceiling clamps and warns (partial intent); missing or non-positive is rejected outright.
 	switch {
+	case t.CaptureDuration == nil && monitoring:
+		errs = append(errs, fmt.Errorf(
+			"%s.captureDuration is required: how long a full capture lasts, for example 2m (%s)",
+			key, captureDurationLimit(onlyCapture, monitoring)))
+
 	case t.CaptureDuration == nil:
 		errs = append(errs, fmt.Errorf(
-			"%s.captureDuration is required - how long to capture, for example 2m (%s)",
-			key, captureDurationLimit(onlyCapture)))
+			"%s.captureDuration is required: how long to capture, for example 2m (%s)",
+			key, captureDurationLimit(onlyCapture, monitoring)))
 
 	case t.CaptureDuration.Duration() <= 0:
 		errs = append(errs, fmt.Errorf(
 			"%s.captureDuration is %s - it must be positive (%s)",
-			key, t.CaptureDuration, captureDurationLimit(onlyCapture)))
+			key, ShortDuration(t.CaptureDuration.Duration()), captureDurationLimit(onlyCapture, monitoring)))
 
 	case t.CaptureDuration.Duration() > ceiling && onlyCapture:
 		warnings = append(warnings, fmt.Sprintf(
 			"%s.captureDuration %s exceeds the %s maximum for -onlyCapture - capturing for %s instead. "+
 				"The window is a load commitment against a shared database.",
-			key, t.CaptureDuration, ceiling, ceiling))
+			key, ShortDuration(t.CaptureDuration.Duration()), ShortDuration(ceiling), ShortDuration(ceiling)))
+
+		t.CaptureDuration = newDuration(ceiling)
+
+	case t.CaptureDuration.Duration() > ceiling && monitoring:
+		warnings = append(warnings, fmt.Sprintf(
+			"%s.captureDuration %s exceeds the %s maximum - a full capture will last %s instead. "+
+				"The window is a load commitment against a shared database.",
+			key, ShortDuration(t.CaptureDuration.Duration()), ShortDuration(ceiling), ShortDuration(ceiling)))
 
 		t.CaptureDuration = newDuration(ceiling)
 
@@ -338,7 +374,8 @@ func (t *DBTarget) validateWindow(key, fastFiles string, onlyCapture bool) (warn
 			"%s.captureDuration %s exceeds the %s maximum - capturing for %s instead. "+
 				"The window is a load commitment against a shared database. "+
 				"A run with -onlyCapture, outside M3 mode, may capture for up to %s.",
-			key, t.CaptureDuration, ceiling, ceiling, MaxOnlyCaptureDuration))
+			key, ShortDuration(t.CaptureDuration.Duration()), ShortDuration(ceiling), ShortDuration(ceiling),
+			ShortDuration(MaxOnlyCaptureDuration)))
 
 		t.CaptureDuration = newDuration(ceiling)
 	}
@@ -354,14 +391,20 @@ func (t *DBTarget) validateWindow(key, fastFiles string, onlyCapture bool) (warn
 	case t.Frequency.Duration() <= 0:
 		errs = append(errs, fmt.Errorf(
 			"%s.frequency is %s - it must be positive (omit the key for the %s default)",
-			key, t.Frequency, DefaultFrequency))
+			key, ShortDuration(t.Frequency.Duration()), ShortDuration(DefaultFrequency)))
 
 	case t.Frequency.Duration() < MinFrequency:
+		sampling := "sampling"
+		if monitoring {
+			sampling = "a full capture will sample"
+		}
+
 		warnings = append(warnings, fmt.Sprintf(
-			"%s.frequency %s is below the %s minimum - sampling every %s instead. "+
+			"%s.frequency %s is below the %s minimum - %s every %s instead. "+
 				"A sample's statements are bounded at %s, so a faster cadence would let one slow "+
 				"sample outrun the tick behind it.",
-			key, t.Frequency, MinFrequency, MinFrequency, MinFrequency))
+			key, ShortDuration(t.Frequency.Duration()), ShortDuration(MinFrequency), sampling,
+			ShortDuration(MinFrequency), ShortDuration(MinFrequency)))
 
 		t.Frequency = newDuration(MinFrequency)
 	}
@@ -369,33 +412,50 @@ func (t *DBTarget) validateWindow(key, fastFiles string, onlyCapture bool) (warn
 	// Warn: a short window at the default frequency would be two samples of most files.
 	if t.CaptureDuration != nil && t.Frequency.Duration() > 0 && t.CaptureDuration.Duration() > 0 &&
 		t.Frequency.Duration() >= t.CaptureDuration.Duration() {
-		warnings = append(warnings, t.bookendWarning(key, fastFiles, frequencyDefaulted))
+		warnings = append(warnings, t.bookendWarning(key, fastFiles, frequencyDefaulted, monitoring))
 	}
 
 	return warnings, errs
 }
 
 // bookendWarning names the files left with only opening and closing samples.
-func (t *DBTarget) bookendWarning(key, fastFiles string, frequencyDefaulted bool) string {
+func (t *DBTarget) bookendWarning(key, fastFiles string, frequencyDefaulted, monitoring bool) string {
 	window := t.CaptureDuration.Duration()
 	fast := FastFrequency(t.Frequency.Duration())
 
 	consequence := "normal-speed and expensive-speed files will produce only the opening and " +
 		"closing samples, no samples in between"
+	if monitoring {
+		consequence = "a full capture, started when the yCrash server asks for one, will then " +
+			"produce only the opening and closing samples of the normal-speed and expensive-speed " +
+			"files, none in between"
+	}
+
 	if fast < window {
 		consequence += fmt.Sprintf("; fast-speed files (%s) are unaffected, "+
-			"sampled every %s", fastFiles, fast)
+			"sampled every %s", fastFiles, ShortDuration(fast))
+	}
+
+	if monitoring {
+		consequence = strings.ToUpper(consequence[:1]) + consequence[1:]
+	}
+
+	separator := " - "
+	if monitoring {
+		separator = ". "
 	}
 
 	if frequencyDefaulted {
 		return fmt.Sprintf("%s.frequency is unset and defaults to %s, which meets or exceeds "+
-			"%s.captureDuration (%s) - %s. Set %s.frequency (for example 30s) to sample "+
+			"%s.captureDuration (%s)%s%s. Set %s.frequency (for example 30s) to sample "+
 			"the normal-speed files within the window.",
-			key, DefaultFrequency, key, t.CaptureDuration, consequence, key)
+			key, ShortDuration(DefaultFrequency), key, ShortDuration(t.CaptureDuration.Duration()),
+			separator, consequence, key)
 	}
 
-	return fmt.Sprintf("%s.frequency (%s) meets or exceeds %s.captureDuration (%s) - %s.",
-		key, t.Frequency, key, t.CaptureDuration, consequence)
+	return fmt.Sprintf("%s.frequency (%s) meets or exceeds %s.captureDuration (%s)%s%s.",
+		key, ShortDuration(t.Frequency.Duration()), key, ShortDuration(t.CaptureDuration.Duration()),
+		separator, consequence)
 }
 
 // MaxTargetIDLength caps a target's id.
@@ -429,16 +489,16 @@ func targetIDError(key, id string) error {
 // validateIdentity requires the target's name, address and user, and a port in range.
 func (t *DBTarget) validateIdentity(key string) (errs []error) {
 	if t.ID == "" {
-		errs = append(errs, fmt.Errorf("%s.id is required - a name for this target, "+
-			"for example orders-primary; every sample block carries it as target_id", key))
+		errs = append(errs, fmt.Errorf("%s.id is required: a name for this database, "+
+			"for example orders-primary (it identifies this database in yCrash)", key))
 	} else if err := targetIDError(key, t.ID); err != nil {
 		errs = append(errs, err)
 	}
 	if t.Host == "" {
-		errs = append(errs, fmt.Errorf("%s.host is required", key))
+		errs = append(errs, fmt.Errorf("%s.host is required: the database server's host name or address", key))
 	}
 	if t.Username == "" {
-		errs = append(errs, fmt.Errorf("%s.username is required", key))
+		errs = append(errs, fmt.Errorf("%s.username is required: the database user to connect as", key))
 	}
 
 	if t.Port < 1 || t.Port > 65535 {
@@ -462,9 +522,17 @@ func (t *DBTarget) validateTLS(key string) (warnings []string, errs []error) {
 		errs = append(errs, fmt.Errorf("%s.tls.verifyServerCertificate is true but "+
 			"tls.enabled is false - a certificate can only be checked over TLS", key))
 
-	case !enabled && (t.TLS.CAFile != "" || t.TLS.ServerName != ""):
+	case !enabled && t.TLS.CAFile != "" && t.TLS.ServerName != "":
 		errs = append(errs, fmt.Errorf("%s.tls.caFile and tls.serverName have no effect "+
 			"when tls.enabled is false - remove them, or enable TLS", key))
+
+	case !enabled && t.TLS.CAFile != "":
+		errs = append(errs, fmt.Errorf("%s.tls.caFile has no effect "+
+			"when tls.enabled is false - remove it, or enable TLS", key))
+
+	case !enabled && t.TLS.ServerName != "":
+		errs = append(errs, fmt.Errorf("%s.tls.serverName has no effect "+
+			"when tls.enabled is false - remove it, or enable TLS", key))
 
 	case !enabled:
 		warnings = append(warnings, key+".tls.enabled=false - the connection will not be "+
@@ -472,7 +540,7 @@ func (t *DBTarget) validateTLS(key string) (warnings []string, errs []error) {
 
 	case !verified && t.TLS.CAFile != "":
 		errs = append(errs, fmt.Errorf("%s.tls.caFile is set but "+
-			"tls.verifyServerCertificate is not - the CA is used only to verify the server's "+
+			"tls.verifyServerCertificate is not true - the CA is used only to verify the server's "+
 			"certificate; set verifyServerCertificate: true, or remove caFile", key))
 	}
 
@@ -516,8 +584,8 @@ func checkCAFile(path string) (string, error) {
 func agentOnDBHostWarning(key string) string {
 	return key + ".agentOnDbHost=true - this machine's process list, " +
 		"connection table, kernel messages and kernel settings will be captured and filed " +
-		"under the database whenever the run cannot establish for itself that the two are " +
-		"the same machine. A run that establishes they are not still skips them."
+		"under the database whenever the run cannot establish for itself that this machine is the database's " +
+		"machine. A run that establishes it is not still skips them."
 }
 
 // expandPassword resolves ${NAME} in the password from the environment.
@@ -539,7 +607,8 @@ func (t *DBTarget) expandPassword(key string) []error {
 			if !reported[name] {
 				reported[name] = true
 				errs = append(errs, fmt.Errorf(
-					"%s.password references ${%s}, which is not set in the environment", key, name))
+					"%s.password references ${%s}, which is not set in the environment of the yc process "+
+						"(for a service, the environment its unit or wrapper sets, not your shell's)", key, name))
 			}
 			return ref
 		case value == "":

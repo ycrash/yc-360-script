@@ -115,8 +115,8 @@ func TestM3SendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 		}
 	}
 
-	assert.Contains(t, res.Console, "Running M3 mode: database monitoring (db: engine postgres, no application target)",
-		"the console")
+	assert.Contains(t, res.Console, `Monitoring the PostgreSQL database "`+targetID+`" (host.docker.internal:`, "the console")
+	assert.Contains(t, res.Console, ") every 40s.", "the console")
 	assert.Contains(t, res.Console, targetID+": sample sent; PostgreSQL was read. (status=complete sent=true", "the console")
 	assert.GreaterOrEqual(t, len(harness.RequestsTo(srv, fakeserver.M3Fin)), 2, "requests to /m3-fin")
 	harness.RequireEveryRequest(t, srv, 200)

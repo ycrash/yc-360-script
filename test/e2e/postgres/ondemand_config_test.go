@@ -82,7 +82,7 @@ func TestOnDemandConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 			name: "one target written without the list",
 			old:  "    - id: e2e-db\n      engine: postgres\n      host: 127.0.0.1\n      port: 5432\n      username: yc_monitor\n      password: ${YC_PG_PASSWORD}\n      tls:\n        enabled: false\n      captureDuration: 30s\n",
 			new:  "    id: e2e-db\n    engine: postgres\n    host: 127.0.0.1\n    port: 5432\n    username: yc_monitor\n    password: ${YC_PG_PASSWORD}\n    tls:\n      enabled: false\n    captureDuration: 30s\n",
-			want: []string{"db: (line 4) is a list of targets - write the target as its one entry, starting with - id: <a name for this target>"},
+			want: []string{"db: (line 4) holds one target written as keys, but db: is a list - write it as its one entry, starting with - id: <a name for this target>"},
 		},
 		{
 			name: "two targets",
@@ -98,38 +98,38 @@ func TestOnDemandConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 		{
 			name: "an engine this agent does not capture",
 			old:  "      engine: postgres\n", new: "      engine: oracle\n",
-			want: []string{`db.engine "oracle" (line 5) is not an engine this agent captures - it captures postgres and mysql`},
+			want: []string{`db.engine "oracle" (line 5) is not an engine this agent captures - it captures postgres and mysql - write engine: postgres or engine: mysql`},
 		},
 		{
 			name: "a postgres: block, which db: replaced",
 			old:  "  db:\n    - id: e2e-db\n      engine: postgres\n", new: "  postgres:\n    - id: e2e-db\n",
 			want: []string{"options.postgres (line 3) is not a key the configuration file takes - " +
-				"write the target under options: as db:, with engine: postgres beside its other keys"},
+				"write the target under options: as db:, a list of one target: - id: <a name for this target>, then engine: postgres and its other keys beside it"},
 		},
 		{
 			name: "no id",
 			old:  "    - id: e2e-db\n      engine: postgres\n", new: "    - engine: postgres\n",
-			want: []string{"db.id is required - a name for this target, for example orders-primary"},
+			want: []string{"db.id is required: a name for this database, for example orders-primary"},
 		},
 		{
 			name: "no captureDuration",
 			old:  "      captureDuration: 30s\n", new: "",
-			want: []string{"db.captureDuration is required - how long to capture, for example 2m"},
+			want: []string{"db.captureDuration is required: how long to capture, for example 2m"},
 		},
 		{
 			name: "caFile without TLS",
 			old:  "        enabled: false\n", new: "        enabled: false\n        caFile: ca.crt\n",
-			want: []string{"db.tls.caFile and tls.serverName have no effect when tls.enabled is false - remove them, or enable TLS"},
+			want: []string{"db.tls.caFile has no effect when tls.enabled is false - remove it, or enable TLS"},
 		},
 		{
 			name: "a databases list",
 			old:  "options:\n", new: "options:\n  databases: []\n",
-			want: []string{"options.databases (line 3) is not a key the configuration file takes - write the database under options: as db:"},
+			want: []string{"options.databases (line 3) is not a key the configuration file takes - write the database under options: as db:, a list of one target: - id: <a name for this target>, then engine: postgres or mysql and its other keys beside it"},
 		},
 		{
 			name: "a password variable that is not set",
 			old:  "password: ${YC_PG_PASSWORD}", new: "password: ${YC_PG_PASSWORD_NOT_SET}",
-			want: []string{"db.password references ${YC_PG_PASSWORD_NOT_SET}, which is not set in the environment"},
+			want: []string{"db.password references ${YC_PG_PASSWORD_NOT_SET}, which is not set in the environment of the yc process"},
 		},
 		{
 			name: "explain: true",

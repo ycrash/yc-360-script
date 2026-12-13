@@ -3,9 +3,13 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
+	"net"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -105,15 +109,17 @@ func refuseDatabaseKeys(root, options *yaml.Node) error {
 		for _, engine := range engines {
 			if key, _ := mappingEntry(place.node, engine); key != nil {
 				return fmt.Errorf("%s%s (line %d) is not a key the configuration file takes - write the "+
-					"target under options: as db:, with engine: %s beside its other keys",
+					"target under options: as db:, a list of one target: - id: <a name for this target>, "+
+					"then engine: %s and its other keys beside it",
 					place.prefix, engine, key.Line, engine)
 			}
 		}
 
 		if key, _ := mappingEntry(place.node, "databases"); key != nil {
 			return fmt.Errorf("%sdatabases (line %d) is not a key the configuration file takes - write the "+
-				"database under options: as db:, a list of one target starting with - id: <a name for this target>",
-				place.prefix, key.Line)
+				"database under options: as db:, a list of one target: - id: <a name for this target>, "+
+				"then engine: %s and its other keys beside it",
+				place.prefix, key.Line, strings.Join(engines, " or "))
 		}
 	}
 
@@ -135,9 +141,13 @@ func dbTargetEntry(block *yaml.Node) (*yaml.Node, error) {
 	case block.Kind == yaml.ScalarNode && block.ShortTag() == "!!null":
 		return nil, fmt.Errorf("db: lists no target - it takes one entry, %s", firstEntry)
 
+	case block.Kind == yaml.MappingNode:
+		return nil, fmt.Errorf("db: (line %d) holds one target written as keys, but db: is a list - "+
+			"write it as its one entry, %s", block.Line, firstEntry)
+
 	case block.Kind != yaml.SequenceNode:
-		return nil, fmt.Errorf("db: (line %d) is a list of targets - write the target as its one entry, %s",
-			block.Line, firstEntry)
+		return nil, fmt.Errorf("db: (line %d) holds %s, but db: is a list - write the target as its one entry, %s",
+			block.Line, describeValue(block), firstEntry)
 
 	case len(block.Content) == 0:
 		return nil, fmt.Errorf("db: lists no target - it takes one entry, %s", firstEntry)
@@ -154,8 +164,8 @@ func dbTargetEntry(block *yaml.Node) (*yaml.Node, error) {
 
 	entry := unaliased(block.Content[0])
 	if entry.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("db: (line %d) holds a %s, not a target - write its one entry as keys, %s",
-			entry.Line, entry.ShortTag(), firstEntry)
+		return nil, fmt.Errorf("db: (line %d) holds %s, not a target - write its one entry as keys, %s",
+			entry.Line, describeValue(entry), firstEntry)
 	}
 
 	return entry, nil
@@ -191,18 +201,67 @@ func entryEngine(entry *yaml.Node) (string, error) {
 			strings.Join(engines, " or "))
 
 	case !slices.Contains(engines, engine):
-		return "", fmt.Errorf("db.engine %q (line %d) is not an engine this agent captures - it captures %s",
-			value.Value, value.Line, strings.Join(engines, " and "))
+		return "", fmt.Errorf("db.engine %q (line %d) is not an engine this agent captures - %s",
+			value.Value, value.Line, engineAdvice(engine))
 	}
 
 	return engine, nil
+}
+
+// engineAliases are values near an engine's name, each with the engine to write for it.
+var engineAliases = map[string]string{
+	"postgresql": EnginePostgres,
+	"postgre":    EnginePostgres,
+	"pgsql":      EnginePostgres,
+	"pg":         EnginePostgres,
+}
+
+// engineAdvice says what to write in place of an engine value this agent does not take.
+func engineAdvice(engine string) string {
+	if near, ok := engineAliases[engine]; ok {
+		return "write engine: " + near
+	}
+
+	return "it captures " + strings.Join(engines, " and ") + " - write engine: " +
+		strings.Join(engines, " or engine: ")
+}
+
+// describeValue says what kind of value a node holds, for a refusal that found another kind.
+func describeValue(node *yaml.Node) string {
+	node = unaliased(node)
+
+	switch node.Kind {
+	case yaml.MappingNode:
+		return "a block of keys"
+
+	case yaml.SequenceNode:
+		return "a list"
+	}
+
+	switch node.ShortTag() {
+	case "!!null":
+		return "an empty value"
+
+	case "!!int", "!!float":
+		return "a number"
+
+	case "!!bool":
+		return "true or false"
+	}
+
+	return "a text value"
 }
 
 // decodeEntry refuses a key the engine does not take, with its line, then decodes the entry.
 func decodeEntry[T any](engine string, entry *yaml.Node) (*T, error) {
 	var decoded dbEntry[T]
 
-	if errs := unknownKeys(dbKey, "a "+engine+" target", entry, reflect.TypeOf(decoded)); len(errs) > 0 {
+	typ := reflect.TypeOf(decoded)
+
+	errs := unknownKeys(dbKey, "a "+engine+" target", entry, typ)
+	errs = append(errs, valueTypeErrors(dbKey, entry, typ)...)
+
+	if len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 
@@ -244,6 +303,47 @@ func (o *Options) DBTargetID() string {
 	return ""
 }
 
+// DBTargetInfo is the configured database target as a console line names it.
+type DBTargetInfo struct {
+	// Engine is the engine's name for a person: PostgreSQL or MySQL.
+	Engine string
+	ID     string
+	// Address is host:port.
+	Address string
+	// CaptureDuration is how long a full capture lasts, after validation.
+	CaptureDuration time.Duration
+}
+
+// DBTarget describes the configured target; false when there is none.
+func (o *Options) DBTarget() (DBTargetInfo, bool) {
+	var (
+		engine string
+		target *DBTarget
+	)
+
+	switch {
+	case o.Postgres.IsConfigured():
+		engine, target = "PostgreSQL", &o.Postgres.DBTarget
+
+	case o.MySQL.IsConfigured():
+		engine, target = "MySQL", &o.MySQL.DBTarget
+
+	default:
+		return DBTargetInfo{}, false
+	}
+
+	info := DBTargetInfo{
+		Engine:  engine,
+		ID:      target.ID,
+		Address: net.JoinHostPort(target.Host, strconv.Itoa(target.Port)),
+	}
+	if target.CaptureDuration != nil {
+		info.CaptureDuration = target.CaptureDuration.Duration()
+	}
+
+	return info, true
+}
+
 // dbTargetString is the configured target for EffectiveFlags, password redacted; empty when none.
 func (o *Options) dbTargetString() string {
 	switch {
@@ -255,4 +355,120 @@ func (o *Options) dbTargetString() string {
 	}
 
 	return ""
+}
+
+// yamlBooleans are the words the decoder reads as true or false in a bool key besides the
+// plain true and false.
+var yamlBooleans = []string{"y", "yes", "on", "n", "no", "off"}
+
+// valueTypeErrors names each key of node whose value is not the kind its field takes, so a
+// refusal says which key and what to write instead of showing the decoder's type names.
+func valueTypeErrors(path string, node *yaml.Node, typ reflect.Type) []error {
+	node = unaliased(node)
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+
+	_, fields := yamlFields(typ)
+
+	var errs []error
+
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i], unaliased(node.Content[i+1])
+
+		if key.Value == "<<" && key.ShortTag() == "!!merge" {
+			merged := []*yaml.Node{value}
+			if value.Kind == yaml.SequenceNode {
+				merged = value.Content
+			}
+
+			for _, m := range merged {
+				errs = append(errs, valueTypeErrors(path, m, typ)...)
+			}
+
+			continue
+		}
+
+		field, ok := fields[key.Value]
+		if !ok || (value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null") {
+			continue
+		}
+
+		name := path + "." + key.Value
+
+		if want, ok := wantedValue(field, value); !ok {
+			errs = append(errs, fmt.Errorf("%s (line %d) must be %s, found %s",
+				name, key.Line, want, foundValue(value)))
+
+			continue
+		}
+
+		if field.Kind() == reflect.Struct {
+			errs = append(errs, valueTypeErrors(name, value, field)...)
+		}
+	}
+
+	return errs
+}
+
+// wantedValue is what a key of type field takes, and whether value is that.
+func wantedValue(field reflect.Type, value *yaml.Node) (want string, ok bool) {
+	scalar := value.Kind == yaml.ScalarNode
+
+	switch {
+	case field == reflect.TypeOf(Duration(0)):
+		_, err := time.ParseDuration(value.Value)
+
+		return "a length of time such as 2m, 30s or 1h30m", scalar && err == nil
+
+	case field.Kind() == reflect.Struct:
+		names, _ := yamlFields(field)
+
+		return "a block of keys (" + strings.Join(names, ", ") + ")", value.Kind == yaml.MappingNode
+
+	case field.Kind() == reflect.Slice:
+		return "a list", value.Kind == yaml.SequenceNode
+
+	case field.Kind() == reflect.Bool:
+		isBool := value.ShortTag() == "!!bool" ||
+			slices.Contains(yamlBooleans, strings.ToLower(value.Value))
+
+		return "true or false", scalar && isBool
+
+	case field.Kind() >= reflect.Int && field.Kind() <= reflect.Int64:
+		return "a whole number", scalar && isWholeNumber(value)
+
+	case field.Kind() == reflect.String:
+		return "text", scalar
+	}
+
+	return "", true
+}
+
+// isWholeNumber reports whether a scalar reads as an integer, a float with no fraction included.
+func isWholeNumber(value *yaml.Node) bool {
+	switch value.ShortTag() {
+	case "!!int":
+		return true
+
+	case "!!float":
+		f, err := strconv.ParseFloat(value.Value, 64)
+
+		return err == nil && f == math.Trunc(f)
+	}
+
+	return false
+}
+
+// foundValue shows the value a refusal found: a text in quotes, another scalar as written.
+func foundValue(value *yaml.Node) string {
+	if value.Kind == yaml.ScalarNode && value.ShortTag() == "!!str" {
+		return strconv.Quote(value.Value)
+	}
+
+	if value.Kind == yaml.ScalarNode {
+		return value.Value
+	}
+
+	return describeValue(value)
 }

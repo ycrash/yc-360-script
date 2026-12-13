@@ -75,7 +75,7 @@ func TestPostgresValidateDefaults(t *testing.T) {
 		assert.Equal(t, `db.database not set - defaulting to "postgres". Table health covers only the connected `+
 			"database, and query statistics require connecting to a database where pg_stat_statements is installed "+
 			"- name the application database to capture both.", warnings[0])
-		assert.Contains(t, warnings[1], "db.frequency is unset and defaults to 5m0s",
+		assert.Contains(t, warnings[1], "db.frequency is unset and defaults to 5m",
 			"the default does not fit a 2m window, and a block that set no frequency is told")
 	})
 
@@ -225,7 +225,7 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 		warnings, err := p.Validate()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "db.captureDuration is required")
-		assert.Contains(t, err.Error(), "at most 2h0m0s")
+		assert.Contains(t, err.Error(), "at most 2h")
 
 		assert.Empty(t, warnings, "one fault, one message: no bookend warning without a window")
 	})
@@ -252,9 +252,9 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 		assert.Equal(t, MaxPostgresCaptureDuration, p.CaptureDuration.Duration())
 
 		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "3h0m0s", "the warning must name what was asked for")
-		assert.Contains(t, warnings[0], "2h0m0s", "the warning must name what was done")
-		assert.Contains(t, warnings[0], "A run with -onlyCapture, outside M3 mode, may capture for up to 24h0m0s.",
+		assert.Contains(t, warnings[0], "3h", "the warning must name what was asked for")
+		assert.Contains(t, warnings[0], "2h", "the warning must name what was done")
+		assert.Contains(t, warnings[0], "A run with -onlyCapture, outside M3 mode, may capture for up to 24h.",
 			"the warning must say how to get the longer window")
 	})
 
@@ -306,20 +306,20 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 		assert.Equal(t, MaxOnlyCaptureDuration, p.CaptureDuration.Duration())
 
 		require.Len(t, warnings, 1)
-		assert.Equal(t, "db.captureDuration 25h0m0s exceeds the 24h0m0s maximum for -onlyCapture - "+
-			"capturing for 24h0m0s instead. The window is a load commitment against a shared database.",
+		assert.Equal(t, "db.captureDuration 25h exceeds the 24h maximum for -onlyCapture - "+
+			"capturing for 24h instead. The window is a load commitment against a shared database.",
 			warnings[0])
 	})
 
 	t.Run("refusals name the ceiling in force", func(t *testing.T) {
 		_, err := withTarget(t, "").Validate()
-		assert.ErrorContains(t, err, "for example 2m (at most 2h0m0s, or 24h0m0s with -onlyCapture)")
+		assert.ErrorContains(t, err, "for example 2m (at most 2h, or 24h with -onlyCapture)")
 
 		_, err = withTarget(t, "").ValidateFor(true)
-		assert.ErrorContains(t, err, "for example 2m (at most 24h0m0s with -onlyCapture)")
+		assert.ErrorContains(t, err, "for example 2m (at most 24h with -onlyCapture)")
 
 		_, err = withTarget(t, "captureDuration: 0s").ValidateFor(true)
-		assert.ErrorContains(t, err, "db.captureDuration is 0s - it must be positive (at most 24h0m0s with -onlyCapture)")
+		assert.ErrorContains(t, err, "db.captureDuration is 0s - it must be positive (at most 24h with -onlyCapture)")
 	})
 
 	t.Run("non-positive values are rejected", func(t *testing.T) {
@@ -349,7 +349,8 @@ func TestPostgresValidateCaptureDuration(t *testing.T) {
 		_, err := decodeConfigText(postgresEntry("captureDuration: 2 minutes"))
 
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "invalid duration format '2 minutes' at line 4",
+		assert.Contains(t, err.Error(),
+			`db.captureDuration (line 4) must be a length of time such as 2m, 30s or 1h30m, found "2 minutes"`,
 			"the decoder does not name the key, and a file carries several duration keys")
 	})
 }
@@ -376,8 +377,8 @@ func TestPostgresValidateFrequency(t *testing.T) {
 		assert.Equal(t, DefaultPostgresFrequency, p.Frequency.Duration())
 
 		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "db.frequency is unset and defaults to 5m0s")
-		assert.Contains(t, warnings[0], "meets or exceeds db.captureDuration (2m0s)")
+		assert.Contains(t, warnings[0], "db.frequency is unset and defaults to 5m")
+		assert.Contains(t, warnings[0], "meets or exceeds db.captureDuration (2m)")
 		assert.Contains(t, warnings[0], "normal-speed and expensive-speed files will produce only "+
 			"the opening and closing samples, no samples in between")
 		assert.Contains(t, warnings[0], "fast-speed files (pg_sessions.txt) are unaffected, sampled every 15s")
@@ -392,7 +393,7 @@ func TestPostgresValidateFrequency(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Len(t, warnings, 1)
-		assert.Equal(t, "db.frequency (2m0s) meets or exceeds db.captureDuration (2m0s) - "+
+		assert.Equal(t, "db.frequency (2m) meets or exceeds db.captureDuration (2m) - "+
 			"normal-speed and expensive-speed files will produce only the opening and closing samples, "+
 			"no samples in between; fast-speed files (pg_sessions.txt) are unaffected, sampled every 15s.",
 			warnings[0])
@@ -493,7 +494,7 @@ func TestPostgresValidateFrequency(t *testing.T) {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), "db.frequency")
 				assert.Contains(t, err.Error(), "must be positive")
-				assert.Contains(t, err.Error(), "omit the key for the 5m0s default")
+				assert.Contains(t, err.Error(), "omit the key for the 5m default")
 			})
 		}
 	})
@@ -546,8 +547,8 @@ func TestPostgresValidateRequiredFields(t *testing.T) {
 		{
 			name:  "missing id",
 			block: &Postgres{DBTarget: DBTarget{Host: "db-prod-01.internal", Username: "ycrash_monitor"}},
-			wantMsgs: []string{"db.id is required - a name for this target, for example orders-primary; " +
-				"every sample block carries it as target_id"},
+			wantMsgs: []string{"db.id is required: a name for this database, for example orders-primary " +
+				"(it identifies this database in yCrash)"},
 			notMsgs: []string{"db.host is required", "db.username is required"},
 		},
 		{
@@ -807,15 +808,19 @@ func TestPostgresValidateTLS(t *testing.T) {
 		},
 		"a CA file over plaintext": {
 			&PostgresTLS{Enabled: boolPtr(false), CAFile: "/etc/ycrash/ca.pem"},
-			"db.tls.caFile and tls.serverName have no effect when tls.enabled is false",
+			"db.tls.caFile has no effect when tls.enabled is false - remove it, or enable TLS",
 		},
 		"a server name over plaintext": {
 			&PostgresTLS{Enabled: boolPtr(false), ServerName: "db-prod-01.internal"},
-			"db.tls.caFile and tls.serverName have no effect when tls.enabled is false",
+			"db.tls.serverName has no effect when tls.enabled is false - remove it, or enable TLS",
+		},
+		"a CA file and a server name over plaintext": {
+			&PostgresTLS{Enabled: boolPtr(false), CAFile: "/etc/ycrash/ca.pem", ServerName: "db-prod-01.internal"},
+			"db.tls.caFile and tls.serverName have no effect when tls.enabled is false - remove them, or enable TLS",
 		},
 		"a CA file that nothing is verified against": {
 			&PostgresTLS{Enabled: boolPtr(true), CAFile: "/etc/ycrash/ca.pem"},
-			"db.tls.caFile is set but tls.verifyServerCertificate is not",
+			"db.tls.caFile is set but tls.verifyServerCertificate is not true",
 		},
 	} {
 		t.Run(name+" is refused", func(t *testing.T) {
@@ -1037,7 +1042,8 @@ func TestPostgresValidatePasswordExpansion(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Equal(t,
-			"db.password references ${PG_YCRASH_PASSWORD}, which is not set in the environment",
+			"db.password references ${PG_YCRASH_PASSWORD}, which is not set in the environment of the yc process "+
+				"(for a service, the environment its unit or wrapper sets, not your shell's)",
 			err.Error())
 
 		assert.Equal(t, "${PG_YCRASH_PASSWORD}", p.Password)
@@ -1065,7 +1071,8 @@ func TestPostgresValidatePasswordExpansion(t *testing.T) {
 		_, err := p.Validate()
 		require.Error(t, err)
 		assert.Equal(t,
-			"db.password references ${PG_TEST_MISSING}, which is not set in the environment",
+			"db.password references ${PG_TEST_MISSING}, which is not set in the environment of the yc process "+
+				"(for a service, the environment its unit or wrapper sets, not your shell's)",
 			err.Error(), "one mistake with one fix should produce one line")
 	})
 

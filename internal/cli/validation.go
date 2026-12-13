@@ -149,7 +149,12 @@ func validate() error {
 	localOnly := config.GlobalConfig.OnlyCapture && !config.GlobalConfig.M3
 
 	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
-		warnings, err := pg.ValidateFor(localOnly)
+		validate := func() ([]string, error) { return pg.ValidateFor(localOnly) }
+		if config.GlobalConfig.M3 {
+			validate = pg.ValidateForMonitoring
+		}
+
+		warnings, err := validate()
 
 		for _, w := range warnings {
 			logger.Warn().Msg(w)
@@ -161,7 +166,12 @@ func validate() error {
 	}
 
 	if my := config.GlobalConfig.MySQL; my.IsConfigured() {
-		warnings, err := my.ValidateFor(localOnly)
+		validate := func() ([]string, error) { return my.ValidateFor(localOnly) }
+		if config.GlobalConfig.M3 {
+			validate = my.ValidateForMonitoring
+		}
+
+		warnings, err := validate()
 
 		for _, w := range warnings {
 			logger.Warn().Msg(w)

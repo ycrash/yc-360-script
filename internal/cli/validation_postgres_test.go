@@ -254,6 +254,37 @@ func TestValidateDatabaseWindowCeiling(t *testing.T) {
 		assert.Equal(t, config.MaxCaptureDuration, config.GlobalConfig.Postgres.CaptureDuration.Duration())
 	})
 
+	t.Run("-m3 refuses a missing captureDuration in terms of the full capture", func(t *testing.T) {
+		for name, block := range map[string]func() config.Config{
+			"postgres": func() config.Config {
+				return onlyCaptureConfig(&config.Postgres{DBTarget: config.DBTarget{
+					ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor",
+				}})
+			},
+			"mysql": func() config.Config {
+				cfg := onlyCaptureConfig(nil)
+				cfg.MySQL = &config.MySQL{DBTarget: config.DBTarget{
+					ID: "orders-primary", Host: "db-prod-01.internal", Username: "ycrash_monitor",
+				}}
+
+				return cfg
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				config.GlobalConfig = block()
+				config.GlobalConfig.M3 = true
+				config.GlobalConfig.M3Frequency = config.Duration(3 * time.Minute)
+				config.GlobalConfig.Server = "http://127.0.0.1:18099"
+				config.GlobalConfig.ApiKey = "test@00000000-0000-0000-0000-000000000000"
+				invalidArgReason = ""
+
+				assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+				assert.Contains(t, invalidArgReason,
+					"db.captureDuration is required: how long a full capture lasts, for example 2m (at most 2h)")
+			})
+		}
+	})
+
 	t.Run("an uploading run is clamped to two hours", func(t *testing.T) {
 		config.GlobalConfig = onlyCaptureConfig(&config.Postgres{DBTarget: *sixteenHours()})
 		config.GlobalConfig.OnlyCapture = false

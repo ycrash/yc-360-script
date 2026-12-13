@@ -35,7 +35,9 @@ captures one database.
 
 `port` defaults to `3306` and `tls` to an encrypted connection whose
 certificate is not checked. `captureDuration` is required and capped at `2h`,
-or at `24h` with `-onlyCapture`; `frequency` defaults to `5m`, is floored at
+or at `24h` with `-onlyCapture` (under `-m3` both keys apply only to the full
+capture the yCrash server asks for, and the startup messages about them say
+so); `frequency` defaults to `5m`, is floored at
 `5s`, and gives the three speeds the same way (fast at most 15s, expensive at
 least 5m).
 

@@ -2,9 +2,11 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"sync"
+	"time"
 	"yc-agent/internal/agent/api"
 	"yc-agent/internal/agent/common"
 	"yc-agent/internal/agent/m3"
@@ -115,18 +117,35 @@ func runAPIMode() {
 	}
 }
 
-// m3ModeLine returns the line M3 mode starts with, where engine is the configured
-// database's engine, or "" where there is none.
-func m3ModeLine(engine string) string {
-	if engine == "" {
+// m3ModeLine returns the line M3 mode starts with, where target is the configured
+// database, or nil where there is none.
+func m3ModeLine(target *config.DBTargetInfo, frequency time.Duration) string {
+	if target == nil {
 		return "Running M3 mode"
 	}
 
-	return "Running M3 mode: database monitoring (db: engine " + engine + ", no application target)"
+	return fmt.Sprintf("Monitoring the %s database %q (%s) every %s.",
+		target.Engine, target.ID, target.Address, config.ShortDuration(frequency))
+}
+
+// databaseCaptureLine returns the line a one-shot database capture starts with.
+func databaseCaptureLine(target config.DBTargetInfo, onlyCapture bool) string {
+	line := fmt.Sprintf("Capturing the %s database %q (%s) for %s.",
+		target.Engine, target.ID, target.Address, config.ShortDuration(target.CaptureDuration))
+	if onlyCapture {
+		line += " Nothing is uploaded: the files are packed into a local .zst archive, named when the capture ends."
+	}
+
+	return line
 }
 
 func runM3Mode() {
-	logger.Log("%s", m3ModeLine(config.GlobalConfig.DBEngine()))
+	var target *config.DBTargetInfo
+	if info, ok := config.GlobalConfig.DBTarget(); ok {
+		target = &info
+	}
+
+	logger.Log("%s", m3ModeLine(target, config.GlobalConfig.M3Frequency.Duration()))
 
 	m3App := m3.NewM3App()
 	m3AppMu.Lock()
@@ -191,8 +210,8 @@ func runOnDemandMode() error {
 	switch {
 	case pidStr == "":
 		// Only reachable for a configured database block.
-		logger.Log("Running database-only capture (no PID; db: engine %s)",
-			config.GlobalConfig.DBEngine())
+		target, _ := config.GlobalConfig.DBTarget()
+		logger.Log("%s", databaseCaptureLine(target, config.GlobalConfig.OnlyCapture))
 	case config.GlobalConfig.OnlyCapture:
 		// OnlyCapture mode is technically the same code path as on demand,
 		// but the artifacts aren't uploaded.

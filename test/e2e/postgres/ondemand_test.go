@@ -34,7 +34,8 @@ func TestOnDemandFromAnotherMachineUploadsEveryFile(t *testing.T) {
 		Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console, "Running database-only capture (no PID; db: engine postgres)", "the console")
+	assert.Contains(t, res.Console, `Capturing the PostgreSQL database "`+targetID+`" (host.docker.internal:`, "the console")
+	assert.Contains(t, res.Console, ") for 30s.", "the console")
 	assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 	requireSummaries(t, res.Console)
 	// In a container of its own the agent cannot see the database's processes, and says it cannot tell.
