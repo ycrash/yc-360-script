@@ -121,7 +121,7 @@ func TestM3MonitorsMariaDBThoughItIsNotSupported(t *testing.T) {
 	assert.Regexp(t, `(?m)^# capture_id=\S+ target_id=`+targetID+` engine=mysql engine_version=\S*MariaDB`, first,
 		"the first sample's capture lines")
 	assert.Regexp(t, sameHostMeasured, harness.Block(first, "agent"), "the first sample's agent block")
-	assert.Contains(t, res.Console, "which the MySQL capture does not support", "the console")
+	assert.Contains(t, res.Console, "which this capture does not support", "the console")
 
 	// The server block's read fails in every cycle, so no read names the directories.
 	assert.Contains(t, harness.Block(first, "host_volumes"), " reason=settings_unread ", "the first sample's host_volumes")

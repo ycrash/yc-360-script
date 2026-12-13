@@ -112,7 +112,7 @@ func TestOnDemandOnlyCaptureKeepsTheCaptureInABundleAndSendsNothing(t *testing.T
 
 	// Each file is written and kept, not sent.
 	for _, file := range files {
-		assert.Regexp(t, regexp.QuoteMeta(file)+` written \([^)]*\); in only capture mode`, res.Console,
+		assert.Regexp(t, regexp.QuoteMeta(file)+` written \([^)]*\)(; [^\n]*)?; in only capture mode`, res.Console,
 			"the console's line for %s", file)
 	}
 

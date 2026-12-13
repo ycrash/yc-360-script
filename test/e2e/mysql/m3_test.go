@@ -103,7 +103,7 @@ func TestM3SendsASampleEachMinuteForTenMinutes(t *testing.T) {
 	assert.Equal(t, map[string]int{"myM3": len(sent)}, harness.Uploads(srv, fakeserver.M3Receiver),
 		"uploads to the M3 receiver by dt")
 	assert.Contains(t, res.Console, `Monitoring the MySQL database "`+targetID+`" (host.docker.internal:`, "the console")
-	assert.Contains(t, res.Console, ") every 40s.", "the console")
+	assert.Contains(t, res.Console, ") every 1m.", "the console")
 	assert.Contains(t, res.Console, targetID+": sample sent; MySQL was read. (status=complete sent=true", "the console")
 	assert.NotContains(t, res.Console, "Couldn't list the running processes", "the console")
 	assert.Equal(t, 1, strings.Count(res.Console, "The MySQL error log is not read"),
