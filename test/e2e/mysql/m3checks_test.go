@@ -87,9 +87,8 @@ func assertSamplesComplete(t *testing.T, srv *fakeserver.Server, n int) {
 	assert.GreaterOrEqual(t, len(complete), n, "complete samples")
 }
 
-// assertEverySampleOnTheHost checks that every complete sample says the agent runs on the
-// database's host, after a restart of the server too: measured, or carried where a check
-// ran out of time.
+// assertEverySampleOnTheHost checks that every complete sample, after a restart of the
+// server too, says the agent runs on the database's host, measured or carried.
 func assertEverySampleOnTheHost(t *testing.T, srv *fakeserver.Server) {
 	t.Helper()
 

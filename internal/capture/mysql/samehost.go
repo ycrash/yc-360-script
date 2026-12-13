@@ -163,9 +163,8 @@ type serverProcess struct {
 	threadsStarted time.Time
 }
 
-// sameHostMatch is a yes the test measured: the server's start by its own clock, and the
-// local process it matched, by its pid and its start in ticks since boot. The zero value
-// is no match.
+// sameHostMatch is a measured yes: the server's start by its own clock, and the process it
+// matched, by its pid and its start in ticks since boot. The zero value is no match.
 type sameHostMatch struct {
 	serverStart time.Time
 	pid         int32
@@ -176,7 +175,8 @@ type sameHostMatch struct {
 // matches reports whether p is the process m matched and the server still has the start it
 // had. The ticks do not move with the wall clock, as the start /proc gives by the clock does.
 func (m sameHostMatch) matches(p serverProcess, f sameHostFacts) bool {
-	return m.by != "" && m.ticks != 0 && p.pid == m.pid && p.ticks == m.ticks && startsTogether(f.serverStart, m.serverStart)
+	return m.by != "" && m.ticks != 0 && p.pid == m.pid && p.ticks == m.ticks &&
+		startsTogether(f.serverStart, m.serverStart)
 }
 
 // processLister reads the local process table.
@@ -318,9 +318,8 @@ func (c *sameHostChecker) check(ctx context.Context, f sameHostFacts) dbcore.Sam
 	}
 }
 
-// decideSameHost compares the server's start with the local server processes', and
-// returns the match behind a yes. A process before matched finds its yes again by the same
-// test. A missing process is a no only where other users' processes can be seen.
+// decideSameHost compares the server's start with the local server processes', and returns
+// the match behind a yes. No process is a no only where other users' processes can be seen.
 func decideSameHost(ctx context.Context, f sameHostFacts, inspect processLister,
 	before sameHostMatch,
 ) (dbcore.SameHostAnswer, sameHostMatch) {
@@ -372,9 +371,8 @@ func decideSameHost(ctx context.Context, f sameHostFacts, inspect processLister,
 	return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: hostReasonStartMismatch}, sameHostMatch{}
 }
 
-// matchedBy returns the test by which p is the connected server, or "" where none finds
-// it. On Linux the start /proc gives by the clock moves with corrections of the wall clock,
-// so a process before matched is found again by its pid and ticks, not by comparing times.
+// matchedBy returns the test by which p is the connected server, or "". A process matched
+// before is found by its pid and ticks: its start by the clock moves as the clock is corrected.
 func matchedBy(p serverProcess, f sameHostFacts, before sameHostMatch) string {
 	switch {
 	case before.matches(p, f):

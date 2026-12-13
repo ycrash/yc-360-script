@@ -27,9 +27,8 @@ func SetLastKnown(collectors []Collector, k LastKnown) {
 	}
 }
 
-// LogReadable reports whether the cycles' settings name an error log this machine can
-// open, so that a full capture's deadlock tail and history read it where its connections
-// are refused.
+// LogReadable reports whether the cycles' settings name an error log this machine can open,
+// which a full capture's deadlock tail and history read without a connection.
 func (k LastKnown) LogReadable() bool {
 	path, _ := resolveErrorLog(k.logSettings.logError, k.logSettings.datadir)
 
