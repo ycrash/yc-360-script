@@ -94,6 +94,25 @@ func TestAConnectFailureOnEveryFileIsOneError(t *testing.T) {
 		"No database data was captured. Details: dial tcp db:5433: connect: connection refused", entries[0].Message)
 }
 
+func TestAConnectFailureOnEveryFileSaysTheLogWasStillRead(t *testing.T) {
+	logs := captureLogOutput(t)
+
+	tail := refusedResult(errTestSlots, "Error 1226: User 'yc_monitor' has exceeded the 'max_user_connections' resource")
+	tail.SamplesWithoutConnection = true
+
+	logConnectFailures("MySQL", []dbcore.ArtifactResult{
+		refusedResult(errTestSlots, "Error 1226: User 'yc_monitor' has exceeded the 'max_user_connections' resource"),
+		tail,
+	}, describeTestFailure)
+
+	entries := logEntries(t, logs)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "error", entries[0].Level, "nothing was read from the database itself")
+	assert.Equal(t, "MySQL connection failed: the server has no free connection slot. Only the server log was read, "+
+		"from its file. Details: Error 1226: User 'yc_monitor' has exceeded the 'max_user_connections' resource",
+		entries[0].Message)
+}
+
 func TestAConnectFailureOnSomeFilesIsAWarning(t *testing.T) {
 	logs := captureLogOutput(t)
 

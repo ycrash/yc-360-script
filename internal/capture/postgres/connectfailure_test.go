@@ -108,7 +108,7 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 		{
 			sqlState: "53300",
 			cause:    "the server has no free connection slot (max_connections, or the role's or the database's CONNECTION LIMIT)",
-			fix:      "Free a connection or raise the limit, then run the capture again",
+			fix:      "Free a connection or raise the limit",
 		},
 		{
 			sqlState: "08P01",

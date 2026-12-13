@@ -266,9 +266,12 @@ ERR PostgreSQL connection failed: nothing is accepting connections at localhost:
 ```
 
 It is an error when no connection opened, so nothing was read from the
-database. It is a warning when only some did, which in practice means the
-server ran out of connection slots partway through dialling. The warning
-says how many files were not captured.
+database. Where a full capture `capture-db` started still reads the server's
+log from its file (see *Monitoring a database with `-m3`*), the error says
+`Only the server log was read, from its file.` in place of `No database data
+was captured.` It is a warning when only some connections opened, which in
+practice means the server ran out of connection slots partway through
+dialling. The warning says how many files were not captured.
 
 | What is wrong | What the line says |
 | --- | --- |
@@ -627,7 +630,7 @@ it (`log_resolved_by=m3`), or else the file `current_logfiles` or the log
 directory names under the cycles' settings. They follow a rotation the same
 way, except where the cycles found the file through `pg_current_logfile()`,
 which needs a connection; and they close `connect_failed` with the samples they
-took. `pg_errors.txt` has no header line to say either, and holds only the
+took. The console's connection error then says that only the server log was read. `pg_errors.txt` has no header line to say either, and holds only the
 entries it read. `pg_metadata_agent` names the file, the log settings, the data directory,
 `lc_messages` and `log_timezone`. A full capture whose connections open reads the database as a
 one-shot capture does: its own check and its own log settings decide.

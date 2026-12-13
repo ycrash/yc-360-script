@@ -157,7 +157,10 @@ disagreement (see *A full capture when the server asks for one*).
 
 As for PostgreSQL: one console line per refusal, naming the likely cause and
 the settings to check, ending with the driver's error after `Details:`. It is an
-error when no connection opened and a warning when only some did. The
+error when no connection opened and a warning when only some did; the error says
+`Only the server log was read, from its file.` where a full capture `capture-db`
+started still reads the error log (below), and `No database data was captured.`
+otherwise. The
 network causes (a closed port, a name that does not resolve, no answer within
 5s, a certificate that failed verification) read the same. MySQL's own answers:
 

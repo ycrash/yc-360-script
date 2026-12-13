@@ -188,7 +188,7 @@ func TestOnDemandServerWithNoFreeConnectionIsExplained(t *testing.T) {
 	assert.Equal(t, 0, res.ExitCode, "exit code")
 	requireConnectionError(t, res.Console, "the server has no free connection slot "+
 		"(max_connections, or the role's or the database's CONNECTION LIMIT).")
-	assert.Contains(t, res.Console, "Free a connection or raise the limit, then run the capture again", "the console")
+	assert.Contains(t, res.Console, "Free a connection or raise the limit", "the console")
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "pgSessions")), "status=connect_failed",
 		"pg_sessions.txt as the server received it")
 	harness.RequireFinLast(t, srv)

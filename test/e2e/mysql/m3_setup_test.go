@@ -289,7 +289,12 @@ func TestM3WithAMonitoringUserLimitedToOneConnection(t *testing.T) {
 		"connect_error=too_many_connections", "the full capture's my_sessions.txt")
 	assert.Contains(t, string(harness.Body(t, srv, fakeserver.Receiver, "myLogHistory")), deadlockStatement,
 		"my_log_history.txt as the server received it")
-	assert.Contains(t, res.Console, limitReached, "the console")
+	refused := consoleLines(res.Console, "MySQL connection failed")
+	if assert.Len(t, refused, 1, "the full capture's connection error") {
+		assert.Contains(t, refused[0], "Free a connection or raise the limit. Only the server log was read, from its file. "+
+			"Details: ", "the full capture's connection error")
+	}
+
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }

@@ -97,7 +97,7 @@ func TestDescribeConnectFailureReadsTheServersAnswer(t *testing.T) {
 		{
 			number: 1040,
 			cause:  "the server has no free connection slot (max_connections, or the account's max_user_connections)",
-			fix:    "Free a connection or raise the limit, then run the capture again",
+			fix:    "Free a connection or raise the limit",
 		},
 		{
 			number: 3118,

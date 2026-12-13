@@ -51,11 +51,17 @@ func logConnectFailures(engine string, results []dbcore.ArtifactResult, describe
 		failed += f.files
 	}
 
+	// A refused file that still samples is a log tail, reading the server log's file.
+	captured := " No database data was captured."
+	if slices.ContainsFunc(results, func(result dbcore.ArtifactResult) bool { return result.SamplesWithoutConnection }) {
+		captured = " Only the server log was read, from its file."
+	}
+
 	for _, f := range failures {
 		text := f.Summary(engine)
 
 		if failed == len(results) {
-			logger.Error().Msg(text + " No database data was captured. Details: " + f.detail)
+			logger.Error().Msg(text + captured + " Details: " + f.detail)
 
 			continue
 		}

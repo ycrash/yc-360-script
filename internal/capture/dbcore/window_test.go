@@ -415,6 +415,8 @@ func TestWindowCallsAfterDialOnceWithTheRefusedConnectionsBeforeAnySample(t *tes
 	assert.Equal(t, StatusConnectFailed, calls[0][1].Status)
 	assert.ErrorIs(t, calls[0][1].ConnectErr, slotRefused)
 	assert.Equal(t, "too many connections", calls[0][1].Err, "the error as the closing pass records it")
+	assert.True(t, calls[0][1].SamplesWithoutConnection, "the refused file's collector samples without its connection")
+	assert.False(t, calls[0][0].SamplesWithoutConnection, "a connection that opened")
 
 	assert.Equal(t, []*fakeQuerier{conn, conn}, connected)
 	assert.Equal(t, []*fakeQuerier{nil, nil}, unconnected, "the refused timeline samples concurrently with the connected one")

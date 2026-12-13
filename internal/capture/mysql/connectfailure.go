@@ -21,7 +21,7 @@ func DescribeConnectFailure(err error, t Target) dbcore.ConnectFailure {
 	case errors.Is(err, ErrTooManyConnections):
 		return dbcore.ConnectFailure{
 			Cause: "the server has no free connection slot (max_connections, or the account's max_user_connections)",
-			Fix:   "Free a connection or raise the limit, then run the capture again",
+			Fix:   "Free a connection or raise the limit",
 		}
 
 	case errors.Is(err, ErrPublicKeyRetrieval):
