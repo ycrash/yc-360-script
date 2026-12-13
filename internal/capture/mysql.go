@@ -128,11 +128,14 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	hostStarted := false
 
+	// Set once the connections are dialled, before the host decision reads it.
+	nothingListening := false
+
 	metadata.AfterCollect(func(m mysql.Metadata) {
 		warnMariaDB(m)
 
 		hostStarted = true
-		hostCollectors = c.startHostCapture(ctx, cctx, m, duration, true)
+		hostCollectors = c.startHostCapture(ctx, cctx, m, duration, nothingListening)
 	})
 
 	window := mysql.NewWindow(target, duration,
@@ -141,7 +144,7 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	// Logged once dialled, before a host capture a refused my_metadata may start.
 	window.AfterDial = func(results []mysql.ArtifactResult) {
-		logConnectFailures("MySQL", results, c.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
+		nothingListening = logConnectFailures("MySQL", results, c.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
 			return mysql.DescribeConnectFailure(err, target)
 		})
 	}
@@ -162,7 +165,7 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 	// Not started in the window: the decision skips host capture, logged here after any
 	// refused connection, or the run stopped before deciding.
 	if !hostStarted {
-		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
+		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration, nothingListening)
 	}
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
@@ -235,52 +238,20 @@ func (c *MySQLCapture) frequency() time.Duration {
 }
 
 // startHostCapture runs host collectors on the database's machine, else logs the skip;
-// connected says whether any connection opened.
+// nothingListening says every connection was refused because nothing accepts them.
 func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m mysql.Metadata, window time.Duration,
-	connected bool,
+	nothingListening bool,
 ) []hostCollector {
-	if m.DeclarationContradicted {
-		logger.Warn().Msgf("mysql agentOnDbHost is set, but this run measured that the database "+
-			"is on another machine (%s); host capture stays off - the measurement wins.",
-			m.AgentOnDBHostReason)
+	answer := dbcore.SameHostAnswer{
+		OnDBHost: m.AgentOnDBHost, By: m.AgentOnDBHostBy, Reason: m.AgentOnDBHostReason,
 	}
+	logHostDecision(answer, m.DeclarationContradicted, nothingListening, window, mysql.HostReasonWords)
 
 	if m.HostArtifacts != dbcore.HostArtifactsCaptured {
-		c.logHostCaptureSkipped(m, connected)
-
 		return nil
 	}
 
-	if m.AgentOnDBHostBy == dbcore.OnDBHostByCarried {
-		logger.Log("This run could not check which machine runs the database; the M3 cycles last found it is "+
-			"this one, so host data is captured over the %s window.", window)
-	} else {
-		logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
-			m.AgentOnDBHostBy, window)
-	}
-
 	return startHostCollectors(ctx, cctx, c.Endpoint(), window)
-}
-
-// logHostCaptureSkipped states the skip and, where one exists, the deployment change
-// that would allow host capture.
-func (c *MySQLCapture) logHostCaptureSkipped(m mysql.Metadata, connected bool) {
-	if m.AgentOnDBHostBy == dbcore.OnDBHostByCarried {
-		logger.Log("Host capture skipped: this run could not check which machine runs the database, and the M3 "+
-			"cycles last found it runs on another machine (reason=%s).", m.AgentOnDBHostReason)
-	} else {
-		logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
-			"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
-	}
-
-	hint := mysql.HostCaptureHint(m.AgentOnDBHostReason)
-	if connected {
-		hint = mysql.HostCaptureHintSomeConnected(m.AgentOnDBHostReason)
-	}
-
-	if hint != "" {
-		logger.Log("Host capture: %s", hint)
-	}
 }
 
 // uploadArtifacts uploads each artifact and sums up how each fared; notes adds what a

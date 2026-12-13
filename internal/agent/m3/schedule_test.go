@@ -184,8 +184,29 @@ func TestScheduleWaitsOnWhenTheClockMovesBack(t *testing.T) {
 		assert.LessOrEqual(t, d, time.Minute, "at most a period at a time")
 	}
 
-	assert.Equal(t, []string{"warn: The clock moved back: the next database cycle waits until 2026-12-04T09:13:01Z, " +
+	waitsUntil := time.Date(2026, 12, 4, 9, 13, 1, 0, time.UTC).Local().Format("15:04:05")
+	assert.Equal(t, []string{"warn: The clock moved back: the next database cycle waits until " + waitsUntil + ", " +
 		"5m0s from now, so that no sample is dated before one already sent."}, messagesContaining(logs(), "clock moved back"))
+}
+
+func TestScheduleSaysWhenEachSkippedCycleWasDue(t *testing.T) {
+	logs := captureLogEntries(t)
+
+	clock := &fakeClock{t: t, now: processStart}
+	s := newTestSchedule(clock)
+
+	first := firstCycle(t, s)
+	clock.advance(10 * time.Second)
+	clock.late = []time.Duration{3*time.Minute + 10*time.Second}
+
+	s.next()
+
+	from := first.Add(time.Minute).Local().Format("15:04:05")
+	to := first.Add(4 * time.Minute).Local().Format("15:04:05")
+	assert.Equal(t, []string{"warn: Skipped 4 database cycles, due from " + from + " to " + to + ": the cycle before " +
+		"was still running, the machine was paused, or the clock moved forward. If this repeats while the machine " +
+		"runs, raise m3Frequency (now 1m0s). The sample counts the skipped cycles in cycles_skipped=."},
+		messagesContaining(logs(), "Skipped"))
 }
 
 func TestScheduleDoesNotWarnOfAWaitWithinAPeriod(t *testing.T) {

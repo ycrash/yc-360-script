@@ -167,6 +167,10 @@ type SampleResult struct {
 	// refusal is new.
 	Report *ConnectReport
 
+	// Failure explains a refused connection in every cycle that has one, whether or
+	// not it is new.
+	Failure ConnectFailure
+
 	// SameHost is the same-host block's answer, as the sample writes it.
 	SameHost SameHostAnswer
 
@@ -283,6 +287,7 @@ func (s *Sampler[Q, E]) Sample(ctx context.Context, at time.Time, skipped int, w
 		CycleResult:             cycleResult,
 		CaptureID:               cycle.Sample.CaptureID,
 		Report:                  cycle.Report,
+		Failure:                 cycle.Failure,
 		SameHost:                read.sameHost,
 		DeclarationContradicted: read.contradicted,
 		Log:                     read.log,

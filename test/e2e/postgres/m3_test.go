@@ -117,8 +117,19 @@ func TestM3SendsASampleEachPeriodAndStopsPromptly(t *testing.T) {
 
 	assert.Contains(t, res.Console, "Running M3 mode: database monitoring (db: engine postgres, no application target)",
 		"the console")
-	assert.Contains(t, res.Console, "pg_m3.txt: target_id="+targetID+" status=complete", "the console")
+	assert.Contains(t, res.Console, targetID+": sample sent; PostgreSQL was read. (status=complete sent=true", "the console")
 	assert.GreaterOrEqual(t, len(harness.RequestsTo(srv, fakeserver.M3Fin)), 2, "requests to /m3-fin")
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
+}
+
+// sentKey is the sent= key of a console line about a sample, "sent=true" or "sent=false".
+func sentKey(line string) string {
+	for field := range strings.FieldsSeq(line) {
+		if strings.HasPrefix(field, "sent=") {
+			return field
+		}
+	}
+
+	return ""
 }

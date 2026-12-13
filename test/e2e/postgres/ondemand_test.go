@@ -69,7 +69,7 @@ func TestOnDemandOnTheDatabaseHostAddsTheLogAndHostFiles(t *testing.T) {
 	}).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console, "Confirmed this machine runs the database", "the console")
+	assert.Contains(t, res.Console, "This machine runs the database (", "the console")
 	requireSummaries(t, res.Console)
 	assert.Contains(t, res.Console, "pg_metadata.txt written (log_access=direct, agent_on_db_host=yes)", "the console")
 
@@ -137,7 +137,7 @@ func TestOnDemandStoppedEarlySendsWhatItHas(t *testing.T) {
 	config := db.config(t, dir, target{where: fromAnotherMachine, configFile: configFile{captureDuration: "5m"}})
 
 	agent := startAgentOnAnotherMachine(t, dir, passwordEnv, captureArgs(config, server, srv.APIKey()))
-	agent.WaitForConsole(t, "Host capture skipped", time.Minute)
+	agent.WaitForConsole(t, "Could not tell whether this machine runs the database", time.Minute)
 
 	res := agent.Stop(t, syscall.SIGINT)
 

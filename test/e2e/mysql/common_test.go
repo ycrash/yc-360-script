@@ -643,3 +643,14 @@ func fullCaptureUploads() map[string]int {
 
 	return want
 }
+
+// sentKey is the sent= key of a console line about a sample, "sent=true" or "sent=false".
+func sentKey(line string) string {
+	for field := range strings.FieldsSeq(line) {
+		if strings.HasPrefix(field, "sent=") {
+			return field
+		}
+	}
+
+	return ""
+}

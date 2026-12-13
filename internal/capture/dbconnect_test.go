@@ -65,7 +65,7 @@ var (
 func describeTestFailure(err error) dbcore.ConnectFailure {
 	switch {
 	case errors.Is(err, errTestRefused):
-		return dbcore.ConnectFailure{Cause: "nothing is accepting connections at db:5433", Fix: "Check port"}
+		return dbcore.ConnectFailure{Cause: "nothing is accepting connections at db:5433", Fix: "Check port", NothingListening: true}
 
 	case errors.Is(err, errTestSlots):
 		return dbcore.ConnectFailure{Cause: "the server has no free connection slot"}
@@ -171,46 +171,47 @@ func TestPostgresCaptureRunStatesTheRefusalBeforeTheHostLines(t *testing.T) {
 		failures[0].Message)
 	assert.NotContains(t, failures[0].Message, pgTestPassword)
 
-	hint := entriesContaining(entries, "Host capture: ")
-	require.Len(t, hint, 1)
-	assert.Equal(t, "Host capture: the agent could not connect to the database to check (see the connection error "+
-		"above); if the database is down and runs on this machine, set agentOnDbHost: true in the db: block "+
-		"to capture host data anyway", hint[0].Message)
+	hint := entriesContaining(entries, "agentOnDbHost")
+	require.Len(t, hint, 1, "one host line, for a database that may be down")
+	assert.Equal(t, "info", hint[0].Level)
+	assert.Equal(t, "If the database is down and runs on this machine, set agentOnDbHost: true in the db: block "+
+		"to capture host data anyway.", hint[0].Message)
 
-	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "Host capture skipped"),
+	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "If the database is down"),
 		"the cause comes before what it prevented")
 }
 
-func TestAnyConnectedNeedsOneFileWhoseConnectionOpened(t *testing.T) {
-	refused := refusedResult(errTestSlots, "no slot")
-
-	assert.False(t, anyConnected([]dbcore.ArtifactResult{refused, refused}))
-	assert.True(t, anyConnected([]dbcore.ArtifactResult{refused, {Status: dbcore.StatusConnectionLost}}),
-		"a connection lost mid-window had opened")
-}
-
-func TestTheHostHintAfterAPartialConnectDoesNotCallTheDatabaseDown(t *testing.T) {
-	unconnected := postgres.Metadata{AgentOnDBHost: postgres.OnDBHostUnknown, AgentOnDBHostReason: "no_connection"}
+func TestLogConnectFailuresSaysWhetherNothingIsListening(t *testing.T) {
+	refused := refusedResult(errTestRefused, "refused")
+	slots := refusedResult(errTestSlots, "no slot")
+	opened := dbcore.ArtifactResult{Status: dbcore.StatusComplete}
 
 	for _, tt := range []struct {
-		connected bool
-		hint      string
+		name    string
+		results []dbcore.ArtifactResult
+		want    bool
 	}{
-		{false, "Host capture: the agent could not connect to the database to check (see the connection error " +
-			"above); if the database is down and runs on this machine, set agentOnDbHost: true in the db: " +
-			"block to capture host data anyway"},
-		{true, "Host capture: the connection this check runs on failed, though others opened (see the warning " +
-			"above); run the capture again once it can connect, or, if the database runs on this machine, set " +
-			"agentOnDbHost: true in the db: block to capture host data anyway"},
+		{"every connection refused by an address nothing listens at", []dbcore.ArtifactResult{refused, refused}, true},
+		{"refused for another reason", []dbcore.ArtifactResult{slots, slots}, false},
+		{"two different refusals", []dbcore.ArtifactResult{refused, slots}, false},
+		{"one connection opened", []dbcore.ArtifactResult{refused, opened}, false},
+		{"none refused", []dbcore.ArtifactResult{opened}, false},
 	} {
-		logs := captureLogOutput(t)
+		t.Run(tt.name, func(t *testing.T) {
+			captureLogOutput(t)
 
-		(&PostgresCapture{}).logHostCaptureSkipped(unconnected, tt.connected)
-
-		hint := entriesContaining(logEntries(t, logs), "Host capture: ")
-		require.Len(t, hint, 1)
-		assert.Equal(t, tt.hint, hint[0].Message, "connected=%t", tt.connected)
+			assert.Equal(t, tt.want, logConnectFailures("PostgreSQL", tt.results, false, describeTestFailure))
+		})
 	}
+}
+
+func TestADatabaseCaptureSaysNothingOfHostDataWhereAWrongPasswordExplainsTheAnswer(t *testing.T) {
+	unconnected := postgres.Metadata{AgentOnDBHost: postgres.OnDBHostUnknown, AgentOnDBHostReason: "no_connection"}
+	logs := captureLogOutput(t)
+
+	(&PostgresCapture{}).startHostCapture(context.Background(), CaptureContext{}, unconnected, time.Second, false)
+
+	assert.Empty(t, logEntries(t, logs), "the connection error already said it")
 }
 
 func TestPostgresCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testing.T) {
@@ -231,10 +232,10 @@ func TestPostgresCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testi
 		"agent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\nagent_on_db_host_reason,title_mismatch\n"+
 			"host_artifacts,skipped\n")
 
-	skipped := entriesContaining(logEntries(t, logs), "Host capture skipped")
+	skipped := entriesContaining(logEntries(t, logs), "could not check")
 	require.Len(t, skipped, 1)
-	assert.Equal(t, "Host capture skipped: this run could not check which machine runs the database, and the M3 "+
-		"cycles last found it runs on another machine (reason=title_mismatch).", skipped[0].Message)
+	assert.Equal(t, "The agent could not check during this capture which machine runs the database. The monitoring "+
+		"cycles last found that it is another machine, so host data is not captured.", skipped[0].Message)
 }
 
 // countHostCaptures replaces a database capture's host collectors with a stub that
@@ -278,10 +279,10 @@ func TestPostgresCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusa
 	entries := logEntries(t, logs)
 	require.Len(t, entriesContaining(entries, "connection failed"), 1)
 
-	carried := entriesContaining(entries, "could not check which machine runs the database")
+	carried := entriesContaining(entries, "could not check")
 	require.Len(t, carried, 1)
-	assert.Equal(t, "This run could not check which machine runs the database; the M3 cycles last found it is "+
-		"this one, so host data is captured over the 1s window.", carried[0].Message)
+	assert.Equal(t, "The agent could not check during this capture which machine runs the database. The monitoring "+
+		"cycles last found that it is this machine, so host data is captured over the 1s window.", carried[0].Message)
 
 	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "could not check"),
 		"the cause comes before what follows from it")
@@ -313,11 +314,12 @@ func assertDeclaredHostCaptureLine(t *testing.T, logs *bytes.Buffer) {
 	entries := logEntries(t, logs)
 	require.Len(t, entriesContaining(entries, "connection failed"), 1)
 
-	declared := entriesContaining(entries, "Confirmed this machine runs the database")
+	declared := entriesContaining(entries, "agentOnDbHost: true is set")
 	require.Len(t, declared, 1)
-	assert.Equal(t, "Confirmed this machine runs the database (configured); capturing host data over the 1s window.",
-		declared[0].Message)
-	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "Confirmed"),
+	assert.Equal(t, "agentOnDbHost: true is set and the check could not answer, so host data is captured over "+
+		"the 1s window as declared.", declared[0].Message)
+	assert.NotContains(t, logs.String(), "Confirmed", "a declaration confirms nothing")
+	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "agentOnDbHost: true is set"),
 		"the cause comes before what follows from it")
 }
 
@@ -330,18 +332,18 @@ func TestADatabaseCaptureWarnsWhereItsMeasurementContradictsTheDeclaration(t *te
 			engine: "postgres",
 			start: func() []hostCollector {
 				return (&PostgresCapture{}).startHostCapture(context.Background(), CaptureContext{}, postgres.Metadata{
-					AgentOnDBHost: dbcore.OnDBHostNo, AgentOnDBHostReason: "start_mismatch",
+					AgentOnDBHost: dbcore.OnDBHostNo, AgentOnDBHostReason: "pid_absent",
 					HostArtifacts: dbcore.HostArtifactsSkipped, DeclarationContradicted: true,
-				}, time.Second, true)
+				}, time.Second, false)
 			},
 		},
 		{
 			engine: "mysql",
 			start: func() []hostCollector {
 				return (&MySQLCapture{}).startHostCapture(context.Background(), CaptureContext{}, mysql.Metadata{
-					AgentOnDBHost: dbcore.OnDBHostNo, AgentOnDBHostReason: "start_mismatch",
+					AgentOnDBHost: dbcore.OnDBHostNo, AgentOnDBHostReason: "no_server_process",
 					HostArtifacts: dbcore.HostArtifactsSkipped, DeclarationContradicted: true,
-				}, time.Second, true)
+				}, time.Second, false)
 			},
 		},
 	} {
@@ -352,44 +354,22 @@ func TestADatabaseCaptureWarnsWhereItsMeasurementContradictsTheDeclaration(t *te
 			assert.Empty(t, tt.start())
 			assert.Zero(t, *started, "the measurement wins")
 
-			warnings := entriesContaining(logEntries(t, logs), "agentOnDbHost is set")
-			require.Len(t, warnings, 1)
-			assert.Equal(t, "warn", warnings[0].Level)
-			assert.Equal(t, tt.engine+" agentOnDbHost is set, but this run measured that the database is on another "+
-				"machine (start_mismatch); host capture stays off - the measurement wins.", warnings[0].Message)
+			entries := logEntries(t, logs)
+			require.Len(t, entries, 1, "one line for one fact")
+			assert.Equal(t, "warn", entries[0].Level)
+			assert.Equal(t, "agentOnDbHost: true in the db: block is overridden: the database does not run on this "+
+				"machine (no process of it was found here). Host data is not captured.", entries[0].Message)
 		})
 	}
 }
 
-func TestMySQLHostHintAfterAPartialConnectDoesNotSayTheDatabaseIsDown(t *testing.T) {
+func TestMySQLCaptureSaysNothingOfHostDataWhereAnotherRefusalExplainsTheAnswer(t *testing.T) {
 	unconnected := mysql.Metadata{AgentOnDBHost: dbcore.OnDBHostUnknown, AgentOnDBHostReason: "no_connection"}
+	logs := captureLogOutput(t)
 
-	for _, tt := range []struct {
-		name      string
-		connected bool
-		hint      string
-	}{
-		{"none connected", false, "Host capture: the agent could not connect to the database to check (see the " +
-			"connection error above); if the database is down and runs on this machine, set agentOnDbHost: true " +
-			"in the db: block to capture host data anyway"},
-		{"others connected", true, "Host capture: the connection this check runs on failed, though others opened " +
-			"(see the warning above); run the capture again once it can connect, or, if the database runs on this " +
-			"machine, set agentOnDbHost: true in the db: block to capture host data anyway"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			logs := captureLogOutput(t)
+	(&MySQLCapture{}).startHostCapture(context.Background(), CaptureContext{}, unconnected, time.Second, false)
 
-			(&MySQLCapture{}).logHostCaptureSkipped(unconnected, tt.connected)
-
-			skipped := entriesContaining(logEntries(t, logs), "Host capture skipped: ")
-			require.Len(t, skipped, 1)
-			assert.Contains(t, skipped[0].Message, "(agent_on_db_host=unknown, reason=no_connection)")
-
-			hint := entriesContaining(logEntries(t, logs), "Host capture: ")
-			require.Len(t, hint, 1)
-			assert.Equal(t, tt.hint, hint[0].Message)
-		})
-	}
+	assert.Empty(t, logEntries(t, logs), "the connection error already said it")
 }
 
 // unreachableMySQL returns a MySQL target with a window of d on a port nothing listens on.
@@ -430,6 +410,11 @@ func TestMySQLCaptureRunStatesTheRefusal(t *testing.T) {
 		"127.0.0.1:"+strconv.Itoa(target.Port)+". Check port and host in the db: block, and that the database is running. "+
 		"No database data was captured. Details: "), failures[0].Message)
 	assert.NotContains(t, failures[0].Message, "s3cr3t-do-not-log")
+
+	hint := entriesContaining(logEntries(t, logs), "agentOnDbHost")
+	require.Len(t, hint, 1, "one host line, for a database that may be down")
+	assert.Equal(t, "If the database is down and runs on this machine, set agentOnDbHost: true in the db: block "+
+		"to capture host data anyway.", hint[0].Message)
 }
 
 func TestMySQLCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testing.T) {
@@ -450,10 +435,10 @@ func TestMySQLCaptureWritesTheCyclesSameHostAnswerWhereItCannotCheck(t *testing.
 		"agent_on_db_host,no\nagent_on_db_host_by,carried\nagent_on_db_host_evidence,\n"+
 			"agent_on_db_host_reason,no_server_process\nhost_artifacts,skipped\n")
 
-	skipped := entriesContaining(logEntries(t, logs), "Host capture skipped")
+	skipped := entriesContaining(logEntries(t, logs), "could not check")
 	require.Len(t, skipped, 1)
-	assert.Equal(t, "Host capture skipped: this run could not check which machine runs the database, and the M3 "+
-		"cycles last found it runs on another machine (reason=no_server_process).", skipped[0].Message)
+	assert.Equal(t, "The agent could not check during this capture which machine runs the database. The monitoring "+
+		"cycles last found that it is another machine, so host data is not captured.", skipped[0].Message)
 }
 
 func TestMySQLCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusal(t *testing.T) {
@@ -479,10 +464,10 @@ func TestMySQLCaptureStartsHostCaptureOnceOnTheCyclesYesAfterStatingTheRefusal(t
 	entries := logEntries(t, logs)
 	require.Len(t, entriesContaining(entries, "connection failed"), 1)
 
-	carried := entriesContaining(entries, "could not check which machine runs the database")
+	carried := entriesContaining(entries, "could not check")
 	require.Len(t, carried, 1)
-	assert.Equal(t, "This run could not check which machine runs the database; the M3 cycles last found it is "+
-		"this one, so host data is captured over the 1s window.", carried[0].Message)
+	assert.Equal(t, "The agent could not check during this capture which machine runs the database. The monitoring "+
+		"cycles last found that it is this machine, so host data is captured over the 1s window.", carried[0].Message)
 
 	assert.Less(t, strings.Index(logs.String(), "connection failed"), strings.Index(logs.String(), "could not check"),
 		"the cause comes before what follows from it")

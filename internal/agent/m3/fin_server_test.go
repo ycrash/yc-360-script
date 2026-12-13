@@ -652,7 +652,8 @@ func testCycleUploadsItsSampleAndFinUnderTheTargetID(t *testing.T, e engineCase)
 	failed := messagesContaining(entries, e.name+" connection failed: ")
 	require.Len(t, failed, 1, "the console's error gives the engine's name")
 	assert.True(t, strings.HasPrefix(failed[0], "error: "), failed[0])
-	assert.Len(t, messagesContaining(entries, e.fileName+": target_id="+cycleTargetID+" status=connect_failed "), 1)
+	assert.Len(t, messagesContaining(entries, cycleTargetID+": sample sent; no database data, since the agent could not connect to "+e.name+
+		" (the connection error above says why). (status=connect_failed sent=true "), 1)
 	assert.Len(t, messagesContaining(entries, strings.ToUpper(e.name)+" DATA\nIs transmission completed: true"), 1)
 
 	assert.Empty(t, srv.Violations(), "the password reaches the server nowhere, and every request is as the server expects")
@@ -706,9 +707,11 @@ func testScheduledCycleSendsItsScheduledStartAndTheCyclesSkipped(t *testing.T, e
 	clock.advance(time.Minute + 30*time.Second)
 	require.NoError(t, app.runCycle(cycles.next()))
 
-	assert.Equal(t, []string{"warn: Skipped 1 scheduled cycle: a database cycle starts only at its scheduled time, " +
-		"every 1m0s, and the cycle before was still running, the machine was paused, or the clock moved forward. " +
-		"The sample counts them in cycles_skipped=."}, messagesContaining(logs(), "Skipped"))
+	skipped := messagesContaining(logs(), "Skipped")
+	require.Len(t, skipped, 1)
+	assert.Regexp(t, `^warn: Skipped 1 database cycle, due at \d\d:\d\d:\d\d: the cycle before was still running, `+
+		`the machine was paused, or the clock moved forward\. If this repeats while the machine runs, raise m3Frequency `+
+		`\(now 1m0s\)\. The sample counts the skipped cycles in cycles_skipped=\.$`, skipped[0])
 
 	first := time.Date(2026, 12, 4, 9, 12, 1, 0, time.UTC)
 	want := []struct {

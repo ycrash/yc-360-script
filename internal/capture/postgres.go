@@ -237,11 +237,14 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 	var hostCollectors []hostCollector
 	hostStarted := false
 
+	// Set once the connections are dialled, before the host decision reads it.
+	nothingListening := false
+
 	// Host capture starts inside the window, once the same-host answer is known, so its
 	// readings cover the same span as the database artifacts.
 	metadata.AfterCollect(func(m postgres.Metadata) {
 		hostStarted = true
-		hostCollectors = p.startHostCapture(ctx, cctx, m, duration, true)
+		hostCollectors = p.startHostCapture(ctx, cctx, m, duration, nothingListening)
 	})
 
 	// Shared, not two collectors: Explain walks the read this one offers each sample,
@@ -262,7 +265,7 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 
 		// Logged once dialled, before a host capture a refused pg_metadata may start.
 		AfterDial: func(results []postgres.ArtifactResult) {
-			logConnectFailures("PostgreSQL", results, p.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
+			nothingListening = logConnectFailures("PostgreSQL", results, p.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
 				return postgres.DescribeConnectFailure(err, target)
 			})
 		},
@@ -321,7 +324,7 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 	// Host capture did not start in the window: the decision skips it, which is
 	// logged here, after any refused connection, or the run stopped before deciding.
 	if !hostStarted {
-		hostCollectors = p.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
+		hostCollectors = p.startHostCapture(ctx, cctx, collected, duration, nothingListening)
 	}
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)

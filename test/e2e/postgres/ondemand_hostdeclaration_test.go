@@ -37,12 +37,9 @@ func TestOnDemandDeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *te
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		assert.Contains(t, res.Console, declarationWarning, "the console")
-		assert.Contains(t, res.Console, "this run measured that the database is on another machine (pid_absent); "+
-			"host capture stays off - the measurement wins.", "the console")
-		assert.NotContains(t, res.Console, "Confirmed this machine runs the database", "the console")
-		assert.Contains(t, res.Console, "Host capture skipped: this run could not establish that this machine runs the "+
-			"database (agent_on_db_host=no, reason=pid_absent).", "the console")
-		assert.Contains(t, res.Console, "the database runs on another machine", "the console")
+		assert.Contains(t, res.Console, "agentOnDbHost: true in the db: block is overridden: the database does not run "+
+			"on this machine (no process of it was found here). Host data is not captured.", "the console")
+		assert.NotContains(t, res.Console, "This machine runs the database", "the console")
 
 		assert.Equal(t, databaseUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 
@@ -73,7 +70,9 @@ func TestOnDemandDeclaredDatabaseHostCountsOnlyWhenTheDatabaseCannotAnswer(t *te
 		assert.Contains(t, res.Console, declarationWarning, "the console")
 		assert.Contains(t, res.Console, "PostgreSQL connection failed: nothing is accepting connections at 127.0.0.1:5432.",
 			"the console")
-		assert.Contains(t, res.Console, "Confirmed this machine runs the database (configured)", "the console")
+		assert.Contains(t, res.Console, "agentOnDbHost: true is set and the check could not answer, so host data is "+
+			"captured over the", "the console")
+		assert.NotContains(t, res.Console, "Confirmed", "the console")
 
 		assert.Equal(t, hostUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 

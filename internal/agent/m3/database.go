@@ -48,14 +48,17 @@ type database struct {
 	fileName string
 	dataType string
 
-	// hostCaptureHint returns the change that would let host data be sent, for an
-	// agent_on_db_host_reason; empty where there is none.
-	hostCaptureHint func(reason string) string
+	// hostReasons returns an agent_on_db_host_reason in words, with the step that
+	// would let host data be sent where there is one.
+	hostReasons func(reason string) dbcore.HostReason
 
 	// lastSameHost is the same-host answer the console last described, and
-	// lastMeasured the last of them not carried from an earlier cycle.
+	// lastMeasured the last of them not carried from an earlier cycle; lastDown is
+	// whether the cycle that answer came from could not connect because nothing
+	// accepts connections.
 	lastSameHost dbcore.SameHostAnswer
 	lastMeasured dbcore.SameHostAnswer
+	lastDown     bool
 
 	// lastLog is what the console last said of the server log; nil before the first
 	// cycle that said anything.
@@ -111,7 +114,7 @@ func newPostgresDatabase(pg *config.Postgres, interval time.Duration) *database 
 	d.logName = "PostgreSQL server log"
 	d.fileName = postgres.M3FileName
 	d.dataType = capture.PostgresM3DataType
-	d.hostCaptureHint = postgres.HostCaptureHint
+	d.hostReasons = postgres.HostReasonWords
 
 	sampler := capture.NewPostgresSampler(pg, interval, d.fullCaptureStartedAt)
 	d.sampler = sampler
@@ -126,7 +129,7 @@ func newMySQLDatabase(my *config.MySQL, interval time.Duration) *database {
 	d.logName = "MySQL error log"
 	d.fileName = mysql.M3FileName
 	d.dataType = capture.MySQLM3DataType
-	d.hostCaptureHint = mysql.HostCaptureHint
+	d.hostReasons = mysql.HostReasonWords
 
 	sampler := capture.NewMySQLSampler(my, interval, d.fullCaptureStartedAt)
 	d.sampler = sampler
@@ -154,8 +157,8 @@ func (d *database) shutdown() {
 		select {
 		case <-inFlight:
 		case <-time.After(d.stopWait):
-			logger.Warn().Msgf("The %s cycle in flight did not send its sample within %s; it is abandoned.",
-				d.engine, d.stopWait)
+			logger.Warn().Msgf("The %s cycle in flight did not finish within %s of the stop. The agent exits "+
+				"without waiting longer, so that cycle's sample may not reach the yCrash server.", d.engine, d.stopWait)
 
 			return
 		}
@@ -248,8 +251,7 @@ func (d *database) sample(dir, endpoint string, at time.Time, skipped int, onDBH
 
 	d.sampler.Uploaded(result, ok)
 
-	logger.Log("%s: target_id=%s status=%s agent_on_db_host=%s%s sent=%t",
-		d.fileName, d.targetID, result.Status, result.SameHost.OnDBHost, reasonText(result.SameHost.Reason), ok)
+	logger.Log("%s", d.cycleLine(result, ok))
 	logTransmission(strings.ToUpper(d.engine)+" DATA", ok, msg)
 }
 
@@ -284,15 +286,20 @@ func (d *database) describeIncompleteCycle(result dbcore.SampleResult) {
 	case dbcore.StatusConnectionLost:
 		message := d.engine + " connection lost"
 		if result.ConnectionError != "" {
-			message += ": " + result.ConnectionError
+			message += ": " + consoleConnectionError(result.ConnectionError)
 		}
 
-		logger.Warn().Msg(message + ". The next cycle opens a new connection.")
+		// Once monitoring has stopped there is no next cycle.
+		if d.stopped() {
+			logger.Warn().Msg(message + ".")
+		} else {
+			logger.Warn().Msg(message + ". The next cycle opens a new connection.")
+		}
 
 	case dbcore.StatusDeadlineExceeded:
-		logger.Warn().Msgf("The %s cycle reached its deadline before these reads could start: %s. If this "+
-			"repeats, the database is answering slowly, and a longer m3Frequency gives the reads more time.",
-			d.engine, strings.Join(result.BlocksNotRead, ", "))
+		logger.Warn().Msgf("The %s cycle reached its deadline before these reads could start, so the sample "+
+			"was sent without them: %s. If this repeats, the database is answering slowly, and a longer "+
+			"m3Frequency gives the reads more time.", d.engine, strings.Join(result.BlocksNotRead, ", "))
 	}
 }
 
@@ -349,12 +356,14 @@ func clockTime(t, now time.Time) string {
 // cycles that carried it, as after an outage, is not said again.
 func (d *database) describeSameHost(result dbcore.SampleResult) {
 	answer := result.SameHost
-	if sameAnswer(answer, d.lastSameHost) {
+	down := result.Failure.NothingListening
+
+	if sameAnswer(answer, d.lastSameHost) && down == d.lastDown {
 		return
 	}
 
 	carriedBefore := d.lastSameHost.By == dbcore.OnDBHostByCarried
-	d.lastSameHost = answer
+	d.lastSameHost, d.lastDown = answer, down
 
 	if answer.By != dbcore.OnDBHostByCarried {
 		if carriedBefore && sameAnswer(answer, d.lastMeasured) {
@@ -364,34 +373,22 @@ func (d *database) describeSameHost(result dbcore.SampleResult) {
 		d.lastMeasured = answer
 	}
 
-	if result.DeclarationContradicted {
-		logger.Warn().Msgf("agentOnDbHost is set, but this cycle measured that the database is on "+
-			"another machine (%s); the measurement overrides the setting, so host data is not sent.", answer.Reason)
+	wording := dbcore.HostWording{
+		Data:          "host data (top, df)",
+		Sent:          "sent each cycle",
+		NotSent:       "not sent",
+		CouldNotCheck: "This cycle could not check which machine runs the database.",
+		LastFound:     "The last check found",
 	}
 
+	line, warn, ok := wording.HostLine(answer, result.DeclarationContradicted, down, d.hostReasons)
+
 	switch {
-	case answer.By == dbcore.OnDBHostByConfigured:
-		logger.Log("Sending host data each cycle: agentOnDbHost is set, and no check has yet measured " +
-			"which machine runs the database.")
-
-	case answer.By == dbcore.OnDBHostByCarried && result.OnDBHost():
-		logger.Log("This cycle could not check which machine runs the database; host data is still sent, " +
-			"since the last check found it is this one.")
-
-	case answer.By == dbcore.OnDBHostByCarried:
-		logger.Log("This cycle could not check which machine runs the database; host data is still not sent, "+
-			"since the last check found it runs on another machine (reason=%s).", answer.Reason)
-
-	case result.OnDBHost():
-		logger.Log("Confirmed this machine runs the database (%s); sending host data each cycle.", answer.By)
-
+	case !ok:
+	case warn:
+		logger.Warn().Msg(line)
 	default:
-		logger.Log("Host data is not sent: this cycle could not establish that this machine runs the "+
-			"database (agent_on_db_host=%s, reason=%s).", answer.OnDBHost, answer.Reason)
-
-		if hint := d.hostCaptureHint(answer.Reason); hint != "" {
-			logger.Log("Host capture: %s", hint)
-		}
+		logger.Log("%s", line)
 	}
 }
 
@@ -476,13 +473,52 @@ func (d *database) logLine(state dbcore.LogState, onDBHost string) (line string,
 	return line, true
 }
 
-// reasonText is reason= in the cycle's console line; empty where there is no reason.
-func reasonText(reason string) string {
-	if reason == "" {
-		return ""
+// cycleLine is the console line for how a cycle's sample went and whether it was
+// sent, in words, with the file's own keys after it.
+func (d *database) cycleLine(result dbcore.SampleResult, sent bool) string {
+	var held string
+
+	switch result.Status {
+	case dbcore.StatusComplete:
+		held = d.engine + " was read"
+
+	case dbcore.StatusPartial:
+		held = "the connection opened, but every read of " + d.engine + " failed"
+
+	case dbcore.StatusConnectFailed:
+		held = "no database data, since the agent could not connect to " + d.engine + " (the connection error above says why)"
+
+	case dbcore.StatusConnectionLost:
+		held = "the connection to " + d.engine + " was lost during the cycle, so the reads after it are missing"
+
+	case dbcore.StatusDeadlineExceeded:
+		held = "the cycle's deadline passed before some reads could start, so they are missing"
+
+	case dbcore.StatusCancelled:
+		held = "monitoring was stopped during the cycle, so the reads after the stop are missing"
+
+	default:
+		held = "status " + result.Status
 	}
 
-	return " reason=" + reason
+	keys := fmt.Sprintf("(status=%s sent=%t agent_on_db_host=%s", result.Status, sent, result.SameHost.OnDBHost)
+	if reason := result.SameHost.Reason; reason != "" {
+		keys += " reason=" + reason
+	}
+
+	if sent {
+		return fmt.Sprintf("%s: sample sent; %s. %s)", d.targetID, held, keys)
+	}
+
+	return fmt.Sprintf("%s: sample not sent, since its upload failed; %s. %s)", d.targetID, held, keys)
+}
+
+// consoleConnectionError words a driver's error for the console. The sample file
+// keeps the driver's text.
+func consoleConnectionError(text string) string {
+	text = strings.ReplaceAll(text, "invalid connection: unexpected EOF", "the server closed the connection")
+
+	return strings.ReplaceAll(text, "unexpected EOF", "the server closed the connection")
 }
 
 // hostCaptures are a database cycle's host data, top and df, started once its sample

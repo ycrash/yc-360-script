@@ -17,6 +17,10 @@ type ConnectFailure struct {
 
 	// Fix is what to check; may be empty.
 	Fix string
+
+	// NothingListening is set where the address answered that nothing accepts
+	// connections there, as a database that is down does.
+	NothingListening bool
 }
 
 // Summary returns the start of every console message for a refused connection:
@@ -61,8 +65,9 @@ func NetworkFailure(err error, block, address string, timeout time.Duration) (fa
 
 	case errors.Is(err, refusedErrno):
 		return ConnectFailure{
-			Cause: "nothing is accepting connections at " + address,
-			Fix:   CheckSettings(block, "port", "host") + ", and that the database is running",
+			Cause:            "nothing is accepting connections at " + address,
+			Fix:              CheckSettings(block, "port", "host") + ", and that the database is running",
+			NothingListening: true,
 		}, true
 
 	case errors.Is(err, context.Canceled):

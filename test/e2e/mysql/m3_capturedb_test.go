@@ -244,7 +244,7 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	assert.Equal(t, "connection_lost", statuses[outageStart], "the status of the outage's first sample")
 	assert.Contains(t, harness.ClosingLine(harness.RequestBody(t, sent[outageStart])),
 		`connection_error="invalid connection: unexpected EOF"`, "the outage's first sample's closing line")
-	assert.Contains(t, res.Console, "MySQL connection lost: invalid connection: unexpected EOF. The next cycle opens a new "+
+	assert.Contains(t, res.Console, "MySQL connection lost: the server closed the connection. The next cycle opens a new "+
 		"connection.", "the console")
 
 	for i := outageStart + 1; i < outageEnd; i++ {

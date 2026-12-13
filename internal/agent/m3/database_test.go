@@ -77,12 +77,17 @@ func testDatabase(sampler *fakeSampler) *database {
 	d.logName = "PostgreSQL server log"
 	d.fileName = "pg_m3.txt"
 	d.dataType = "pgM3"
-	d.hostCaptureHint = func(reason string) string {
-		if reason == "pid_absent" {
-			return "the database runs on another machine"
+	d.hostReasons = func(reason string) dbcore.HostReason {
+		switch reason {
+		case "backend_pid":
+			return dbcore.HostReason{Why: "found the database process serving the agent's connection"}
+		case "pid_absent":
+			return dbcore.HostReason{Why: "no process of it was found here"}
+		case "container":
+			return dbcore.HostReason{Why: "the agent runs in a container", Step: "Run the agent with --pid=host."}
 		}
 
-		return ""
+		return dbcore.HostReason{}
 	}
 
 	return d
@@ -166,7 +171,7 @@ func TestDatabaseSampleThatCouldNotBeWrittenIsNotSent(t *testing.T) {
 	assert.Equal(t, []bool{false}, sampler.uploaded)
 	assert.Empty(t, srv.Requests())
 	assert.Equal(t, []string{"warn: The PostgreSQL sample was not sent, because it could not be written: short write"},
-		messagesContaining(logs(), "not sent"))
+		messagesContaining(logs(), "could not be written"))
 }
 
 func TestDatabaseSampleIntoADirectoryThatIsGoneIsNotSent(t *testing.T) {
@@ -255,7 +260,7 @@ func messagesContaining(entries []logEntry, text string) []string {
 	return messages
 }
 
-func TestEachEnginesDatabaseUsesItsOwnHostCaptureHints(t *testing.T) {
+func TestEachEnginesDatabaseUsesItsOwnHostReasonWords(t *testing.T) {
 	tests := []struct {
 		name     string
 		database *database
@@ -280,8 +285,8 @@ func TestEachEnginesDatabaseUsesItsOwnHostCaptureHints(t *testing.T) {
 			offHost := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: tt.reason}
 			tt.database.describeSameHost(sampleResult(dbcore.StatusComplete, offHost))
 
-			assert.Equal(t, []string{"info: Host capture: the database runs on another machine"},
-				messagesContaining(logs(), "Host capture:"))
+			assert.Equal(t, []string{"info: This machine does not run the database, so host data (top, df) is not sent."},
+				messagesContaining(logs(), "host data"))
 		})
 	}
 }
@@ -304,29 +309,28 @@ func TestDatabaseSampleDescribesTheSameHostAnswerWhenItChanges(t *testing.T) {
 	first := logs()
 
 	assert.Equal(t, []string{
-		"warn: agentOnDbHost is set, but this cycle measured that the database is on another machine (pid_absent); the measurement overrides the setting, so host data is not sent.",
-	}, messagesContaining(first, "agentOnDbHost"))
-	assert.Equal(t, []string{
-		"info: Host data is not sent: this cycle could not establish that this machine runs the database (agent_on_db_host=no, reason=pid_absent).",
-	}, messagesContaining(first, "Host data"))
-	assert.Equal(t, []string{"info: Host capture: the database runs on another machine"}, messagesContaining(first, "Host capture:"))
-	assert.Equal(t, []string{"info: pg_m3.txt: target_id=orders-primary status=complete agent_on_db_host=no reason=pid_absent sent=true"},
-		messagesContaining(first, "pg_m3.txt:"))
+		"warn: agentOnDbHost: true in the db: block is overridden: the database does not run on this machine " +
+			"(no process of it was found here). Host data (top, df) is not sent.",
+	}, messagesContaining(first, "agentOnDbHost"), "one line for one fact")
+	assert.Empty(t, messagesContaining(first, "Host capture"))
+	assert.Equal(t, []string{"info: orders-primary: sample sent; PostgreSQL was read. " +
+		"(status=complete sent=true agent_on_db_host=no reason=pid_absent)"},
+		messagesContaining(first, "orders-primary:"))
 
 	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	second := logs()
 
 	assert.Empty(t, messagesContaining(second, "agentOnDbHost"), "the same answer is not described again")
-	assert.Empty(t, messagesContaining(second, "Host"))
-	assert.Len(t, messagesContaining(second, "pg_m3.txt:"), 1, "each cycle says how its sample went")
+	assert.Empty(t, messagesContaining(second, "host data"))
+	assert.Len(t, messagesContaining(second, "orders-primary:"), 1, "each cycle says how its sample went")
 
 	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	third := logs()
 
-	assert.Equal(t, []string{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
-		messagesContaining(third, "Confirmed"))
-	assert.Equal(t, []string{"info: pg_m3.txt: target_id=orders-primary status=complete agent_on_db_host=yes sent=true"},
-		messagesContaining(third, "pg_m3.txt:"))
+	assert.Equal(t, []string{"info: This machine runs the database (found the database process serving the agent's connection), " +
+		"so host data (top, df) is sent each cycle."}, messagesContaining(third, "runs the database"))
+	assert.Equal(t, []string{"info: orders-primary: sample sent; PostgreSQL was read. (status=complete sent=true agent_on_db_host=yes)"},
+		messagesContaining(third, "orders-primary:"))
 }
 
 func TestDatabaseSampleReportsARefusedConnectionTheSamplerPassesOn(t *testing.T) {
@@ -368,12 +372,12 @@ func TestDatabaseSampleSaysWhenAMeasurementReplacesAgentOnDbHost(t *testing.T) {
 
 	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 	assert.Equal(t, []string{
-		"info: Sending host data each cycle: agentOnDbHost is set, and no check has yet measured which machine runs the database.",
+		"info: agentOnDbHost: true is set and the check could not answer, so host data (top, df) is sent each cycle as declared.",
 	}, messagesContaining(logs(), "host data"), "agentOnDbHost answered: nothing was confirmed")
 
 	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
-	assert.Equal(t, []string{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
-		messagesContaining(logs(), "host data"))
+	assert.Equal(t, []string{"info: This machine runs the database (found the database process serving the agent's connection), " +
+		"so host data (top, df) is sent each cycle."}, messagesContaining(logs(), "host data"))
 }
 
 func TestDatabaseSampleReportsEveryLostConnection(t *testing.T) {
@@ -412,8 +416,8 @@ func TestDatabaseSampleReportsACycleThatReachedItsDeadline(t *testing.T) {
 
 	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
 
-	assert.Equal(t, []string{"warn: The PostgreSQL cycle reached its deadline before these reads could start: " +
-		"pg_stat_statements, pg_stat_statements_text. If this repeats, the database is answering slowly, and a " +
+	assert.Equal(t, []string{"warn: The PostgreSQL cycle reached its deadline before these reads could start, so the " +
+		"sample was sent without them: pg_stat_statements, pg_stat_statements_text. If this repeats, the database is answering slowly, and a " +
 		"longer m3Frequency gives the reads more time."},
 		messagesContaining(logs(), "reached its deadline"))
 	assert.Len(t, srv.Requests(), 1, "the sample is still sent")
@@ -598,8 +602,9 @@ func TestAnM3CycleStoppedIsWaitedForAtMostItsStopWait(t *testing.T) {
 	returnsInTime(t, app.Shutdown)
 
 	assert.Zero(t, sampler.closed, "the cycle still holds the connection")
-	assert.Equal(t, []string{"warn: The PostgreSQL cycle in flight did not send its sample within 20ms; it is abandoned."},
-		messagesContaining(logs(), "abandoned"))
+	assert.Equal(t, []string{"warn: The PostgreSQL cycle in flight did not finish within 20ms of the stop. The agent " +
+		"exits without waiting longer, so that cycle's sample may not reach the yCrash server."},
+		messagesContaining(logs(), "did not finish"))
 
 	close(release)
 	require.NoError(t, waitFor(t, cycle))
@@ -841,15 +846,15 @@ func TestDatabaseSampleDescribesACarriedAnswer(t *testing.T) {
 
 	for range sampler.results {
 		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
-		described = append(described, messagesContaining(logs(), "runs the database"))
+		described = append(described, messagesContaining(logs(), "host data"))
 	}
 
 	assert.Equal(t, [][]string{
-		{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
-		{"info: This cycle could not check which machine runs the database; host data is still sent, since the last check found it is this one."},
+		{"info: This machine runs the database (found the database process serving the agent's connection), so host data (top, df) is sent each cycle."},
+		{"info: This cycle could not check which machine runs the database. The last check found that it is this machine, so host data (top, df) is sent each cycle."},
 		nil,
-		{"info: Host data is not sent: this cycle could not establish that this machine runs the database (agent_on_db_host=no, reason=pid_absent)."},
-		{"info: This cycle could not check which machine runs the database; host data is still not sent, since the last check found it runs on another machine (reason=pid_absent)."},
+		{"info: This machine does not run the database, so host data (top, df) is not sent."},
+		{"info: This cycle could not check which machine runs the database. The last check found that it is another machine, so host data (top, df) is not sent."},
 	}, described)
 }
 
@@ -875,14 +880,14 @@ func TestDatabaseSampleSaysNothingOfTheSameHostAnswerItHadBeforeAnOutage(t *test
 
 	for range sampler.results {
 		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
-		described = append(described, messagesContaining(logs(), "runs the database"))
+		described = append(described, messagesContaining(logs(), "host data"))
 	}
 
 	assert.Equal(t, [][]string{
-		{"info: Host data is not sent: this cycle could not establish that this machine runs the database (agent_on_db_host=no, reason=pid_absent)."},
-		{"info: This cycle could not check which machine runs the database; host data is still not sent, since the last check found it runs on another machine (reason=pid_absent)."},
+		{"info: This machine does not run the database, so host data (top, df) is not sent."},
+		{"info: This cycle could not check which machine runs the database. The last check found that it is another machine, so host data (top, df) is not sent."},
 		nil,
-		{"info: Confirmed this machine runs the database (backend_pid); sending host data each cycle."},
+		{"info: This machine runs the database (found the database process serving the agent's connection), so host data (top, df) is sent each cycle."},
 	}, described, "the answer measured again after the outage is the one said before it")
 }
 
@@ -911,7 +916,7 @@ func TestDatabaseSampleSaysWhenTheConnectionIsBack(t *testing.T) {
 
 	for i := range sampler.results {
 		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), first.Add(time.Duration(i)*time.Minute), 0, nil)
-		described = append(described, messagesContaining(logs(), "after"))
+		described = append(described, messagesContaining(logs(), "failed cycle"))
 	}
 
 	assert.Equal(t, [][]string{
@@ -947,7 +952,7 @@ func TestDatabaseSampleSaysWhenItFirstConnectsAfterFailedCycles(t *testing.T) {
 	}
 
 	assert.Equal(t, []string{"info: Connected to PostgreSQL after 1 failed cycle (unreachable since 2026-12-13 23:59:00)."},
-		messagesContaining(logs(), "after"), "never connected before; a cancelled cycle neither fails nor connects")
+		messagesContaining(logs(), "failed cycle"), "never connected before; a cancelled cycle neither fails nor connects")
 }
 
 func logStateResult(status string, answer dbcore.SameHostAnswer, log dbcore.LogState) dbcore.SampleResult {
@@ -1059,4 +1064,119 @@ func TestAnM3DatabaseCycleLeavesTheWorkingDirectoryAlone(t *testing.T) {
 	require.NoError(t, getwdErr)
 
 	assert.Equal(t, start, during, "the cycle writes under its directory without changing into it")
+}
+
+func TestDatabaseSampleSaysInWordsHowEachKindOfCycleWent(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	tests := []struct {
+		status string
+		want   string
+	}{
+		{dbcore.StatusComplete, "PostgreSQL was read."},
+		{dbcore.StatusPartial, "the connection opened, but every read of PostgreSQL failed."},
+		{dbcore.StatusConnectFailed, "no database data, since the agent could not connect to PostgreSQL (the connection error above says why)."},
+		{dbcore.StatusConnectionLost, "the connection to PostgreSQL was lost during the cycle, so the reads after it are missing."},
+		{dbcore.StatusDeadlineExceeded, "the cycle's deadline passed before some reads could start, so they are missing."},
+		{dbcore.StatusCancelled, "monitoring was stopped during the cycle, so the reads after the stop are missing."},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.status, func(t *testing.T) {
+			db := testDatabase(&fakeSampler{results: []dbcore.SampleResult{sampleResult(tt.status, offHostAnswer)}, file: "x\n"})
+			logs := captureLogEntries(t)
+
+			db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+
+			assert.Equal(t, []string{"info: orders-primary: sample sent; " + tt.want +
+				" (status=" + tt.status + " sent=true agent_on_db_host=no reason=pid_absent)"},
+				messagesContaining(logs(), "orders-primary:"))
+		})
+	}
+}
+
+func TestDatabaseSampleSaysInWordsThatItsSampleWasNotSent(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{
+		TargetID: cycleTargetID,
+		Replies:  map[fakeserver.Endpoint][]fakeserver.Reply{fakeserver.M3Receiver: {{Status: 500}}},
+	})
+	useFakeServer(t, srv)
+
+	db := testDatabase(&fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, onHostAnswer)}, file: "x\n"})
+	logs := captureLogEntries(t)
+
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+
+	assert.Equal(t, []string{"info: orders-primary: sample not sent, since its upload failed; PostgreSQL was read. " +
+		"(status=complete sent=false agent_on_db_host=yes)"},
+		messagesContaining(logs(), "orders-primary:"), "the upload path keeps its level")
+}
+
+func TestDatabaseSampleDoesNotPromiseANextCycleOnceStopped(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	lost := sampleResult(dbcore.StatusConnectionLost, noConnectionAnswer)
+	lost.ConnectionError = "invalid connection: unexpected EOF"
+
+	db := testDatabase(&fakeSampler{results: []dbcore.SampleResult{lost, lost}, file: "x\n"})
+	logs := captureLogEntries(t)
+
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+	assert.Equal(t, []string{"warn: PostgreSQL connection lost: the server closed the connection. " +
+		"The next cycle opens a new connection."}, messagesContaining(logs(), "connection lost"))
+
+	// A cycle that was already in flight when monitoring stopped.
+	db.cancel()
+	db.describeIncompleteCycle(lost)
+
+	assert.Equal(t, []string{"warn: PostgreSQL connection lost: the server closed the connection."},
+		messagesContaining(logs(), "connection lost"))
+}
+
+func TestDatabaseSampleSaysNothingOfHostDataWhereAConnectionErrorExplainsTheAnswer(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	wrongPassword := sampleResult(dbcore.StatusConnectFailed, noConnectionAnswer)
+	wrongPassword.Failure = dbcore.ConnectFailure{Cause: "the password was refused"}
+
+	down := sampleResult(dbcore.StatusConnectFailed, noConnectionAnswer)
+	down.Failure = dbcore.ConnectFailure{Cause: "nothing is accepting connections at db:5432", NothingListening: true}
+
+	db := testDatabase(&fakeSampler{
+		results: []dbcore.SampleResult{wrongPassword, wrongPassword, down, down},
+		file:    "x\n",
+	})
+	logs := captureLogEntries(t)
+
+	var described [][]string
+
+	for range 4 {
+		db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+		described = append(described, messagesContaining(logs(), "agentOnDbHost"))
+	}
+
+	assert.Equal(t, [][]string{
+		nil,
+		nil,
+		{"info: If the database is down and runs on this machine, set agentOnDbHost: true in the db: block to capture host data anyway."},
+		nil,
+	}, described, "the hint comes with a database that may be down, and only once")
+}
+
+func TestDatabaseSampleWarnsWhereTheUserCanFixWhyItCannotTellTheHost(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
+	useFakeServer(t, srv)
+
+	container := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: "container"}
+	db := testDatabase(&fakeSampler{results: []dbcore.SampleResult{sampleResult(dbcore.StatusComplete, container)}, file: "x\n"})
+	logs := captureLogEntries(t)
+
+	db.sample(t.TempDir(), srv.URLFor(fakeserver.M3Receiver), time.Now(), 0, nil)
+
+	assert.Equal(t, []string{"warn: Could not tell whether this machine runs the database: the agent runs in a " +
+		"container. Run the agent with --pid=host. Host data (top, df) is not sent."},
+		messagesContaining(logs(), "Could not tell"))
 }

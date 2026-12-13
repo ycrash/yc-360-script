@@ -32,7 +32,7 @@ func TestOnDemandLogTheAgentCannotReadIsExplained(t *testing.T) {
 	}).Wait(t, harness.RunTimeout)
 
 	assert.Equal(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console, "Confirmed this machine runs the database", "the console")
+	assert.Contains(t, res.Console, "This machine runs the database (", "the console")
 	assert.Contains(t, res.Console, "pg_metadata.txt written (log_access=none, agent_on_db_host=yes)", "the console")
 	assert.True(t, hasLine(res.Console, "pg_errors.txt written (",
 		"; log file not read (cannot open /var/lib/postgresql/18/docker/log/postgresql-",
@@ -188,7 +188,7 @@ func captureWithDeadlock(t *testing.T, dir string, db *database, faults *dbfault
 		Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, server, srv.APIKey()),
 		User: account,
 	})
-	agent.WaitForConsole(t, "Confirmed this machine runs the database", time.Minute)
+	agent.WaitForConsole(t, "This machine runs the database (", time.Minute)
 	time.Sleep(logStartMargin)
 	require.NoError(t, faults.Deadlock(t.Context()))
 

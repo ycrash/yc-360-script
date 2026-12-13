@@ -144,6 +144,10 @@ type Cycle[Q, E any] struct {
 	// the first since a connection last opened, or not the same as the one before it.
 	Report *ConnectReport
 
+	// Failure explains ConnectErr, whether or not it is new; zero where the cycle
+	// holds a connection.
+	Failure ConnectFailure
+
 	conn Closer
 
 	// deadline is when the cycle stops starting reads of the database, and now the
@@ -336,11 +340,13 @@ func (m *Monitor[Q, E]) open(ctx context.Context) error {
 // failedCycle returns a cycle that could not connect: a run of its own, one sample
 // long.
 func (m *Monitor[Q, E]) failedCycle(at time.Time, err error) Cycle[Q, E] {
-	cycle := Cycle[Q, E]{Sample: m.sampleContext(m.newCaptureID(), 1, at), ConnectErr: err, connectedBefore: m.connected}
-
 	var failure ConnectFailure
 	if m.DescribeConnectFailure != nil {
 		failure = m.DescribeConnectFailure(err)
+	}
+
+	cycle := Cycle[Q, E]{
+		Sample: m.sampleContext(m.newCaptureID(), 1, at), ConnectErr: err, Failure: failure, connectedBefore: m.connected,
 	}
 
 	if m.lastReported == nil || *m.lastReported != failure {

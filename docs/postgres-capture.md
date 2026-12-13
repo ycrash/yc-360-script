@@ -310,10 +310,11 @@ server block the agent can fill without the server, which here say there was
 nothing to go on (`log_access=unknown`, `agent_on_db_host=unknown` with
 `agent_on_db_host_reason=no_connection`). Host capture is
 skipped, since no connection means the agent cannot confirm it runs on the
-database's machine. The host lines say so after the error, and they point to
-`agentOnDbHost` only for a database that is down on this machine. When some
-connections opened but not the one the check runs on, the host line says that
-instead, since the database is up.
+database's machine. The console says nothing about host data after the error,
+since the error is the explanation, except where nothing is accepting
+connections at the target: there one line points to `agentOnDbHost`, for a
+database that is down on this machine. After a wrong password or a wrong
+database name the database is up, and no host line is printed.
 
 ## A database capture is its own run
 
@@ -396,8 +397,9 @@ ERR  20s is too short an m3Frequency for database monitoring. With a db: target
 at its scheduled time. If the cycle before is still running then, the agent
 skips that start and waits for the following one; the same goes for starts
 that pass while the machine is paused or when its clock moves forward. The
-console warns, and the next sample counts the skipped cycles in
-`cycles_skipped=`. A slow database or yCrash server lengthens a cycle: each
+console warns, saying when the skipped cycles were due, and the next sample
+counts them in `cycles_skipped=`. If it repeats while the machine runs, raise
+`m3Frequency`. A slow database or yCrash server lengthens a cycle: each
 upload and the cycle's closing call may take up to `httpClientTimeout`, 60
 seconds by default. On the database's host `top` runs beside the reads, but
 alone takes 40 seconds, and the cycle ends only once it has been sent, so at
@@ -437,7 +439,8 @@ agent exits is not sent. It removes its directory, unless it had started them,
 since they may still be writing into it, and the agent closes its connection to
 the database and exits. It
 waits for the cycle at most the cycle's margin, 15 seconds at `1m` and 10 at
-`40s`, and abandons it after that; a second signal exits at once. A stop after
+`40s`; after that the agent exits without it, and that cycle's sample may not
+reach the server. A second signal exits at once. A stop after
 the cycle sent its sample, or between cycles, exits at once; a cycle still
 running `top` then leaves its directory behind. A stop while a full capture the
 server asked for runs (below) ends it early, as it ends a one-shot capture: its
@@ -469,7 +472,7 @@ connection the agent keeps open, so that sampling goes on when the server has no
 connection slot left, which is when the samples matter most. That connection
 takes a slot for as long as the agent runs. When it is lost, the cycle's sample
 says `status=connection_lost` with the error, the console warns, and the next
-cycle opens a new one. When it cannot be opened, the sample says
+cycle opens a new one; after a stop the console does not say that. When it cannot be opened, the sample says
 `status=connect_failed` with the error, and the console reports it as a one-shot
 capture does (see [When the agent cannot
 connect](#when-the-agent-cannot-connect)): once, and again only when the answer
@@ -512,8 +515,14 @@ Space the volume keeps for the superuser counts as used, so a volume with only
 that space left reads as full. A directory that cannot be measured keeps its
 row, with `error` set to `permission_denied`, `not_found` or `other`. Elsewhere
 `top`, `df` and `host_volumes` are left out, the sample's
-`agent_on_db_host_reason` says why, and the console says so whenever the answer
-changes.
+`agent_on_db_host_reason` says why, and the console says so, in one line, whenever
+the answer changes: a measured no is an information line; an unknown answer is
+a warning where a step would fix it (run the agent with `--pid=host`, or as the
+`postgres` OS user) and an information line otherwise. A yes that came from
+`agentOnDbHost: true` says that it was declared, not that it was confirmed.
+Each cycle also prints one line in words for its sample, for example
+`orders-primary: sample sent; PostgreSQL was read.`, followed by the sample's
+`status=`, `sent=` and `agent_on_db_host=` keys in parentheses.
 
 **The last answer holds through an outage.** A cycle that cannot check, because
 it has no connection, the check's statement failed or the check ran out of

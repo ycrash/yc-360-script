@@ -129,7 +129,7 @@ func startExplainCapture(t *testing.T, dir string, db *database, faults *dbfault
 	agent := harness.StartInContainer(t, db.container.Name, harness.Command{
 		Bin: ycLinux, Dir: dir, Env: []string{passwordEnv}, Args: captureArgs(config, server, srv.APIKey()),
 	})
-	agent.WaitForConsole(t, "Confirmed this machine runs the database", time.Minute)
+	agent.WaitForConsole(t, "This machine runs the database (", time.Minute)
 	time.Sleep(logStartMargin)
 
 	return srv, agent

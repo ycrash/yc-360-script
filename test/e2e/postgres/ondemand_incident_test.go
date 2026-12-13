@@ -32,7 +32,7 @@ func TestOnDemandIncidentOnTheDatabaseHostReachesTheServerRedacted(t *testing.T)
 
 	// The line comes once the connections are open; the log is read from where it ends
 	// when the window's first samples run, just after.
-	agent.WaitForConsole(t, "Confirmed this machine runs the database", time.Minute)
+	agent.WaitForConsole(t, "This machine runs the database (", time.Minute)
 	time.Sleep(logStartMargin)
 
 	ctx := t.Context()

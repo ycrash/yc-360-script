@@ -1,6 +1,7 @@
 package m3
 
 import (
+	"fmt"
 	"time"
 
 	"yc-agent/internal/logger"
@@ -59,7 +60,7 @@ func (s *schedule) next() (time.Time, int) {
 		if wait > s.period && !warned {
 			warned = true
 			logger.Warn().Msgf("The clock moved back: the next database cycle waits until %s, %s from now, so that "+
-				"no sample is dated before one already sent.", at.Format(time.RFC3339), wait.Round(time.Second))
+				"no sample is dated before one already sent.", clockTime(at, now), wait.Round(time.Second))
 		}
 
 		<-s.after(min(wait, s.period))
@@ -69,8 +70,8 @@ func (s *schedule) next() (time.Time, int) {
 		// it skips the starts that passed.
 		if late := now.Sub(at); late >= 0 && late <= lateStartLimit {
 			skipped := n - s.due
+			s.reportSkipped(skipped, s.first.Add(time.Duration(s.due)*s.period), at)
 			s.due = n + 1
-			s.reportSkipped(skipped)
 
 			return at, skipped
 		}
@@ -95,18 +96,20 @@ func (s *schedule) firstNotBefore(now time.Time) int {
 	return n
 }
 
-// reportSkipped warns of the scheduled starts skipped before a cycle.
-func (s *schedule) reportSkipped(skipped int) {
+// reportSkipped warns of the scheduled starts skipped before the cycle starting at
+// at, the first of them due at firstDue.
+func (s *schedule) reportSkipped(skipped int, firstDue, at time.Time) {
 	if skipped == 0 {
 		return
 	}
 
-	noun := "cycles"
+	what := fmt.Sprintf("%d database cycles, due from %s to %s", skipped, clockTime(firstDue, at),
+		clockTime(firstDue.Add(time.Duration(skipped-1)*s.period), at))
 	if skipped == 1 {
-		noun = "cycle"
+		what = "1 database cycle, due at " + clockTime(firstDue, at)
 	}
 
-	logger.Warn().Msgf("Skipped %d scheduled %s: a database cycle starts only at its scheduled time, every %s, "+
-		"and the cycle before was still running, the machine was paused, or the clock moved forward. "+
-		"The sample counts them in cycles_skipped=.", skipped, noun, s.period)
+	logger.Warn().Msgf("Skipped %s: the cycle before was still running, the machine was paused, or the clock "+
+		"moved forward. If this repeats while the machine runs, raise m3Frequency (now %s). The sample counts "+
+		"the skipped cycles in cycles_skipped=.", what, s.period)
 }

@@ -104,7 +104,7 @@ func TestM3SendsASampleEachMinuteForTenMinutes(t *testing.T) {
 		"uploads to the M3 receiver by dt")
 	assert.Contains(t, res.Console, "Running M3 mode: database monitoring (db: engine mysql, no application target)",
 		"the console")
-	assert.Contains(t, res.Console, "my_m3.txt: target_id="+targetID+" status=complete", "the console")
+	assert.Contains(t, res.Console, targetID+": sample sent; MySQL was read. (status=complete sent=true", "the console")
 	assert.NotContains(t, res.Console, "Couldn't list the running processes", "the console")
 	assert.Equal(t, 1, strings.Count(res.Console, "The MySQL error log is not read"),
 		"lines that say the error log is not read, in ten cycles")
@@ -135,12 +135,12 @@ func TestM3ContinuesWhileTheServerIsDown(t *testing.T) {
 	// The console says which samples did not reach the server.
 	var lines []string
 	for line := range strings.Lines(res.Console) {
-		if strings.Contains(line, "my_m3.txt: target_id="+targetID+" status=complete") {
-			lines = append(lines, line[strings.LastIndex(line, " ")+1:])
+		if strings.Contains(line, targetID+": ") && strings.Contains(line, "(status=complete ") {
+			lines = append(lines, sentKey(line))
 		}
 	}
-	assert.Equal(t, []string{"sent=false\n", "sent=false\n", "sent=true\n", "sent=true\n"}, lines[:min(4, len(lines))],
-		"the end of the console's line for each of the first four samples")
+	assert.Equal(t, []string{"sent=false", "sent=false", "sent=true", "sent=true"}, lines[:min(4, len(lines))],
+		"whether the console's line for each of the first four samples says it was sent")
 
 	// Statement texts go with each sample until the server has one; none is lost.
 	first := digestTexts(harness.RequestBody(t, sent[0]))

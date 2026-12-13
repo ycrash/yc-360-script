@@ -2,25 +2,18 @@ package capture
 
 import (
 	"fmt"
-	"slices"
 
 	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/logger"
 )
 
-// anyConnected says some file's connection opened.
-func anyConnected(results []dbcore.ArtifactResult) bool {
-	return slices.ContainsFunc(results, func(result dbcore.ArtifactResult) bool {
-		return result.Status != dbcore.StatusConnectFailed
-	})
-}
-
 // logConnectFailures logs each distinct refused connection once: an error when
 // none opened, a warning when some did. logRead says the server log's file is read
-// without a connection.
+// without a connection. It reports whether no connection opened and every refusal
+// was nothing accepting connections, as a database that is down gives.
 func logConnectFailures(engine string, results []dbcore.ArtifactResult, logRead bool,
 	describe func(error) dbcore.ConnectFailure,
-) {
+) (nothingListening bool) {
 	type failure struct {
 		dbcore.ConnectFailure
 
@@ -50,9 +43,17 @@ func logConnectFailures(engine string, results []dbcore.ArtifactResult, logRead 
 	}
 
 	failed := 0
+	nothingListening = true
+
 	for _, f := range failures {
 		failed += f.files
+
+		if !f.NothingListening {
+			nothingListening = false
+		}
 	}
+
+	nothingListening = nothingListening && failed > 0 && failed == len(results)
 
 	captured := " No database data was captured."
 	if logRead {
@@ -71,4 +72,6 @@ func logConnectFailures(engine string, results []dbcore.ArtifactResult, logRead 
 		logger.Warn().Msg(text + fmt.Sprintf(" %d of %d files were not captured; the rest were. Details: %s",
 			f.files, len(results), f.detail))
 	}
+
+	return nothingListening
 }

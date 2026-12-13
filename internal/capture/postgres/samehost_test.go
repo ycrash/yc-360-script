@@ -480,9 +480,8 @@ func TestHostArtifactsDecision(t *testing.T) {
 	}
 }
 
-func TestHostCaptureHintCoversEveryReason(t *testing.T) {
+func TestHostReasonWordsCoverEveryTokenButNoConnection(t *testing.T) {
 	for _, reason := range []string{
-		hostReasonNoConnection,
 		hostReasonBackendPIDUnread,
 		hostReasonContainer,
 		hostReasonProcRestricted,
@@ -490,30 +489,25 @@ func TestHostCaptureHintCoversEveryReason(t *testing.T) {
 		hostReasonPIDAbsent,
 		hostReasonTitleMismatch,
 		hostReasonProbeTimeout,
+		confirmedByBackendPID,
+		confirmedByBackendPIDNSpid,
+		confirmedByPostmasterStart,
 	} {
-		assert.NotEmpty(t, HostCaptureHint(reason), "reason %q has no line for the agent log", reason)
+		words := HostReasonWords(reason)
+		assert.NotEmpty(t, words.Why, "reason %q has no words", reason)
+		assert.NotRegexp(t, `[a-z]+_[a-z]+`, words.Why+words.Step, "a key's token is not for the console")
 	}
 
-	assert.Empty(t, HostCaptureHint(""), "a yes carries no reason and needs no hint")
+	assert.Empty(t, HostReasonWords("").Why, "a yes carries no reason")
 }
 
-func TestHostCaptureHintSomeConnectedChangesOnlyNoConnection(t *testing.T) {
-	for _, reason := range []string{
-		hostReasonBackendPIDUnread,
-		hostReasonContainer,
-		hostReasonProcRestricted,
-		hostReasonPlatformNoTitles,
-		hostReasonPIDAbsent,
-		hostReasonTitleMismatch,
-		hostReasonProbeTimeout,
-		"",
-	} {
-		assert.Equal(t, HostCaptureHint(reason), HostCaptureHintSomeConnected(reason), "reason %q", reason)
-	}
+func TestHostReasonWordsGiveAStepOnlyWhereTheUserCanTakeOne(t *testing.T) {
+	assert.Contains(t, HostReasonWords(hostReasonContainer).Step, "--pid=host")
+	assert.Contains(t, HostReasonWords(hostReasonProcRestricted).Step, "postgres OS user")
 
-	hint := HostCaptureHintSomeConnected(hostReasonNoConnection)
-	assert.Contains(t, hint, "though others opened")
-	assert.NotContains(t, hint, "is down", "the database answered on the other connections")
+	for _, reason := range []string{hostReasonBackendPIDUnread, hostReasonPlatformNoTitles, hostReasonProbeTimeout} {
+		assert.Empty(t, HostReasonWords(reason).Step, "reason %q", reason)
+	}
 }
 
 func TestSameHostCheckRunsOutOfTimeAsUnknown(t *testing.T) {

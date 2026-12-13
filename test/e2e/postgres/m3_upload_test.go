@@ -36,12 +36,12 @@ func TestM3ContinuesWhileTheServerIsDown(t *testing.T) {
 	// The console says which samples did not reach the server.
 	var lines []string
 	for line := range strings.Lines(res.Console) {
-		if strings.Contains(line, "pg_m3.txt: target_id="+targetID+" status=complete") {
-			lines = append(lines, line[strings.LastIndex(line, " ")+1:])
+		if strings.Contains(line, targetID+": ") && strings.Contains(line, "(status=complete ") {
+			lines = append(lines, sentKey(line))
 		}
 	}
-	assert.Equal(t, []string{"sent=false\n", "sent=false\n", "sent=true\n", "sent=true\n"}, lines[:min(4, len(lines))],
-		"the end of the console's line for each of the first four samples")
+	assert.Equal(t, []string{"sent=false", "sent=false", "sent=true", "sent=true"}, lines[:min(4, len(lines))],
+		"whether the console's line for each of the first four samples says it was sent")
 
 	for i := 1; i < 4; i++ {
 		assert.InDelta(t, period.Seconds(), sent[i].Time.Sub(sent[i-1].Time).Seconds(), 5,

@@ -45,7 +45,7 @@ func TestM3StartsANewRunWhenItsConnectionIsKilled(t *testing.T) {
 		"the status of the sample after the connection was killed")
 	assert.Contains(t, harness.ClosingLine(lost), `connection_error="invalid connection: unexpected EOF"`,
 		"the closing line of the sample after the connection was killed")
-	assert.Contains(t, res.Console, "MySQL connection lost: invalid connection: unexpected EOF. The next cycle opens a "+
+	assert.Contains(t, res.Console, "MySQL connection lost: the server closed the connection. The next cycle opens a "+
 		"new connection.", "the console")
 
 	firstCaptureID, _ := harness.SampleIDs(first)

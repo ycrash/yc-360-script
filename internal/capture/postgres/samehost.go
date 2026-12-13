@@ -448,48 +448,51 @@ func hostArtifactsDecision(m Metadata) string {
 	return HostArtifactsSkipped
 }
 
-// HostCaptureHint maps a skip reason to the deployment change that would lift it,
-// or to a plain statement where nothing can. Support reads the agent log first.
-func HostCaptureHint(reason string) string {
+// HostReasonWords says in words why host data is not sent, with the step that would
+// let it be where there is one; for a measured yes, how the check matched the database.
+func HostReasonWords(reason string) dbcore.HostReason {
 	switch reason {
+	case confirmedByBackendPID:
+		return dbcore.HostReason{Why: "found the database process serving the agent's connection"}
+
+	case confirmedByBackendPIDNSpid:
+		return dbcore.HostReason{Why: "found the database process serving the agent's connection, in the database's container"}
+
+	case confirmedByPostmasterStart:
+		return dbcore.HostReason{Why: "matched the server's start time with a process here"}
+
 	case hostReasonContainer:
-		return "the agent runs in a container and cannot see the database's processes; " +
-			"if they share a kernel, run the agent with --pid=host"
+		return dbcore.HostReason{
+			Why:  "the agent runs in a container and cannot see the database's processes",
+			Step: "If they share a kernel, run the agent with --pid=host.",
+		}
 
 	case hostReasonProcRestricted:
-		return "/proc is mounted with hidepid, so the backend process is invisible to this user; " +
-			"run the agent as the postgres OS user"
+		return dbcore.HostReason{
+			Why:  "/proc is mounted with hidepid, so the backend process is invisible to this user",
+			Step: "Run the agent as the postgres OS user.",
+		}
 
 	case hostReasonPlatformNoTitles:
-		return "this platform publishes no process titles, so confirmation needs the postmaster " +
-			"start time, which this run could not read"
+		return dbcore.HostReason{
+			Why: "this platform publishes no process titles, and the postmaster's start time could not be read",
+		}
 
 	case hostReasonBackendPIDUnread:
-		return "pg_backend_pid() was not read, so there was no process to look for"
+		return dbcore.HostReason{Why: "the backend's process id was not read, so there was no process to look for"}
 
 	case hostReasonProbeTimeout:
-		return "the check did not finish within " + sameHostTimeout.String() +
-			": reading this machine's process table took too long, or the capture stopped while it ran"
+		return dbcore.HostReason{
+			Why: "the check did not finish within " + sameHostTimeout.String() +
+				": reading this machine's process table took too long, or the capture stopped while it ran",
+		}
 
-	case hostReasonNoConnection:
-		return "the agent could not connect to the database to check (see the connection error above); if the " +
-			"database is down and runs on this machine, set agentOnDbHost: true in the db: block to capture host data anyway"
+	case hostReasonPIDAbsent:
+		return dbcore.HostReason{Why: "no process of it was found here"}
 
-	case hostReasonPIDAbsent, hostReasonTitleMismatch:
-		return "the database runs on another machine"
+	case hostReasonTitleMismatch:
+		return dbcore.HostReason{Why: "the process here with the backend's id is not the database's"}
 	}
 
-	return ""
-}
-
-// HostCaptureHintSomeConnected is HostCaptureHint for a run where other
-// connections opened, so the database is up and only the check's own failed.
-func HostCaptureHintSomeConnected(reason string) string {
-	if reason != hostReasonNoConnection {
-		return HostCaptureHint(reason)
-	}
-
-	return "the connection this check runs on failed, though others opened (see the warning above); run the " +
-		"capture again once it can connect, or, if the database runs on this machine, set agentOnDbHost: true " +
-		"in the db: block to capture host data anyway"
+	return dbcore.HostReason{}
 }

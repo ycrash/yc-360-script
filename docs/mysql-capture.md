@@ -158,7 +158,9 @@ The server takes its clock and `Uptime` as it begins the statement, so a slow
 answer does not move the start it gives (measured). The check gives no answer,
 `unknown` with `reason=probe_timeout`, where reading this machine's process
 table took longer than 10s. Where host data is not captured, the console says
-why and, where a change would allow it, which. Under `-m3`, the yes or no a
+why in one line and, where a change would allow it, which: a measured no is an
+information line, and an unknown answer is a warning where a step would fix it
+(run the agent with `--pid=host`, or as the `mysql` OS user). Under `-m3`, the yes or no a
 cycle last measured decides in its place where a cycle, or a full capture the
 server asks for, cannot check, and a carried no is not reported as a
 disagreement (see *A full capture when the server asks for one*).
@@ -814,4 +816,5 @@ one tick and closed `status=partial`.
 `connection_error=` says why the connection ended. A statement that reached the
 10s deadline says `context deadline exceeded`, or `invalid connection: read tcp
 …: i/o timeout` when the socket's own read deadline fired first. A session the
-server closed - a `KILL`, a restart - says `invalid connection: unexpected EOF`.
+server closed - a `KILL`, a restart - says `invalid connection: unexpected EOF`
+(the console says `the server closed the connection`).
