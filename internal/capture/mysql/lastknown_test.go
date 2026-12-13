@@ -528,3 +528,18 @@ func TestDeadlocksCompareMoreFirstBytesAsTheLogGrows(t *testing.T) {
 	assert.Contains(t, out.String(), "rotated=true")
 	assert.Contains(t, out.String(), "[MY-012468] [InnoDB] Transactions deadlock detected")
 }
+
+func TestLastKnownLogIsReadableWhereTheCyclesSettingsNameAFileThisMachineCanOpen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "error.log")
+	k := LastKnown{logSettings: errorLogSettings{logError: path, datadir: dir + "/", read: true}}
+
+	assert.False(t, k.LogReadable(), "no file at the path")
+
+	require.NoError(t, os.WriteFile(path, []byte(unrelatedEntry), 0o600))
+	assert.True(t, k.LogReadable())
+
+	assert.False(t, LastKnown{logSettings: errorLogSettings{logError: "stderr", datadir: dir + "/", read: true}}.LogReadable(),
+		"a log written to stderr")
+	assert.False(t, LastKnown{}.LogReadable(), "no settings read")
+}

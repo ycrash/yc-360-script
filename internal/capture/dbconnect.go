@@ -16,8 +16,11 @@ func anyConnected(results []dbcore.ArtifactResult) bool {
 }
 
 // logConnectFailures logs each distinct refused connection once: an error when
-// none opened, a warning when some did.
-func logConnectFailures(engine string, results []dbcore.ArtifactResult, describe func(error) dbcore.ConnectFailure) {
+// none opened, a warning when some did. logRead says the server log's file is read
+// without a connection.
+func logConnectFailures(engine string, results []dbcore.ArtifactResult, logRead bool,
+	describe func(error) dbcore.ConnectFailure,
+) {
 	type failure struct {
 		dbcore.ConnectFailure
 
@@ -51,9 +54,8 @@ func logConnectFailures(engine string, results []dbcore.ArtifactResult, describe
 		failed += f.files
 	}
 
-	// A refused file that still samples is a log tail, reading the server log's file.
 	captured := " No database data was captured."
-	if slices.ContainsFunc(results, func(result dbcore.ArtifactResult) bool { return result.SamplesWithoutConnection }) {
+	if logRead {
 		captured = " Only the server log was read, from its file."
 	}
 

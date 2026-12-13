@@ -315,10 +315,6 @@ type ArtifactResult struct {
 	// ConnectErr is the dial error behind connect_failed, for the console; not written.
 	ConnectErr error
 
-	// SamplesWithoutConnection is set on a connect_failed file whose collector still
-	// samples without its connection (ConnectionOptional).
-	SamplesWithoutConnection bool
-
 	IOErr error
 }
 
@@ -571,7 +567,7 @@ func (w *Window[Q, E]) Run(ctx context.Context) []ArtifactResult {
 	}
 
 	if w.AfterDial != nil {
-		w.AfterDial(w.dialResults(results, owner))
+		w.AfterDial(dialResults(results, owner))
 	}
 
 	w.writeUnconnected(results, owner)
@@ -646,7 +642,7 @@ func (w *Window[Q, E]) waitUntilEnd(ctx context.Context, start time.Time) {
 
 // dialResults returns results with each refused file's connection outcome set, as the
 // closing pass sets it.
-func (w *Window[Q, E]) dialResults(results []ArtifactResult, owner []*connectionTimeline[Q, E]) []ArtifactResult {
+func dialResults[Q, E any](results []ArtifactResult, owner []*connectionTimeline[Q, E]) []ArtifactResult {
 	out := slices.Clone(results)
 
 	for i, line := range owner {
@@ -654,7 +650,6 @@ func (w *Window[Q, E]) dialResults(results []ArtifactResult, owner []*connection
 			out[i].Status = StatusConnectFailed
 			out[i].Err = line.connectDetail
 			out[i].ConnectErr = line.dialErr
-			out[i].SamplesWithoutConnection = w.samplesWithoutConnection(i)
 		}
 	}
 

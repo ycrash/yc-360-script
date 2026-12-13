@@ -23,6 +23,15 @@ func SetLastKnown(collectors []Collector, k LastKnown) {
 	}
 }
 
+// LogReadable reports whether the cycles' settings name an error log this machine can
+// open, so that a full capture's deadlock tail and history read it where its connections
+// are refused.
+func (k LastKnown) LogReadable() bool {
+	path, _ := resolveErrorLog(k.logSettings.logError, k.logSettings.datadir)
+
+	return k.logSettings.read && path != "" && openable(path) == nil
+}
+
 // LastKnown returns what the cycles last read of the database. Call it between cycles.
 func (s *Sampler) LastKnown() LastKnown {
 	return LastKnown{SameHost: s.sameHost.LastMeasured(), logSettings: *s.logSettings}

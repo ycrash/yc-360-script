@@ -137,7 +137,7 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	// Logged once dialled, before a host capture a refused my_metadata may start.
 	window.AfterDial = func(results []mysql.ArtifactResult) {
-		logConnectFailures("MySQL", results, func(err error) dbcore.ConnectFailure {
+		logConnectFailures("MySQL", results, c.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
 			return mysql.DescribeConnectFailure(err, target)
 		})
 	}

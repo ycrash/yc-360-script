@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"os"
 	"slices"
 
 	"yc-agent/internal/capture/dbcore"
@@ -31,6 +32,21 @@ func SetLastKnown(collectors []Collector, k LastKnown) {
 			setter.SetLastKnown(k)
 		}
 	}
+}
+
+// LogReadable reports whether the cycles had a log file open that this machine can still
+// open, so that a full capture's log tails read it where its connections are refused.
+func (k LastKnown) LogReadable() bool {
+	if !k.logSettings.read || k.logFile.path == "" {
+		return false
+	}
+
+	file, err := os.Open(k.logFile.path)
+	if err != nil {
+		return false
+	}
+
+	return file.Close() == nil
 }
 
 // LastKnown returns what the cycles last read of the database. Call it between cycles.

@@ -367,7 +367,8 @@ func TestM3OnTheDatabaseHostCarriesWhatItKnowsThroughAnOutage(t *testing.T) {
 	// cycles' file that close connect_failed.
 	assert.Equal(t, fullCaptureUploads(), harness.Uploads(srv, fakeserver.Receiver), "the full capture's uploads by dt")
 	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
-	assert.Contains(t, res.Console, "PostgreSQL connection failed: nothing is accepting connections at 127.0.0.1:5432.",
+	assert.Contains(t, res.Console, "PostgreSQL connection failed: nothing is accepting connections at 127.0.0.1:5432. "+
+		"Check port and host in the db: block, and that the database is running. Only the server log was read, from its file. ",
 		"the console")
 
 	meta := string(harness.Body(t, srv, fakeserver.Receiver, "pgMeta"))

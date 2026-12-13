@@ -485,3 +485,17 @@ func TestMetadataWritesTheCyclesAnswerOnlyWhereItsOwnCheckReachedNone(t *testing
 		})
 	}
 }
+
+func TestLastKnownLogIsReadableWhereTheCyclesFileStillOpens(t *testing.T) {
+	k, dir := lastKnownBy(t, logFormatStderr)
+
+	assert.True(t, k.LogReadable())
+
+	noFile := k
+	noFile.logFile = logSource{}
+	assert.False(t, noFile.LogReadable(), "the cycles had no file open")
+	assert.False(t, LastKnown{}.LogReadable(), "no settings read")
+
+	require.NoError(t, os.Remove(dir.path))
+	assert.False(t, k.LogReadable(), "the file is gone")
+}

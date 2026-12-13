@@ -85,7 +85,7 @@ func TestAConnectFailureOnEveryFileIsOneError(t *testing.T) {
 		refusedResult(errTestRefused, "dial tcp db:5433: connect: connection refused"),
 		refusedResult(errTestRefused, "dial tcp db:5433: connect: connection refused"),
 		refusedResult(errTestRefused, "dial tcp db:5433: connect: connection refused"),
-	}, describeTestFailure)
+	}, false, describeTestFailure)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 1, "one refusal, one line, however many files it emptied")
@@ -97,13 +97,9 @@ func TestAConnectFailureOnEveryFileIsOneError(t *testing.T) {
 func TestAConnectFailureOnEveryFileSaysTheLogWasStillRead(t *testing.T) {
 	logs := captureLogOutput(t)
 
-	tail := refusedResult(errTestSlots, "Error 1226: User 'yc_monitor' has exceeded the 'max_user_connections' resource")
-	tail.SamplesWithoutConnection = true
+	refused := refusedResult(errTestSlots, "Error 1226: User 'yc_monitor' has exceeded the 'max_user_connections' resource")
 
-	logConnectFailures("MySQL", []dbcore.ArtifactResult{
-		refusedResult(errTestSlots, "Error 1226: User 'yc_monitor' has exceeded the 'max_user_connections' resource"),
-		tail,
-	}, describeTestFailure)
+	logConnectFailures("MySQL", []dbcore.ArtifactResult{refused, refused}, true, describeTestFailure)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 1)
@@ -121,7 +117,7 @@ func TestAConnectFailureOnSomeFilesIsAWarning(t *testing.T) {
 		{Status: dbcore.StatusComplete},
 		refusedResult(errTestSlots, "Error 1040: Too many connections"),
 		{Status: dbcore.StatusPartial},
-	}, describeTestFailure)
+	}, false, describeTestFailure)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 1)
@@ -138,7 +134,7 @@ func TestEachDistinctConnectFailureIsItsOwnLine(t *testing.T) {
 		refusedResult(errTestSlots, "first slot refusal"),
 		refusedResult(errTestSlots, "second slot refusal"),
 		refusedResult(errTestRefused, "refused"),
-	}, describeTestFailure)
+	}, false, describeTestFailure)
 
 	entries := logEntries(t, logs)
 	require.Len(t, entries, 2, "grouped by what the operator is told, not by the driver's text")
@@ -150,7 +146,7 @@ func TestEachDistinctConnectFailureIsItsOwnLine(t *testing.T) {
 func TestNoConnectFailureLogsNothing(t *testing.T) {
 	logs := captureLogOutput(t)
 
-	logConnectFailures("PostgreSQL", []dbcore.ArtifactResult{{Status: dbcore.StatusComplete}}, describeTestFailure)
+	logConnectFailures("PostgreSQL", []dbcore.ArtifactResult{{Status: dbcore.StatusComplete}}, false, describeTestFailure)
 	assert.Empty(t, logs.String())
 }
 

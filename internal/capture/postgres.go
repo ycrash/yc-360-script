@@ -262,7 +262,7 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 
 		// Logged once dialled, before a host capture a refused pg_metadata may start.
 		AfterDial: func(results []postgres.ArtifactResult) {
-			logConnectFailures("PostgreSQL", results, func(err error) dbcore.ConnectFailure {
+			logConnectFailures("PostgreSQL", results, p.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
 				return postgres.DescribeConnectFailure(err, target)
 			})
 		},
