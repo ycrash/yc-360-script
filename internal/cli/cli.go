@@ -38,7 +38,7 @@ func Run() {
 	}
 
 	err := validate()
-	if err == ErrConfigFileNotPrivate {
+	if err == ErrDatabaseConfigRefused {
 		os.Exit(1)
 	}
 

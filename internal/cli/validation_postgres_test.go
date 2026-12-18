@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"yc-agent/internal/config"
 	"yc-agent/internal/logger"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -92,7 +94,7 @@ func TestValidatePostgres(t *testing.T) {
 			},
 		})
 
-		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+		assert.Equal(t, ErrDatabaseConfigRefused, validate())
 	})
 
 	t.Run("a block without captureDuration stops the run", func(t *testing.T) {
@@ -104,13 +106,13 @@ func TestValidatePostgres(t *testing.T) {
 			},
 		})
 
-		assert.Equal(t, ErrInvalidArgumentCantContinue, validate(), "there is no default window")
+		assert.Equal(t, ErrDatabaseConfigRefused, validate(), "there is no default window")
 	})
 
 	t.Run("empty block stops the run", func(t *testing.T) {
 		config.GlobalConfig = onlyCaptureConfig(&config.Postgres{})
 
-		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+		assert.Equal(t, ErrDatabaseConfigRefused, validate())
 	})
 
 	t.Run("unresolvable password reference stops the run", func(t *testing.T) {
@@ -128,9 +130,8 @@ func TestValidatePostgres(t *testing.T) {
 		})
 		invalidArgReason = ""
 
-		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
-		assert.Contains(t, invalidArgReason, "invalid db configuration: db.password references ${PG_YCRASH_PASSWORD}",
-			"kept to be repeated after the usage text")
+		assert.Equal(t, ErrDatabaseConfigRefused, validate(), "the refusal is printed on its own, without the usage text")
+		assert.Empty(t, invalidArgReason, "nothing to repeat after a usage text that is not printed")
 	})
 
 	t.Run("a config file other users can read stops the run without the usage text", func(t *testing.T) {
@@ -150,7 +151,7 @@ func TestValidatePostgres(t *testing.T) {
 		config.GlobalConfig.ConfigPath = configFileWithMode(t, 0o644)
 		invalidArgReason = ""
 
-		assert.Equal(t, ErrConfigFileNotPrivate, validate(),
+		assert.Equal(t, ErrDatabaseConfigRefused, validate(),
 			"whatever the password holds: the file carries the host, port and user name")
 		assert.Empty(t, invalidArgReason, "nothing to repeat after a usage text that is not printed")
 	})
@@ -189,7 +190,7 @@ func TestValidatePostgres(t *testing.T) {
 			SSLMode: "verify-full",
 		})
 
-		assert.Equal(t, ErrInvalidArgumentCantContinue, validate(),
+		assert.Equal(t, ErrDatabaseConfigRefused, validate(),
 			"refused with its tls: form, never read as the unverified default")
 	})
 
@@ -207,7 +208,7 @@ func TestValidatePostgres(t *testing.T) {
 			},
 		})
 
-		assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+		assert.Equal(t, ErrDatabaseConfigRefused, validate())
 	})
 }
 
@@ -276,10 +277,10 @@ func TestValidateDatabaseWindowCeiling(t *testing.T) {
 				config.GlobalConfig.M3Frequency = config.Duration(3 * time.Minute)
 				config.GlobalConfig.Server = "http://127.0.0.1:18099"
 				config.GlobalConfig.ApiKey = "test@00000000-0000-0000-0000-000000000000"
-				invalidArgReason = ""
+				console := consoleOutput(t)
 
-				assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
-				assert.Contains(t, invalidArgReason,
+				assert.Equal(t, ErrDatabaseConfigRefused, validate())
+				assert.Contains(t, console.String(),
 					"db.captureDuration is required: how long a full capture lasts, for example 2m (at most 2h)")
 			})
 		}
@@ -360,6 +361,20 @@ func hours(n int) *config.Duration {
 	return &window
 }
 
+// consoleOutput collects what the logger prints until the test ends.
+func consoleOutput(t *testing.T) *bytes.Buffer {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	saved := logger.GetLogger()
+	console := zerolog.New(zerolog.ConsoleWriter{Out: &buf, NoColor: true})
+	logger.SetLogger(&console)
+	t.Cleanup(func() { logger.SetLogger(saved) })
+
+	return &buf
+}
+
 func configFileWithMode(t *testing.T, mode os.FileMode) string {
 	t.Helper()
 
@@ -392,9 +407,8 @@ func TestValidateMySQL(t *testing.T) {
 	config.GlobalConfig = cfg
 	invalidArgReason = ""
 
-	assert.ErrorIs(t, validate(), ErrInvalidArgumentCantContinue)
-	assert.Contains(t, invalidArgReason, "invalid db configuration: db.explain is \"logged\"",
-		"kept to be repeated after the usage text")
+	assert.ErrorIs(t, validate(), ErrDatabaseConfigRefused, "the refusal is printed on its own, without the usage text")
+	assert.Empty(t, invalidArgReason, "nothing to repeat after a usage text that is not printed")
 }
 
 func TestValidateRefusesAShortOrFractionalM3FrequencyForDatabaseMonitoring(t *testing.T) {

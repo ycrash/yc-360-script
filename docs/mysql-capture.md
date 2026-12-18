@@ -55,8 +55,8 @@ refuses the connection (`Error 1044`), and every file records
 
 `password` takes `${NAME}` references, as for PostgreSQL: each is replaced
 at startup with that environment variable's value, and one that is unset or
-empty is refused. Only the braced form is read: `$NAME` is sent as written, as
-part of the password.
+empty is refused with the command that sets it. Only the braced form is read:
+`$NAME` is sent as written, as part of the password.
 
 The `-c` file must be readable by its owner alone, as for PostgreSQL.
 

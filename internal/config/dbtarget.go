@@ -588,7 +588,31 @@ func agentOnDBHostWarning(key string) string {
 		"machine. A run that establishes it is not still skips them."
 }
 
-// expandPassword resolves ${NAME} in the password from the environment.
+// PasswordVariableError is a ${NAME} reference in a database password whose
+// variable is not set, or is set to nothing.
+type PasswordVariableError struct {
+	// Key is the block's key, as in db.password.
+	Key  string
+	Name string
+	// Empty is a variable set to nothing; otherwise the variable is not set at all.
+	Empty bool
+	// References is the password as written when it is made of ${NAME}
+	// references alone, and so safe to print; empty when part of it is typed in
+	// the file.
+	References string
+}
+
+func (e *PasswordVariableError) Error() string {
+	if e.Empty {
+		return fmt.Sprintf("%s.password references ${%s}, which is set but empty", e.Key, e.Name)
+	}
+
+	return fmt.Sprintf("%s.password references ${%s}, which is not set in the environment of the yc process "+
+		"(for a service, the environment its unit or wrapper sets, not your shell's)", e.Key, e.Name)
+}
+
+// expandPassword resolves ${NAME} in the password from the environment. Each
+// reference it cannot fill in is a *PasswordVariableError.
 func (t *DBTarget) expandPassword(key string) []error {
 	if t.Password == "" {
 		return nil
@@ -596,31 +620,27 @@ func (t *DBTarget) expandPassword(key string) []error {
 
 	var errs []error
 
+	references := ""
+	if envRef.ReplaceAllString(t.Password, "") == "" {
+		references = t.Password
+	}
+
 	reported := map[string]bool{}
 
 	t.Password = envRef.ReplaceAllStringFunc(t.Password, func(ref string) string {
 		name := ref[2 : len(ref)-1]
 
 		value, ok := os.LookupEnv(name)
-		switch {
-		case !ok:
-			if !reported[name] {
-				reported[name] = true
-				errs = append(errs, fmt.Errorf(
-					"%s.password references ${%s}, which is not set in the environment of the yc process "+
-						"(for a service, the environment its unit or wrapper sets, not your shell's)", key, name))
-			}
-			return ref
-		case value == "":
-			if !reported[name] {
-				reported[name] = true
-				errs = append(errs, fmt.Errorf(
-					"%s.password references ${%s}, which is set but empty", key, name))
-			}
-			return ref
-		default:
+		if ok && value != "" {
 			return value
 		}
+
+		if !reported[name] {
+			reported[name] = true
+			errs = append(errs, &PasswordVariableError{Key: key, Name: name, Empty: ok, References: references})
+		}
+
+		return ref
 	})
 
 	return errs

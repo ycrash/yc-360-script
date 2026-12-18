@@ -135,7 +135,10 @@ func TestOnDemandConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 		{
 			name: "a password variable that is not set",
 			old:  "password: ${YC_PG_PASSWORD}", new: "password: ${YC_PG_PASSWORD_NOT_SET}",
-			want: []string{"db.password references ${YC_PG_PASSWORD_NOT_SET}, which is not set in the environment of the yc process"},
+			want: []string{
+				"Stopped before connecting to your database: the environment variable YC_PG_PASSWORD_NOT_SET is not set.",
+				"\n    export YC_PG_PASSWORD_NOT_SET='<your-password>'\n",
+			},
 		},
 		{
 			name: "explain: true",
@@ -191,6 +194,7 @@ func TestOnDemandConfigMistakesAreRefusedWithWhatToWrite(t *testing.T) {
 			for _, want := range tt.want {
 				assert.Contains(t, res.Console, want, "the console")
 			}
+			assert.NotContains(t, res.Console, "Usage of", "the console: no list of arguments around the refusal")
 
 			if !tt.afterStartup {
 				assert.Empty(t, srv.Requests(), "requests to the server")

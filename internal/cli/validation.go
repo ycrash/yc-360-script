@@ -18,9 +18,9 @@ import (
 
 var ErrInvalidArgumentCantContinue = errors.New("cli: invalid argument")
 
-// ErrConfigFileNotPrivate stops a run whose database config file other users can
-// access. Its message, already logged, says how to fix it; the usage text would bury it.
-var ErrConfigFileNotPrivate = errors.New("cli: config file other users can access")
+// ErrDatabaseConfigRefused stops a run whose db: block, or the file holding it,
+// was refused. The refusal, already logged, says what to fix; the usage text would bury it.
+var ErrDatabaseConfigRefused = errors.New("cli: database configuration refused")
 
 // invalidArgReason is the message of the last fatal argument error. Run
 // prints it again after the usage text, which is long enough to scroll the
@@ -149,7 +149,7 @@ func validate() error {
 			if errors.As(err, &access) {
 				logger.Error().Msg(access.Msg)
 
-				return ErrConfigFileNotPrivate
+				return ErrDatabaseConfigRefused
 			}
 
 			return invalidArg("%v", err)
@@ -172,7 +172,9 @@ func validate() error {
 		}
 
 		if err != nil {
-			return invalidArg("invalid db configuration: %v", err)
+			logger.Error().Msg(config.DatabaseConfigRefusal(err, config.GlobalConfig.ConfigPath))
+
+			return ErrDatabaseConfigRefused
 		}
 	}
 
@@ -189,7 +191,9 @@ func validate() error {
 		}
 
 		if err != nil {
-			return invalidArg("invalid db configuration: %v", err)
+			logger.Error().Msg(config.DatabaseConfigRefusal(err, config.GlobalConfig.ConfigPath))
+
+			return ErrDatabaseConfigRefused
 		}
 	}
 

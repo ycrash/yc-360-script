@@ -145,17 +145,7 @@ func passwordVariables(password string) []string {
 		return nil
 	}
 
-	var names []string
-
-	seen := map[string]bool{}
-	for _, match := range envRef.FindAllStringSubmatch(password, -1) {
-		if !seen[match[1]] {
-			seen[match[1]] = true
-			names = append(names, match[1])
-		}
-	}
-
-	return names
+	return referenceNames(password)
 }
 
 // whoCanAccess names who other than the owner can do what with the file.
@@ -196,15 +186,6 @@ func accessVerbs(bits fs.FileMode) string {
 	}
 
 	return joinWords(verbs)
-}
-
-// joinWords lists words as a sentence does: "a", "a and b", "a, b and c".
-func joinWords(words []string) string {
-	if len(words) <= 1 {
-		return strings.Join(words, "")
-	}
-
-	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
 }
 
 func (a configFileAccess) fix() string {

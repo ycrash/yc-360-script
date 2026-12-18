@@ -46,7 +46,28 @@ databases, write a configuration file for each and run the agent once for each.
 
 The variable in `password: ${...}` is any environment variable of the agent's;
 `YC_ORDERS_DB_PASSWORD` is only an example. A name for each target keeps two
-installations that share one environment file apart.
+installations that share one environment file apart. A variable that is not set,
+or is empty, stops the run before it connects, with the command that sets it:
+
+```
+ERR Stopped before connecting to your database: the environment variable YC_ORDERS_DB_PASSWORD is not set.
+
+The password line in db.yaml is ${YC_ORDERS_DB_PASSWORD}, which tells the yc-360 script to pull your database password from the environment variable YC_ORDERS_DB_PASSWORD rather than from the file.
+
+To set it, run this command with your database password in place of <your-password>:
+
+    export YC_ORDERS_DB_PASSWORD='<your-password>'
+
+Then run the yc-360 script again in the same terminal.
+```
+
+On Windows the message gives the PowerShell (`$env:NAME = '...'`) and Command
+Prompt (`set "NAME=..."`) forms instead. Where part of the password is typed in
+the file, the message names only the variables, never the typed part.
+
+Every mistake in the `db:` block's values is listed in one message, numbered
+when there are several, before the run connects; the list of arguments is not
+printed with it.
 
 `port`, `database` and `tls` may be omitted; they default to `5432`,
 `postgres` and an encrypted connection whose certificate is not checked.
