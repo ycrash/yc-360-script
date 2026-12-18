@@ -4252,6 +4252,10 @@ static void signals_set (void) {
          // because uncatchable, fall through
          case SIGCHLD: // we can't catch this
             continue;  // when opening a pipe
+         // top runs inside a Go process, whose runtime preempts its goroutines
+         // with SIGURG: keep the runtime's handler, or that signal ends top
+         case SIGURG:
+            continue;
       }
       sigaction(i, &sa, NULL);
    }
