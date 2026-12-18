@@ -133,7 +133,7 @@ func TestValidatePostgres(t *testing.T) {
 			"kept to be repeated after the usage text")
 	})
 
-	t.Run("a config file open to group or others stops the run", func(t *testing.T) {
+	t.Run("a config file other users can read stops the run without the usage text", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("no owner, group and other bits to check on Windows")
 		}
@@ -150,9 +150,9 @@ func TestValidatePostgres(t *testing.T) {
 		config.GlobalConfig.ConfigPath = configFileWithMode(t, 0o644)
 		invalidArgReason = ""
 
-		assert.Equal(t, ErrInvalidArgumentCantContinue, validate(),
+		assert.Equal(t, ErrConfigFileNotPrivate, validate(),
 			"whatever the password holds: the file carries the host, port and user name")
-		assert.Contains(t, invalidArgReason, "is open to group or others", "kept to be repeated after the usage text")
+		assert.Empty(t, invalidArgReason, "nothing to repeat after a usage text that is not printed")
 	})
 
 	t.Run("an owner-only config file passes", func(t *testing.T) {

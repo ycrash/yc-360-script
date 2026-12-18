@@ -83,18 +83,38 @@ has not been uploaded and leaving the capture directory in place.
 
 On Linux and macOS the agent refuses to start when the `-c` file gives its
 group or any other account access of any kind. `0600` and `0400` pass; `0644`
-does not:
+does not. The refusal is printed on its own, without the list of arguments, and
+says who can read the file, why that matters and the command that fixes it:
 
 ```
-ERR  config file db.yaml is open to group or others (mode 0644). It holds the
-     database connection settings, so only its owner may read it: chmod 600 db.yaml
+ERR Stopped before connecting to your database: other users on this machine can read the configuration file db.yaml.
+
+This file contains the password that the yc-360 script uses to connect to your database as yc_monitor. Any user or program on this machine that can read the file could in theory use it to connect as well.
+The script only runs when the file's owner is the only one who can read it. Currently, every user on this machine can read it (-rw-r--r--, mode 0644).
+
+To fix it, run this command, which lets only you read and change the file:
+
+    chmod 600 db.yaml
+
+Then run the yc-360 script again.
 ```
 
 This holds whatever the password is, a `${VAR}` reference included: the file
-still carries the host, port, user name and TLS file paths. It applies only to a
-file with a `db:` block, so an application capture's configuration keeps
-whatever mode it has. Windows files have no such mode bits, and there the file is
-not checked. Each account that runs the agent needs a copy of its own.
+still carries the host, port, user name and TLS file paths, and the message then
+says the password is not in the file. It applies only to a file with a `db:`
+block, so an application capture's configuration keeps whatever mode it has.
+
+Each account that runs the agent needs a copy of its own. When another account
+owns the file and the agent does not run as root, `chmod` is not yours to run:
+the message gives the `cp` and `chmod` commands that put a copy only you can
+read in your home directory, and the `-c` to run it with.
+
+`chmod` does not change a file whose mode the mount sets. On a read-only mount,
+such as a Kubernetes Secret volume, set the volume's `defaultMode` to `0400`.
+Under WSL, a file on a Windows drive (`/mnt/c/...`) keeps the drive's mode,
+usually `0777`, unless the drive is mounted with the `metadata` option: keep the
+file in your Linux home directory. Windows files have no such mode bits, and
+there the file is not checked.
 
 ### `tls` — how the connection is encrypted and checked
 

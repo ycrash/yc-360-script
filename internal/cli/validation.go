@@ -18,6 +18,10 @@ import (
 
 var ErrInvalidArgumentCantContinue = errors.New("cli: invalid argument")
 
+// ErrConfigFileNotPrivate stops a run whose database config file other users can
+// access. Its message, already logged, says how to fix it; the usage text would bury it.
+var ErrConfigFileNotPrivate = errors.New("cli: config file other users can access")
+
 // invalidArgReason is the message of the last fatal argument error. Run
 // prints it again after the usage text, which is long enough to scroll the
 // first copy off the screen.
@@ -140,7 +144,14 @@ func validate() error {
 
 	if config.GlobalConfig.DBTargetConfigured() {
 		// Only a database block's config file holds credentials.
-		if err := config.CheckConfigFilePermissions(config.GlobalConfig.ConfigPath); err != nil {
+		if err := config.GlobalConfig.CheckConfigFilePermissions(); err != nil {
+			var access *config.ConfigFileAccessError
+			if errors.As(err, &access) {
+				logger.Error().Msg(access.Msg)
+
+				return ErrConfigFileNotPrivate
+			}
+
 			return invalidArg("%v", err)
 		}
 	}

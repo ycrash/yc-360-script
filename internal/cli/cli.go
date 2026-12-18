@@ -38,6 +38,10 @@ func Run() {
 	}
 
 	err := validate()
+	if err == ErrConfigFileNotPrivate {
+		os.Exit(1)
+	}
+
 	if err == ErrInvalidArgumentCantContinue {
 		config.ShowUsage()
 		// The usage text is long; repeat why yc stopped so it is the last line shown.

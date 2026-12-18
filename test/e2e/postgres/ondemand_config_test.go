@@ -29,8 +29,14 @@ func TestOnDemandConfigOthersCanReadIsRefused(t *testing.T) {
 	})
 
 	assert.NotEqual(t, 0, res.ExitCode, "exit code")
-	assert.Contains(t, res.Console, "config file db.yaml is open to group or others (mode 0644)", "the console")
-	assert.Contains(t, res.Console, "chmod 600 db.yaml", "the console")
+	assert.Contains(t, res.Console,
+		"Stopped before connecting to your database: other users on this machine can read the configuration file db.yaml.",
+		"the console")
+	assert.Contains(t, res.Console, "pulls it from the environment variable YC_PG_PASSWORD", "the console")
+	assert.Contains(t, res.Console, "Currently, every user on this machine can read it (-rw-r--r--, mode 0644).", "the console")
+	assert.Contains(t, res.Console, "\n    chmod 600 db.yaml\n", "the console")
+	assert.NotContains(t, res.Console, "Usage of", "the console: no usage text around the fix")
+	assert.NotContains(t, res.Console, "Run yc -h", "the console")
 	assert.Empty(t, srv.Requests(), "requests to the server")
 }
 
