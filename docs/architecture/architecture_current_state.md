@@ -6,7 +6,7 @@ For the target, see [`architecture_goal.md`](architecture_goal.md). For the migr
 
 The purpose of this document is to make the gap between "how the code works" and "how the architecture goal says it should work" explicit, so every refactoring step can be justified against a concrete starting point.
 
-At this commit, none of the execution plan's phases has started: `capture.go`'s `Result`, `Capture` and `Task` have their pre-refactor shape, there is no `internal/agent/transport/`, and both `os.Chdir` calls are in place. Phases 0 and 1 have landed since, in `c3e010b` and `de1a7be`, but this document still describes the code before them. The execution plan's [Status](architecture_goal_execution_plan.md#status) section tracks progress.
+At this commit, none of the execution plan's phases has started: `capture.go`'s `Result`, `Capture` and `Task` have their pre-refactor shape, there is no `internal/agent/transport/`, and both `os.Chdir` calls are in place. Phases 0 and 1 have landed since, in `c3e010b` and `de1a7be`, and Phase 2 on `db-capture-m3`, but this document still describes the code before them. The execution plan's [Status](architecture_goal_execution_plan.md#status) section tracks progress.
 
 ## Layer map (as-is)
 

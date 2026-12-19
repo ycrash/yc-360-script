@@ -12,7 +12,7 @@ The guiding constraint is stability, as the goal's Vision puts it: *"phase by ph
 | --- | --- |
 | 0 — Add the guardrail ratchet | Landed in `c3e010b` |
 | 1 — Introduce `Artifact` + richer `Result` | Landed in `de1a7be` |
-| 2 — Introduce `CaptureContext`, remove the `os.Chdir` hack | In progress: `CaptureContext` reaches `Task.Run` through `WrapRun`, `CaptureOptions.Dir` exists, and every module and the Agent's own files write under `cctx.Dir`. The `os.Chdir` calls remain |
+| 2 — Introduce `CaptureContext`, remove the `os.Chdir` hack | Landed: `CaptureContext` reaches `Task.Run` through `WrapRun`, every module and the Agent's own files write under `cctx.Dir`, and no non-test code calls `os.Chdir` (`5832aee`, `922a124`; chdir budget 0). Capture scripts run in the capture directory explicitly (`f9a73c5`), an `/action` under `-m3` writes into `yc-api-<ts>/` (`68858eb`), and `NodeCaptureContext` is `NodeHookSession` (`a0bbbcc`). Not yet done: `CaptureContext.Logger` exists, but the Agent never sets it, so every task logs through the global logger and only `WrapRun` reads it. See the behavior changes noted under Phase 2 |
 | 3 — Move transport out of Capture | Not started |
 | 4 — Unify `-onlyCapture` and upload paths | Not started |
 | 5 — Add `context.Context` to `Task.Run` (follow-up) | Not started |
@@ -102,10 +102,16 @@ The guiding constraint is stability, as the goal's Vision puts it: *"phase by ph
 - `SetEndpoint` / `SetEndpointParam` / `Endpoint()` still exist on `Task` and `Capture`.
 - No `context.Context` yet (Phase 5).
 
+**Behavior changes, as landed:**
+- A relative path the user names (`-gcPath`, `-tdPath`, `-hdPath`, app logs, `-edScript`) resolves against the directory `yc` was started in, not `yc-<ts>/`. Before, the chdir made such a path miss the file. An `-edScript` with no path separator is looked up in `PATH`, as before.
+- A relative `-logFilePath` rotates in the directory `yc` was started in once it passes `-logFileMaxSize`. Before, the agent looked for the file again from the capture directory it had moved into, so the file grew past its size until the capture ended.
+- The user's scripts (`-gcCaptureCmd`, `-tdCaptureCmd`, `-hdCaptureCmd`, `-edScript`, and `-captureCmd` in an M3 cycle) still run in the capture directory, now through `DirHooker`; a relative path a capture command prints and a relative `-edDataFolder` resolve there.
+- Under `-m3`, an `/action` capture writes into `yc-api-<ts>/` under `-storagePath`, created and, with `-d`, removed by `FullCapture`. Before, it wrote into the working directory: the agent's between cycles, where its files stayed, or a cycle's, which the cycle could remove while the capture still ran. Its `-captureCmd` now runs in the agent's directory; before, it ran in whichever of those was current.
+
 **Verification:**
 - Full test suite.
 - `grep -rn 'os.Chdir' --include='*.go' internal cmd | grep -v _test.go` returns nothing. Test files may still chdir (20 do today); moving them to `t.TempDir()` belongs to the coverage follow-up.
-- End-to-end smoke against a test server. Behavior should still be bit-identical.
+- End-to-end smoke against a test server. Behavior should still be bit-identical, except as noted above.
 - M3: an incident capture lands in M3's directory, and the Node.js M3 files land under it.
 
 **Blast radius:** Touches every capture module's signature and both mode runners, but all changes are mechanical. The upload path is unchanged.
