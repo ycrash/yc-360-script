@@ -407,9 +407,17 @@ func CommandStartInBackgroundToFile(name string, cmd Command, hookers ...Hooker)
 	return
 }
 
-func RunCaptureCmd(pid int, cmd string) (output []byte, err error) {
+// RunCaptureCmd runs a user's command line in the shell, with pid in its environment and
+// dir as its working directory; an empty dir runs it in the agent's.
+func RunCaptureCmd(pid int, cmd, dir string) (output []byte, err error) {
 	Env = []string{fmt.Sprintf("pid=%d", pid)}
-	output, err = CommandCombinedOutput(append(SHELL, cmd))
+
+	var hookers []Hooker
+	if dir != "" {
+		hookers = append(hookers, DirHooker{Dir: dir})
+	}
+
+	output, err = CommandCombinedOutput(append(SHELL, cmd), hookers...)
 	logger.Log(`run capture cmd: %s
 pid: %d
 result: %s

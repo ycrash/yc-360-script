@@ -349,9 +349,9 @@ func TestOwnScriptsRelativePaths(t *testing.T) {
 
 		srv, res := runAgent(t, run, "-edScript", "./ed.sh", "-edDataFolder", data)
 
-		// The script is looked for in the capture's directory, where it is not.
-		assert.Contains(t, res.Console, "fork/exec ./ed.sh: no such file or directory", "yc's console")
-		assert.Empty(t, edFiles(srv), "ed uploads by fileName")
+		// The script is looked for in the directory the agent starts in.
+		assert.Regexp(t, `Extended data script path "\./ed\.sh" adjusted to ".*/relative-script/ed\.sh"`, res.Console, "yc's console")
+		assert.Equal(t, []string{"ed-data.txt"}, edFiles(srv), "ed uploads by fileName")
 	})
 
 	t.Run("a capture command named relative to the launch directory", func(t *testing.T) {

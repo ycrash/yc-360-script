@@ -94,12 +94,11 @@ func javaHomeSwallowedArgs(javaHome string) (pathPart string, swallowed bool) {
 
 // absJavaHome makes a relative Java home path absolute.
 //
-// The on-demand and M3 captures chdir into a yc-<timestamp> capture folder
-// before running any JDK tool, so a relative path such as -j jdk17 would be
-// looked up inside that folder. Resolving it at startup keeps it pointing
-// where the user meant. Rooted paths ("/opt/jdk", or "\jdk" on Windows) and
-// paths with a volume ("D:jdk") are left alone: a chdir within the same drive
-// doesn't change what they mean. It returns the new path and whether it changed.
+// A relative path such as -j jdk17 names a folder in the directory yc starts
+// in. Resolving it at startup keeps it pointing there, whatever directory a
+// JDK tool later runs in. Rooted paths ("/opt/jdk", or "\jdk" on Windows) and
+// paths with a volume ("D:jdk") are left alone: another directory on the same
+// drive doesn't change what they mean. It returns the new path and whether it changed.
 func absJavaHome(javaHome string) (string, bool) {
 	if javaHome == "" || filepath.IsAbs(javaHome) || filepath.VolumeName(javaHome) != "" ||
 		strings.ContainsAny(javaHome[:1], javaHomeSeparators()) {

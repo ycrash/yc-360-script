@@ -29,7 +29,7 @@ const (
 	// Files in internal/capture/ (non-test, excluding post.go) that call an upload helper.
 	budgetCaptureUploadFiles = 30
 	// os.Chdir references in non-test Go files under internal/ and cmd/.
-	budgetChdirCalls = 4
+	budgetChdirCalls = 0
 )
 
 const (

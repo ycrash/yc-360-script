@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -135,13 +134,10 @@ func TestHeapDumpGivenByPathOrCommand(t *testing.T) {
 	})
 
 	t.Run("a relative -hdPath", func(t *testing.T) {
-		run := subDir(t, dir, "relative-file")
-		require.NoError(t, os.WriteFile(filepath.Join(run, "small.hprof"), smallHeapDump, 0o600))
-
-		heap, console := heapDump(t, "relative", "-hdPath", "small.hprof")
-		assert.Empty(t, heap, "requests to /yc-receiver-heap")
-		// The path is read from the capture's directory, then from the JVM's root.
-		assert.Regexp(t, `open (/proc/`+strconv.Itoa(app.pid)+`/root/)?small\.hprof: no such file or directory`, console, "yc's console")
+		// The path is read from the directory the agent starts in, the test's own
+		// directory's subdirectory relative.
+		heap, _ := heapDump(t, "relative", "-hdPath", filepath.Join("..", "small.hprof"))
+		assert.Equal(t, smallHeapDump, unpack(t, sent(t, heap, "zst")), "the heap dump, unpacked")
 	})
 
 	t.Run("-hdPath with -minimalTouch", func(t *testing.T) {

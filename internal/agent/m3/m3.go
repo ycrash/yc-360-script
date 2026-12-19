@@ -195,28 +195,6 @@ func (m3 *M3App) runCycle(at time.Time, skipped int) error {
 				}()
 			}
 		}
-
-		// An application cycle changes into its directory, against which relative input
-		// paths (-gcPath, app logs) resolve. A database cycle and the full capture running
-		// concurrently with it write only under their own directories.
-		if m3.database == nil {
-			dir, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-
-			// @Andy: This prevents concurrent uses
-			// Could be eliminated to prevent issues
-			err = os.Chdir(cctx.Dir)
-			if err != nil {
-				return err
-			}
-
-			// Reset Chdir
-			defer os.Chdir(dir)
-
-			logger.Debug().Msgf("M3App.runCycle: successfully changed directory to %s", cctx.Dir)
-		}
 	}
 
 	// Capture
@@ -492,7 +470,7 @@ Resp: %s
 // gc.<pid>.log in cctx.Dir, and returns the GC log path it used.
 func uploadGCLogM3(cctx capture.CaptureContext, endpoint string, pid int) string {
 	var gcPath string
-	bs, err := ondemand.RunGCCaptureCmd(pid)
+	bs, err := ondemand.RunGCCaptureCmd(pid, cctx.Dir)
 	dockerID, _ := capture.GetDockerID(pid)
 	if err == nil && len(bs) > 0 {
 		gcPath = string(bs)
@@ -600,7 +578,7 @@ func uploadThreadDumpM3(cctx capture.CaptureContext, endpoint string, pid int, s
 	gcPath := config.GlobalConfig.GCPath
 	tdPath := config.GlobalConfig.ThreadDumpPath
 	hdPath := config.GlobalConfig.HeapDumpPath
-	ondemand.UpdatePaths(pid, &gcPath, &tdPath, &hdPath)
+	ondemand.UpdatePaths(pid, cctx.Dir, &gcPath, &tdPath, &hdPath)
 
 	// endpoint, pid, tdPath
 	// ------------------------------------------------------------------------------

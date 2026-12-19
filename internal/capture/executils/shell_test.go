@@ -16,7 +16,7 @@ func TestNilCmdHolder(t *testing.T) {
 }
 
 func TestCaptureCmd(t *testing.T) {
-	_, err := RunCaptureCmd(123, "echo $pid")
+	_, err := RunCaptureCmd(123, "echo $pid", "")
 	if err != nil {
 		t.Fatal(err)
 	}

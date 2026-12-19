@@ -71,10 +71,10 @@ func TestLogsAppLogsForTheNamedApp(t *testing.T) {
 		res := harness.Run(t, harness.Command{Bin: yc, Dir: run, Args: append(args, "-a", "OrderService")})
 		require.Equal(t, 0, res.ExitCode, "yc's exit code")
 
-		// The paths are read from the capture's directory, where the files are not; since
-		// an entry matched the app, the JVM's open logs are not looked for either.
-		assert.Contains(t, res.Console, "Application log a.log doesn't exist, so it isn't captured", "yc's console")
-		assert.Empty(t, appLogs(t, srv), "applog uploads by logName")
+		// The paths are read from the directory the agent starts in.
+		logs := appLogs(t, srv)
+		assert.ElementsMatch(t, []string{"a.log"}, keys(logs), "applog uploads by logName")
+		assert.Equal(t, numberedLines(5001, 10000), string(logs["a.log"]), "the a.log upload")
 		harness.RequireNoViolations(t, srv)
 	})
 }

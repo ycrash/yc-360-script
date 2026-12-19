@@ -126,10 +126,9 @@ func TestThreadDumpGivenByPathOrCommand(t *testing.T) {
 			"-tdPath", "given-td.txt")})
 		require.Equal(t, 0, res.ExitCode, "yc's exit code")
 
-		// The path is read from the capture's directory, where the file is not, and a
-		// live capture is sent in its place.
-		assert.Contains(t, res.Console, `failed to copy thread dump from "given-td.txt"`, "yc's console")
-		assert.Len(t, threadDumpTimes(t, harness.Body(t, srv, fakeserver.Receiver, "td")), 3, "thread dumps in the td upload")
+		// The path is read from the directory the agent starts in.
+		assert.NotContains(t, res.Console, "failed to copy thread dump", "yc's console")
+		assert.Equal(t, givenThreadDump, string(harness.Body(t, srv, fakeserver.Receiver, "td")), "the td upload")
 		harness.RequireNoViolations(t, srv)
 	})
 }

@@ -274,22 +274,13 @@ func TestConfigAgentLogGoesToLogFilePath(t *testing.T) {
 		}, logArgs...), onDemandArgs(app, srv.URL(), srv.APIKey())...)})
 
 		assert.Equal(t, 0, res.ExitCode, "exit code")
+		requireJavaCapture(t, srv)
 
-		// The file is opened in the run's directory, but the agent looks for it again from
-		// the capture's directory it has moved into, so it grows past its size until the
-		// capture ends and the agent moves back.
-		var largest int64
-
-		for _, f := range logFiles(t, run) {
-			info, err := os.Stat(f)
-			require.NoError(t, err)
-
-			if !rotatedLog.MatchString(f) {
-				largest = max(largest, info.Size())
-			}
-		}
-
-		assert.Greater(t, largest, int64(4000), "the size of the day's log file, agent.log.<YYYYMMDD>")
+		// The file is in the run's directory and rotates there as with an absolute path.
+		files := logFiles(t, run)
+		assert.NotEmpty(t, rotatedLogFiles(files), "rotated log files in %v", files)
+		assert.LessOrEqual(t, len(files), 3, "log files kept: %v", files)
+		assert.Contains(t, readAll(t, files), "yc-360 script is shutting down", "the run's last line in the log files")
 	})
 }
 

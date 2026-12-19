@@ -302,12 +302,13 @@ func TestM3TwoAppsEachWithItsLogsAndAnExcludedProcess(t *testing.T) {
 	excluded := startJavaWith(t, dir, javaOptions{token: base + "-appA-excluded"})
 	srv := harness.StartServer(t, dir, fakeserver.Options{})
 
-	logA, logB := filepath.Join(dir, "a.log"), filepath.Join(dir, "b.log")
+	logA, logB, logRel := filepath.Join(dir, "a.log"), filepath.Join(dir, "b.log"), filepath.Join(dir, "rel.log")
 	appendLines(t, logA, "a: before the first cycle")
 	appendLines(t, logB, "b: before the first cycle")
+	appendLines(t, logRel, "rel: before the first cycle")
 
-	// App2 has no access log, and rel.log is relative, so looked up in each cycle's
-	// own directory.
+	// App2 has no access log, and rel.log is relative, so looked up in the agent's
+	// directory.
 	writeConfig(t, dir, fmt.Sprintf(`version: '1'
 options:
   m3Frequency: 10s
@@ -333,6 +334,7 @@ options:
 	waitForFins(t, srv, 1)
 	appendLines(t, logA, "a: after the first cycle")
 	appendLines(t, logB, "b: after the first cycle")
+	appendLines(t, logRel, "rel: after the first cycle")
 	waitForFins(t, srv, 2)
 	res := agent.Stop(t, syscall.SIGTERM)
 
@@ -347,6 +349,7 @@ options:
 	for _, tc := range []struct{ log, pid, line string }{
 		{"a.log", pidA, "a: after the first cycle\n"},
 		{"b.log", pidB, "b: after the first cycle\n"},
+		{"rel.log", pidA, "rel: after the first cycle\n"},
 	} {
 		var sent []fakeserver.Request
 
@@ -394,9 +397,8 @@ options:
 		assert.Regexp(t, `(?m)^\s*`+pidExcluded+`\s`, string(body), "the excluded JVM in top")
 	}
 
-	// Each cycle says why the relative log and App2's access log are not sent.
-	assert.GreaterOrEqual(t, strings.Count(res.Console, "rel.log doesn't exist, so it isn't captured"), 2,
-		"cycles that say rel.log doesn't exist")
+	// Each cycle says why App2's access log is not sent.
+	assert.NotContains(t, res.Console, "rel.log doesn't exist", "yc's console")
 	assert.GreaterOrEqual(t, strings.Count(res.Console, "Unable to find the access logs at the specified location"), 2,
 		"cycles that say App2 has no access log")
 	harness.RequireEveryRequest(t, srv, 200)

@@ -5,15 +5,12 @@ package application
 import (
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"yc-agent/internal/fakeserver"
 	"yc-agent/test/e2e/harness"
@@ -80,7 +77,7 @@ func TestModeM3AndAPIRunTogether(t *testing.T) {
 		return len(harness.RequestsTo(srv, fakeserver.M3Fin)) >= 1
 	})
 
-	// In the pause after a cycle, once the cycle has moved back to the agent's directory.
+	// In the pause after a cycle.
 	time.Sleep(time.Second)
 
 	reply := action(t, "http://"+addr+"/action", map[string]any{
@@ -105,10 +102,8 @@ func TestModeM3AndAPIRunTogether(t *testing.T) {
 	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
 	assert.GreaterOrEqual(t, uploadsFor(srv, "td", app.pid), 2, "the cycles' thread dumps sent under the pid")
 
-	// Under -m3 an /action capture creates no directory of its own: it writes into the
-	// agent's working directory and leaves its files there.
-	_, err := os.Stat(filepath.Join(dir, "meta-info.txt"))
-	require.NoError(t, err, "the capture's meta-info.txt in the agent's directory")
+	// Under -m3 an /action capture writes into a directory of its own, removed with -d.
+	requireNothingElseIn(t, dir, captureDirName)
 
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
@@ -147,11 +142,11 @@ func TestModeM3AndAPIActionDuringACycle(t *testing.T) {
 	assert.Equal(t, float64(0), reply.Body["Code"], "the reply's Code, with Msg %q", reply.Body["Msg"])
 	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
 
-	// The action writes into the cycle's directory, which the cycle removes when it ends,
-	// so the recording that finishes after it is lost.
-	assert.Contains(t, res.Console, "failed to create JFR recording", "yc's console")
-	assert.NotContains(t, harness.Uploads(srv, fakeserver.Receiver), "jfr", "uploads to /ycrash-receiver by dt")
-	assert.NoFileExists(t, filepath.Join(dir, "meta-info.txt"), "the capture's meta-info.txt in the agent's directory")
+	// The action writes into a directory of its own, which the cycle does not remove,
+	// so the recording that finishes after the cycle arrives.
+	assert.NotContains(t, res.Console, "failed to create JFR recording", "yc's console")
+	assert.Equal(t, 1, harness.Uploads(srv, fakeserver.Receiver)["jfr"], "jfr uploads to /ycrash-receiver")
+	requireNothingElseIn(t, dir, captureDirName)
 
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)

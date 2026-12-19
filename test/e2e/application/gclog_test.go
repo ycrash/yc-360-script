@@ -209,11 +209,9 @@ func TestGCLogGivenByPathOrCommand(t *testing.T) {
 			"-gcPath", "given-gc.log")})
 		require.Equal(t, 0, res.ExitCode, "yc's exit code")
 
-		// The path is read from the capture's directory, where the file is not, and the
-		// empty file that leaves stops the jstat fallback.
-		assert.Regexp(t, `process log file failed given-gc\.log, err: .*does not exist`, res.Console, "yc's console")
-		assert.NotContains(t, res.Console, "Trying to capture gc log using jstat", "yc's console")
-		assert.NotContains(t, harness.Uploads(srv, fakeserver.Receiver), "gc", "uploads to /ycrash-receiver by dt")
+		// The path is read from the directory the agent starts in.
+		assert.Equal(t, givenGCLog, string(harness.Body(t, srv, fakeserver.Receiver, "gc")), "the gc upload")
+		assert.NotContains(t, res.Console, "process log file failed", "yc's console")
 		harness.RequireNoViolations(t, srv)
 	})
 }

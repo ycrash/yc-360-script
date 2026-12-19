@@ -544,8 +544,8 @@ func (t *DBTarget) validateTLS(key string) (warnings []string, errs []error) {
 			"certificate; set verifyServerCertificate: true, or remove caFile", key))
 	}
 
-	// Read now, from the directory the agent started in: the capture connects from its
-	// own directory, and a bad file should fail validation, not the window.
+	// Read now, so a bad file fails validation rather than the capture window. A relative
+	// path is made absolute against the directory the agent starts in.
 	if verified && t.TLS.CAFile != "" {
 		caFile, err := checkCAFile(t.TLS.CAFile)
 		if err != nil {

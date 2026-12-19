@@ -24,11 +24,23 @@ type ExtendedData struct {
 	Timeout    time.Duration // Timeout for script execution, defaults to DefaultScriptTimeout
 }
 
+// dataFolder is the folder the script's files are read from. A relative DataFolder names
+// one in cctx.Dir, the directory the script runs in.
+func (ed *ExtendedData) dataFolder(cctx CaptureContext) string {
+	// TODO: check on Windows: a folder rooted without a drive (\ed) or with a drive and no
+	// root (D:ed) is not IsAbs, so it is joined to cctx.Dir; absJavaHome (internal/cli) keeps both.
+	if cctx.Dir == "" || filepath.IsAbs(ed.DataFolder) {
+		return ed.DataFolder
+	}
+
+	return filepath.Join(cctx.Dir, ed.DataFolder)
+}
+
 // Run executes the custom script and uploads all files from the data folder
 // to the specified endpoint.
 func (ed *ExtendedData) Run(cctx CaptureContext) (Result, error) {
 	// Ensure the data folder exists
-	if err := os.MkdirAll(ed.DataFolder, 0755); err != nil {
+	if err := os.MkdirAll(ed.dataFolder(cctx), 0755); err != nil {
 		errMsg := fmt.Sprintf("ExtendedData: failed to create data folder %s: %v", ed.DataFolder, err)
 		logger.Log("%s", errMsg)
 		return Result{Msg: errMsg, Ok: false}, err
@@ -58,7 +70,7 @@ func (ed *ExtendedData) executeScript(cctx CaptureContext) error {
 	logger.Log("ExtendedData: executing custom script: %s", ed.Script)
 
 	// Create a temporary file for script output
-	logFile, err := os.Create(filepath.Join(ed.DataFolder, "script_execution.log"))
+	logFile, err := os.Create(filepath.Join(ed.dataFolder(cctx), "script_execution.log"))
 	if err != nil {
 		return fmt.Errorf("ExtendedData: failed to create script log file: %w", err)
 	}
@@ -113,7 +125,9 @@ func (ed *ExtendedData) executeScript(cctx CaptureContext) error {
 
 // captureEdFiles copies files from the data folder to cctx.Dir with "ed-" prefix
 func (ed *ExtendedData) captureEdFiles(cctx CaptureContext) error {
-	entries, err := os.ReadDir(ed.DataFolder)
+	folder := ed.dataFolder(cctx)
+
+	entries, err := os.ReadDir(folder)
 	if err != nil {
 		return fmt.Errorf("ExtendedData: failed to read data folder: %w", err)
 	}
@@ -129,7 +143,7 @@ func (ed *ExtendedData) captureEdFiles(cctx CaptureContext) error {
 		}
 
 		fileName := entry.Name()
-		filePath := filepath.Join(ed.DataFolder, fileName)
+		filePath := filepath.Join(folder, fileName)
 
 		// Create a new filename with "ed-" prefix
 		newFileName := filepath.Join(cctx.Dir, "ed-"+fileName)

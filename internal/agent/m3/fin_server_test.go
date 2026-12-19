@@ -801,7 +801,7 @@ func TestAnApplicationM3CycleSendsNoTargetID(t *testing.T) {
 	assert.Empty(t, srv.Violations())
 }
 
-func TestAnApplicationM3CycleRunsItsCommandsInItsDirectory(t *testing.T) {
+func TestAnApplicationM3CycleLeavesTheWorkingDirectoryAlone(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("df is not run as a command on Windows")
 	}
@@ -833,14 +833,14 @@ func TestAnApplicationM3CycleRunsItsCommandsInItsDirectory(t *testing.T) {
 	body, err := uploads[0].Body()
 	require.NoError(t, err)
 
-	want, err := filepath.EvalSymlinks(filepath.Join(start, "yc-"+uploads[0].Query.Get("ts")))
+	want, err := filepath.EvalSymlinks(start)
 	require.NoError(t, err)
 
-	assert.Equal(t, want, strings.TrimSpace(string(body)), "relative input paths resolve against the cycle's directory")
+	assert.Equal(t, want, strings.TrimSpace(string(body)), "the cycle's commands run in the agent's working directory")
 
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
-	assert.Equal(t, start, cwd, "the cycle changes back once it has ended")
+	assert.Equal(t, start, cwd, "the working directory after the cycle")
 }
 
 // urlTS reads a request's ts= in the time zone its timezoneID names.

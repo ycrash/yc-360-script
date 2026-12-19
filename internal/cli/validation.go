@@ -111,7 +111,7 @@ func validate() error {
 		// cleans up to "" and must then get the "not set" warning.
 		if len(config.GlobalConfig.JavaHomePath) > 0 {
 			cleaned, changed := normalizeJavaHome(config.GlobalConfig.JavaHomePath)
-			// Captures chdir into the capture folder, so a relative path must be resolved now.
+			// A relative path names a folder in the directory yc starts in.
 			abs, madeAbs := absJavaHome(cleaned)
 			if changed || madeAbs {
 				logger.Log("Java home path %q adjusted to %q (JDK tools are looked up under <java home>/bin)", config.GlobalConfig.JavaHomePath, abs)
@@ -201,12 +201,21 @@ func validate() error {
 		logger.Warn().Msg("ProcessTokens is passed without M3 mode. See https://docs.ycrash.io/yc-360/launch-modes/m3-mode.html")
 	}
 
-	// A -jfrSettings file is read at capture time, after the capture has
-	// changed into its own folder, so a relative path must be resolved now.
+	// A -jfrSettings file is resolved now, so the console names the file each capture
+	// reads.
 	if s := strings.TrimSpace(config.GlobalConfig.JFRSettings); s != "" && !capture.IsJFRTemplate(s) {
 		if abs, err := filepath.Abs(s); err == nil && abs != config.GlobalConfig.JFRSettings {
 			logger.Log("JFR settings path %q adjusted to %q", config.GlobalConfig.JFRSettings, abs)
 			config.GlobalConfig.JFRSettings = abs
+		}
+	}
+
+	// -edScript runs in the capture's directory, so a path relative to the directory the
+	// agent starts in is made absolute now. A bare name is looked up in PATH.
+	if s := config.GlobalConfig.EdScript; s != "" && !filepath.IsAbs(s) && strings.ContainsAny(s, "/"+string(filepath.Separator)) {
+		if abs, err := filepath.Abs(s); err == nil {
+			logger.Log("Extended data script path %q adjusted to %q", s, abs)
+			config.GlobalConfig.EdScript = abs
 		}
 	}
 

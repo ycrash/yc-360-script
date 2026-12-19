@@ -73,8 +73,8 @@ func start() bool {
 type CaptureOptions struct {
 	DotnetAsyncGCPaths map[int]string // pid → absolute path to accumulated async GC log
 	// Dir is the absolute path of the directory the capture writes into. Empty
-	// means a yc-<timestamp> directory FullCapture creates, or under -m3 the
-	// working directory.
+	// means a yc-<timestamp> directory FullCapture creates, or under -m3 a
+	// yc-api-<timestamp> one.
 	Dir string
 
 	// CreateDir has FullCapture create Dir and, with -d, remove it once the
@@ -141,7 +141,13 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 		}
 
 		if len(config.GlobalConfig.CaptureCmd) > 0 {
-			_, err := executils.RunCaptureCmd(pid, config.GlobalConfig.CaptureCmd)
+			// It runs in the directory the caller gives, an M3 cycle's, else in the agent's.
+			var dir string
+			if len(opts) > 0 {
+				dir = opts[0].Dir
+			}
+
+			_, err := executils.RunCaptureCmd(pid, config.GlobalConfig.CaptureCmd, dir)
 			if err != nil {
 				logger.Log("WARNING: runCaptureCmd failed %s", err)
 				continue
@@ -243,8 +249,9 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 		}
 
 		// A.2 Setup capture directory: yc-$timestamp, or the caller's. Only a directory
-		// created here is removed, and the working directory is restored only where it
-		// was changed here.
+		// created here is removed, and only the capture's own yc-$timestamp is packed.
+		// Relative paths a user names resolve against the agent's working directory,
+		// which the capture never changes.
 		// TODO: This has a similar functionality with m3. It might be good to extract this to a common reusable function.
 		{
 			captureDir := "yc-" + timestamp
@@ -252,9 +259,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 				captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
 			}
 
-			// changeDir makes relative input paths (-gcPath, app logs) resolve
-			// against the capture directory.
-			var createDir, changeDir bool
+			var createDir, packDir bool
 
 			switch {
 			case opt.Dir != "":
@@ -263,11 +268,12 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 			case !config.GlobalConfig.M3:
 				cctx.Dir, err = filepath.Abs(captureDir)
 				createDir = true
-				changeDir = true
+				packDir = config.GlobalConfig.OnlyCapture
 			default:
-				// Under -m3 without a Dir (API mode running next to M3),
-				// nothing is created or chdir'd into.
-				cctx.Dir, err = os.Getwd()
+				// Under -m3 without a Dir, an /action capture running next to M3's
+				// cycles: a directory of its own, which no cycle writes into or removes.
+				cctx.Dir, err = filepath.Abs(filepath.Join(config.GlobalConfig.StoragePath, "yc-api-"+timestamp))
+				createDir = true
 			}
 
 			if err != nil {
@@ -291,36 +297,17 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 				}
 			}
 
-			if changeDir {
-				// Store current dir for later
-				dir, err := os.Getwd()
-				if err != nil {
-					return
-				}
-
-				// Chdir to the capture dir (yc-$timestamp)
-				err = os.Chdir(captureDir)
-				if err != nil {
-					return
-				}
-
+			// Registered after the removal, so the directory is packed before it is removed.
+			if packDir {
 				defer func() {
-					// Chdir to the original dir
-					err := os.Chdir(dir)
+					name, err := CompressFolder(captureDir)
 					if err != nil {
-						logger.Log("WARNING: Can not chdir: %s", err)
+						logger.Log("WARNING: Can not compress the folder into a zst file: %s", err)
 						return
 					}
-					if config.GlobalConfig.OnlyCapture {
-						name, err := CompressFolder(captureDir)
-						if err != nil {
-							logger.Log("WARNING: Can not compress the folder into a zst file: %s", err)
-							return
-						}
-						logger.StdLog("All dumps can be found in %s", name)
-						if logger.Log2File {
-							logger.Log("All dumps can be found in %s", name)
-						}
+					logger.StdLog("All dumps can be found in %s", name)
+					if logger.Log2File {
+						logger.Log("All dumps can be found in %s", name)
 					}
 				}()
 			}
@@ -384,7 +371,7 @@ Ignored errors: %v
 
 	if pidPassed {
 		// Ungated, this would run the customer's gc/td/hdCaptureCmd against pid 0.
-		UpdatePaths(pid, &gcPath, &tdPath, &hdPath)
+		UpdatePaths(pid, cctx.Dir, &gcPath, &tdPath, &hdPath)
 	}
 
 	var dockerID string
@@ -1505,62 +1492,60 @@ func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (m
 	return
 }
 
-func RunGCCaptureCmd(pid int) (path []byte, err error) {
-	cmd := config.GlobalConfig.GCCaptureCmd
+// RunGCCaptureCmd runs -gcCaptureCmd in dir and returns the path it printed, joined to dir
+// when relative.
+func RunGCCaptureCmd(pid int, dir string) (path []byte, err error) {
+	return runPathCommand(pid, config.GlobalConfig.GCCaptureCmd, dir)
+}
+
+// RunTDCaptureCmd runs -tdCaptureCmd as RunGCCaptureCmd runs -gcCaptureCmd.
+func RunTDCaptureCmd(pid int, dir string) (path []byte, err error) {
+	return runPathCommand(pid, config.GlobalConfig.TDCaptureCmd, dir)
+}
+
+// RunHDCaptureCmd runs -hdCaptureCmd as RunGCCaptureCmd runs -gcCaptureCmd.
+func RunHDCaptureCmd(pid int, dir string) (path []byte, err error) {
+	return runPathCommand(pid, config.GlobalConfig.HDCaptureCmd, dir)
+}
+
+// runPathCommand runs cmd, a command that prints the path of a file it found or wrote,
+// in dir. A relative path names a file in dir. A failed command's output is returned
+// as it is, with the error.
+func runPathCommand(pid int, cmd, dir string) (path []byte, err error) {
 	if len(cmd) < 1 {
 		return
 	}
-	path, err = executils.RunCaptureCmd(pid, cmd)
+	path, err = executils.RunCaptureCmd(pid, cmd, dir)
 	if err != nil {
 		return
 	}
 	path = bytes.TrimSpace(path)
+	// TODO: check on Windows: a path rooted without a drive (\dumps\gc.log) or with a drive
+	// and no root (D:gc.log) is not IsAbs, so it is joined to dir; absJavaHome (internal/cli) keeps both.
+	if len(path) > 0 && dir != "" && !filepath.IsAbs(string(path)) {
+		path = []byte(filepath.Join(dir, string(path)))
+	}
 	return
 }
 
-func RunTDCaptureCmd(pid int) (path []byte, err error) {
-	cmd := config.GlobalConfig.TDCaptureCmd
-	if len(cmd) < 1 {
-		return
-	}
-	path, err = executils.RunCaptureCmd(pid, cmd)
-	if err != nil {
-		return
-	}
-	path = bytes.TrimSpace(path)
-	return
-}
-
-func RunHDCaptureCmd(pid int) (path []byte, err error) {
-	cmd := config.GlobalConfig.HDCaptureCmd
-	if len(cmd) < 1 {
-		return
-	}
-	path, err = executils.RunCaptureCmd(pid, cmd)
-	if err != nil {
-		return
-	}
-	path = bytes.TrimSpace(path)
-	return
-}
-
-func UpdatePaths(pid int, gcPath, tdPath, hdPath *string) {
+// UpdatePaths fills each path still empty from its capture command, run in dir.
+func UpdatePaths(pid int, dir string, gcPath, tdPath, hdPath *string) {
 	var path []byte
 	if len(*gcPath) == 0 {
-		path, _ = RunGCCaptureCmd(pid)
+		path, _ = RunGCCaptureCmd(pid, dir)
 		if len(path) > 0 {
 			*gcPath = string(path)
 		}
 	}
 	if len(*tdPath) == 0 {
 		// Thread dump: Attempt 4: tdCaptureCmd argument (real step is 2 ), adjusting tdPath argument
-		path, _ = RunTDCaptureCmd(pid)
+		path, _ = RunTDCaptureCmd(pid, dir)
 		if len(path) > 0 {
 			*tdPath = string(path)
 		}
 	}
 	if len(*hdPath) == 0 {
-		path, _ = RunHDCaptureCmd(pid)
+		path, _ = RunHDCaptureCmd(pid, dir)
 		if len(path) > 0 {
 			*hdPath = string(path)
 		}

@@ -137,6 +137,49 @@ func TestFullCaptureUnderM3RemovesOnlyADirectoryItCreated(t *testing.T) {
 	}
 }
 
+func TestAnActionUnderM3WritesInADirectoryOfItsOwn(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		deleteDirs   bool
+		wantDirAfter bool
+	}{
+		{"with -d", true, false},
+		{"without -d", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := fakeserver.Start(t, fakeserver.Options{})
+			useFakeServer(t, srv)
+			config.GlobalConfig.M3 = true
+			config.GlobalConfig.DeferDelete = tt.deleteDirs
+			config.GlobalConfig.StoragePath = t.TempDir()
+			config.GlobalConfig.Postgres, config.GlobalConfig.MySQL = nil, nil
+
+			start := t.TempDir()
+			chdirTo(t, start)
+			stubCaptures(t, func(string) {})
+
+			FullCapture(0, "", false, "", "")
+
+			dirs, err := filepath.Glob(filepath.Join(config.GlobalConfig.StoragePath, "yc-api-*"))
+			require.NoError(t, err)
+
+			if tt.wantDirAfter {
+				require.Len(t, dirs, 1, "the capture's directory under storagePath")
+				assert.FileExists(t, filepath.Join(dirs[0], "meta-info.txt"), "the capture writes into its directory")
+			} else {
+				assert.Empty(t, dirs, "removed once the capture has ended")
+			}
+
+			entries, err := os.ReadDir(start)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "files in the agent's working directory")
+
+			assert.Equal(t, map[string]int{"meta": 1}, receiverUploads(srv))
+			assert.Empty(t, srv.Violations())
+		})
+	}
+}
+
 // captureUnreachableDatabase configures a one-second capture of a postgres target whose
 // port nothing listens on, uploading to the fake server it returns.
 func captureUnreachableDatabase(t *testing.T, password string) *fakeserver.Server {
@@ -219,7 +262,7 @@ func TestADatabaseCaptureStartedByHandNamesItsTargetOnEveryRequest(t *testing.T)
 
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
-	assert.True(t, sameDir(t, start, cwd), "the capture changes back to where it started: %s", cwd)
+	assert.True(t, sameDir(t, start, cwd), "the capture leaves the working directory alone: %s", cwd)
 
 	entries, err := os.ReadDir(start)
 	require.NoError(t, err)
@@ -300,7 +343,7 @@ func TestAMySQLCaptureForAnIncidentUploadsTheLogBeforeIt(t *testing.T) {
 	assert.Empty(t, srv.Violations())
 }
 
-func TestAnOnlyCaptureRunsInItsOwnDirectoryAndPacksIt(t *testing.T) {
+func TestAnOnlyCaptureWritesInItsOwnDirectoryAndPacksIt(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{})
 	useFakeServer(t, srv)
 	config.GlobalConfig.M3 = false
@@ -332,13 +375,8 @@ func TestAnOnlyCaptureRunsInItsOwnDirectoryAndPacksIt(t *testing.T) {
 	require.NotEmpty(t, during)
 
 	for _, cwd := range during {
-		assert.Equal(t, strings.TrimSuffix(packed, ".zst"), filepath.Base(cwd), "the tasks run in the capture's directory")
-		assert.True(t, sameDir(t, start, filepath.Dir(cwd)), cwd)
+		assert.True(t, sameDir(t, start, cwd), "the tasks run in the agent's working directory: %s", cwd)
 	}
-
-	cwd, err := os.Getwd()
-	require.NoError(t, err)
-	assert.True(t, sameDir(t, start, cwd), "the capture changes back to where it started: %s", cwd)
 
 	assert.Empty(t, srv.Requests(), "-onlyCapture sends nothing")
 }

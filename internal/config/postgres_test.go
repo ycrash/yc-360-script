@@ -838,7 +838,7 @@ func TestPostgresReadsTheCAFileAtStartup(t *testing.T) {
 		return p
 	}
 
-	t.Run("a relative path is resolved before the capture leaves this directory", func(t *testing.T) {
+	t.Run("a relative path is resolved against the directory the agent starts in", func(t *testing.T) {
 		dir := t.TempDir()
 		writeTestCA(t, dir)
 		t.Chdir(dir)
