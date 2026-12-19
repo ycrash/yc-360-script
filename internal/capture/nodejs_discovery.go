@@ -14,9 +14,9 @@ const (
 	NodeCaptureModeSignal = "signal"
 )
 
-// NodeCaptureContext is the result of resolving how a specific Node.js PID can
+// NodeHookSession is the result of resolving how a specific Node.js PID can
 // be captured.
-type NodeCaptureContext struct {
+type NodeHookSession struct {
 	PID        int
 	RuntimeDir string
 	Mode       string
@@ -26,48 +26,48 @@ type NodeCaptureContext struct {
 }
 
 // HookAvailable reports whether a responsive hook client is ready to use.
-func (ctx *NodeCaptureContext) HookAvailable() bool {
-	return ctx != nil && ctx.Client != nil
+func (s *NodeHookSession) HookAvailable() bool {
+	return s != nil && s.Client != nil
 }
 
 // ResolveNodeCapture determines the capture mode and, in hook mode, whether the
 // hook is present and responsive for pid.
-func ResolveNodeCapture(pid int) *NodeCaptureContext {
+func ResolveNodeCapture(pid int) *NodeHookSession {
 	mode := NormalizeNodeCaptureMode(config.GlobalConfig.NodejsCaptureMode)
 	runtimeDir := NodeRuntimeDir()
 
-	ctx := &NodeCaptureContext{PID: pid, RuntimeDir: runtimeDir, Mode: mode}
+	session := &NodeHookSession{PID: pid, RuntimeDir: runtimeDir, Mode: mode}
 
 	// Windows has no usable signal delivery
 	if mode == NodeCaptureModeSignal {
 		if IsWindows() {
-			ctx.HookErr = fmt.Errorf("signal mode is not supported on Windows")
+			session.HookErr = fmt.Errorf("signal mode is not supported on Windows")
 			logger.Warn().Msgf("Node signal mode requested for pid %d but is unsupported on Windows", pid)
 		}
-		return ctx
+		return session
 	}
 
 	// Hook mode
 	client, err := NewNodeHookClient(runtimeDir, pid)
 	if err != nil {
-		ctx.HookErr = err
+		session.HookErr = err
 		logNodeHookUnavailable(pid, runtimeDir, err)
-		return ctx
+		return session
 	}
 
 	// Registration present — confirm the socket/pipe is actually responsive
 	ping, err := client.Ping()
 	if err != nil {
 		// Stale registration from a crashed/killed process, or PID reuse.
-		ctx.HookErr = fmt.Errorf("hook registration present but not responsive: %w", err)
+		session.HookErr = fmt.Errorf("hook registration present but not responsive: %w", err)
 		logger.Warn().Msgf("Node hook registration for pid %d exists but the socket is unresponsive (treating as no hook): %s", pid, err)
-		return ctx
+		return session
 	}
 
-	ctx.Client = client
-	ctx.Hook = ping
+	session.Client = client
+	session.Hook = ping
 	logger.Log("node hook responsive for pid %d: hookVersion=%s nodeVersion=%s platform=%s", pid, ping.HookVersion, ping.NodeVersion, ping.Platform)
-	return ctx
+	return session
 }
 
 // NormalizeNodeCaptureMode lowercases/trims the configured capture mode and

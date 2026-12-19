@@ -1001,7 +1001,7 @@ Resp: %s
 }
 
 func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid int) string {
-	nodeCtx := capture.ResolveNodeCapture(pid)
+	nodeSession := capture.ResolveNodeCapture(pid)
 
 	// Each PID's Node.js files go in their own subdirectory of the cycle's.
 	nodeCctx := cctx
@@ -1027,7 +1027,7 @@ func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid
 	// GC log (continuous delta; no dumpGC fallback under M3).
 	nodeGC := &capture.NodeGC{
 		Pid:     pid,
-		Ctx:     nodeCtx,
+		Session: nodeSession,
 		Tracker: m3.nodeGCTracker,
 		M3:      true,
 	}
@@ -1036,7 +1036,7 @@ func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid
 
 	// Process overview for M3 samples (dt=nodepo): yCrash EE runs
 	// detectM3ProcessOverviewProblems (heap, activeResources stockpile, workers).
-	nodePO := &capture.NodeProcessOverview{Pid: pid, Ctx: nodeCtx}
+	nodePO := &capture.NodeProcessOverview{Pid: pid, Session: nodeSession}
 	nodePO.SetEndpointParam("pid", pidParam)
 	runNodeM3Capture(nodeCctx, endpoint, "PROCESS OVERVIEW", nodePO)
 
@@ -1047,14 +1047,14 @@ func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid
 	// "Event loop saturated" when a peak crosses its line.
 	nodeELL := &capture.NodeEventLoopLag{
 		Pid:           pid,
-		Ctx:           nodeCtx,
+		Session:       nodeSession,
 		WindowSeconds: capture.NodeM3EventLoopWindowSeconds(),
 	}
 	nodeELL.SetEndpointParam("pid", pidParam)
 	runNodeM3Capture(nodeCctx, endpoint, "EVENT LOOP LAG", nodeELL)
 
 	// Heap summary (safe every cycle).
-	nodeHS := &capture.NodeHeapSummary{Pid: pid, Ctx: nodeCtx}
+	nodeHS := &capture.NodeHeapSummary{Pid: pid, Session: nodeSession}
 	nodeHS.SetEndpointParam("pid", pidParam)
 	runNodeM3Capture(nodeCctx, endpoint, "HDSUB", nodeHS)
 

@@ -474,7 +474,7 @@ Ignored errors: %v
 			// ------------------------------------------------------------------------------
 			logger.Log("Executing Node.js runtime captures for PID %d...", pid)
 
-			nodeCtx := capture.ResolveNodeCapture(pid)
+			nodeSession := capture.ResolveNodeCapture(pid)
 
 			if capture.NodeHasTraceGCFlag(pid) {
 				if stdoutPath, err := capture.ResolveNodeGCStdoutPath(pid); err == nil && stdoutPath != "" {
@@ -484,26 +484,26 @@ Ignored errors: %v
 
 			// GC log (continuous split, or on-demand dumpGC fallback).
 			gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeGC{
-				Pid: pid,
-				Ctx: nodeCtx,
+				Pid:     pid,
+				Session: nodeSession,
 			}))
 
 			// Process overview.
 			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"PROCESS OVERVIEW", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeProcessOverview{
-				Pid: pid,
-				Ctx: nodeCtx,
+				Pid:     pid,
+				Session: nodeSession,
 			}))})
 
 			// Heap summary (heap substitute).
 			hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapSummary{
-				Pid: pid,
-				Ctx: nodeCtx,
+				Pid:     pid,
+				Session: nodeSession,
 			}))
 
 			// CPU profile (hook-only).
 			nodeCPUProfile = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeCPUProfile{
-				Pid: pid,
-				Ctx: nodeCtx,
+				Pid:     pid,
+				Session: nodeSession,
 			}))
 
 			// Per-worker CPU profiles: opt-in only (-nodejsWorkerCPUProfile). Off by
@@ -512,8 +512,8 @@ Ignored errors: %v
 			// CPU-spike source. When enabled, caps via -nodejsWorkerProfileCount.
 			if config.GlobalConfig.NodejsWorkerCPUProfile {
 				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"WORKER CPU PROFILES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeWorkerCPUProfiles{
-					Pid: pid,
-					Ctx: nodeCtx,
+					Pid:     pid,
+					Session: nodeSession,
 				}))})
 			} else {
 				logger.Log("Worker CPU Profiles skipped for PID %d: -nodejsWorkerCPUProfile argument is not passed to the command", pid)
@@ -527,8 +527,8 @@ Ignored errors: %v
 			// that pause grows with the live heap. See capture.NodeHeapProfile.
 			if config.GlobalConfig.NodejsMemoryProfile {
 				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapProfile{
-					Pid: pid,
-					Ctx: nodeCtx,
+					Pid:     pid,
+					Session: nodeSession,
 				}))})
 			} else {
 				logger.Log("Memory Profile skipped for PID %d: -nodejsMemoryProfile argument is not passed to the command", pid)
@@ -536,11 +536,11 @@ Ignored errors: %v
 
 			// Diagnostic Report page artifacts (hook-only).
 			nodeExtraCaptures = append(nodeExtraCaptures,
-				nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeEventLoopLag{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeUnhandledRejections{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeModuleInventory{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHandleGrowth{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodePendingPromises{Pid: pid, Ctx: nodeCtx}))},
+				nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeEventLoopLag{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeUnhandledRejections{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeModuleInventory{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHandleGrowth{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodePendingPromises{Pid: pid, Session: nodeSession}))},
 			)
 		default:
 			// ------------------------------------------------------------------------------
