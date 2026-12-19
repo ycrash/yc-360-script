@@ -88,6 +88,7 @@ func TestServerKeepsTheCaptureWithDFalse(t *testing.T) {
 		assert.Equal(t, 0, res.ExitCode, "exit code")
 		requireJavaCapture(t, srv)
 		requireKeptCapture(t, run, srv)
+		requireNothingElseIn(t, run, captureDirName)
 	})
 
 	t.Run("under storagePath", func(t *testing.T) {

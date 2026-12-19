@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +97,33 @@ func requireNoCaptureDir(t *testing.T, dir string) {
 	t.Helper()
 
 	assert.Empty(t, captureDirs(t, dir), "capture directories left in %s", dir)
+}
+
+// testFiles matches what a test itself keeps in the agent's directory: the agent's
+// console and command, the fake's files, the JVM's directory and -c files.
+var testFiles = regexp.MustCompile(`^(console\.log|command\.txt|ycrash|java-.+|m3\.yaml|yc-config\.yaml)$`)
+
+// captureDirName matches the name of a capture directory, yc-<ts>.
+var captureDirName = regexp.MustCompile(`^yc-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$`)
+
+// requireNothingElseIn fails the test if the agent left anything in dir besides the
+// test's own files and the names kept matches.
+func requireNothingElseIn(t *testing.T, dir string, kept ...*regexp.Regexp) {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+
+	var left []string
+
+	for _, e := range entries {
+		name := e.Name()
+		if !testFiles.MatchString(name) && !slices.ContainsFunc(kept, func(re *regexp.Regexp) bool { return re.MatchString(name) }) {
+			left = append(left, name)
+		}
+	}
+
+	assert.Empty(t, left, "what the agent left in %s", dir)
 }
 
 // waitForListen waits until something accepts TCP connections on addr.

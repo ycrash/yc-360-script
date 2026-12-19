@@ -54,6 +54,7 @@ func TestAPICaptureActionRunsAFullCaptureAndReturnsTheReportURL(t *testing.T) {
 	requireStartupAttendanceFirst(t, srv, false)
 	assert.Equal(t, javaUploads(), harness.Uploads(srv, fakeserver.Receiver), "uploads to /ycrash-receiver by dt")
 	harness.RequireFinLast(t, srv)
+	requireNothingElseIn(t, dir)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }

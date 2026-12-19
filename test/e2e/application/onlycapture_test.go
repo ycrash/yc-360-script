@@ -40,6 +40,7 @@ func TestOnlyCaptureFromTheDocsCommandNeedsNoServer(t *testing.T) {
 	}
 
 	assert.Equal(t, "DocsApp", meta(harness.BundleFile(t, bundle, "meta-info.txt"))["appName"], "meta's appName in the bundle")
+	requireNothingElseIn(t, run, regexp.MustCompile(`^`+regexp.QuoteMeta(filepath.Base(bundle))+`$`))
 }
 
 func TestOnlyCaptureWritesTheBundleUnderStoragePath(t *testing.T) {

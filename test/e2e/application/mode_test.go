@@ -113,3 +113,46 @@ func TestModeM3AndAPIRunTogether(t *testing.T) {
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }
+
+func TestModeM3AndAPIActionDuringACycle(t *testing.T) {
+	t.Parallel()
+
+	dir := harness.TestDir(t)
+	app := startJava(t, dir)
+	srv := harness.StartServer(t, dir, fakeserver.Options{})
+	port := harness.FreePort(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+
+	// The action's JFR recording runs longer than the cycle it starts in.
+	agent := harness.Start(t, harness.Command{Bin: yc, Dir: dir, Args: append([]string{
+		"-m3", "-m3Frequency", "120s", "-processTokens", app.token + "$" + m3AppName,
+		"-port", strconv.Itoa(port), "-address", "127.0.0.1",
+		"-j", javaHome, "-jfrCaptureDuration", "60s", "-k", srv.APIKey(), "-s", srv.URL(),
+	}, pingThisMachine...)})
+
+	waitForListen(t, addr)
+	harness.WaitUntil(t, m3Timeout, "the first cycle's first upload", func() bool {
+		return len(harness.RequestsTo(srv, fakeserver.M3Receiver)) >= 1
+	})
+
+	reply := action(t, "http://"+addr+"/action", map[string]any{
+		"key": srv.APIKey(), "actions": []string{fmt.Sprintf("capture %d", app.pid)}, "waitFor": true,
+	}, nil)
+
+	harness.WaitUntil(t, m3Timeout, "the cycle's /m3-fin", func() bool {
+		return len(harness.RequestsTo(srv, fakeserver.M3Fin)) >= 1
+	})
+	res := agent.Stop(t, syscall.SIGTERM)
+
+	assert.Equal(t, float64(0), reply.Body["Code"], "the reply's Code, with Msg %q", reply.Body["Msg"])
+	assert.Len(t, harness.RequestsTo(srv, fakeserver.Fin), 1, "requests to /yc-fin")
+
+	// The action writes into the cycle's directory, which the cycle removes when it ends,
+	// so the recording that finishes after it is lost.
+	assert.Contains(t, res.Console, "failed to create JFR recording", "yc's console")
+	assert.NotContains(t, harness.Uploads(srv, fakeserver.Receiver), "jfr", "uploads to /ycrash-receiver by dt")
+	assert.NoFileExists(t, filepath.Join(dir, "meta-info.txt"), "the capture's meta-info.txt in the agent's directory")
+
+	harness.RequireEveryRequest(t, srv, 200)
+	harness.RequireNoViolations(t, srv)
+}

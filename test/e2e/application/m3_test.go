@@ -92,6 +92,8 @@ func TestM3UploadsEachCyclesArtifactsUnderThePid(t *testing.T) {
 	assert.GreaterOrEqual(t, uploadsFor(srv, "gc", app.pid), 2, "GC logs sent under the pid")
 	assert.GreaterOrEqual(t, uploadsFor(srv, "td", app.pid), 2, "thread dumps sent under the pid")
 	assert.Empty(t, harness.RequestsTo(srv, fakeserver.Receiver), "uploads to /ycrash-receiver")
+	// A cycle's files stay in its directory, which the stop can leave behind.
+	requireNothingElseIn(t, dir, captureDirName)
 	harness.RequireEveryRequest(t, srv, 200)
 	harness.RequireNoViolations(t, srv)
 }
