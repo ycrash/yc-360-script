@@ -1,12 +1,12 @@
-# yc-360 Script: One Script to Capture 360° Production Artifacts
+# yc-360 Collector: One Script to Capture 360° Production Artifacts
 [![License](https://img.shields.io/badge/license-Apache%202.0-orange.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/yc--360%20Script-Documentation-green)](https://docs.ycrash.io/yc-360/launch-modes/only-capture-mode.html)
 
 ![img](/docs/images/360-degree.png)
 
-## What is yc-360 Script?
+## What is yc-360 Collector?
 
-**yc-360 script** is a simple script that captures 16 different artifacts from your application in a [pristine manner](https://docs.ycrash.io/yc-360/features/pristine-capture.html), which are highly useful to troubleshoot production problems. Here is the list of artifacts captured by the script:
+**yc-360 Collector** is a simple script that captures 16 different artifacts from your application in a [pristine manner](https://docs.ycrash.io/yc-360/features/pristine-capture.html), which are highly useful to troubleshoot production problems. Here is the list of artifacts captured by the script:
 
 | **Artifact**           | **Why It’s Important**  |
 | ---------------------- | ------------------------|
@@ -30,7 +30,7 @@
 
 
 
-## Why you need yc-360 Script?
+## Why you need yc-360 Collector?
 
 **1. Capture Deeper 360° Artifacts for Root Cause Analysis:** Monitoring tools like APMs are excellent at reporting problems such as memory spikes, high CPU usage, or degraded response times. However, when it's time to get to the root cause, you need more than charts and alerts. For example, if memory consumption spikes, you will need a heap dump to identify which objects are leaking. If CPU usage increases, a thread dump is required to trace it back to the exact lines of code causing the spike. The yc-360 script complements your APM by collecting these [deeper diagnostic artifacts](https://www.youtube.com/watch?v=SjqMp8yE9sE) in a single run—making it much easier and faster to isolate the problem.
 
@@ -38,19 +38,19 @@
 
 **3. Forecast Production Incidents During Pre-Release Testing:** Before every release, we run performance tests to validate CPU, memory, and response times. But these Macro-Metrics alone don’t reveal deeper risks. yc-360 script enables you to analyze Micro-Metrics like GC throughput, object allocation rate, socket usage, and thread pool behaviors. These overlooked Micro-metrics, signals early signs of instability, giving you a chance to [identify the performance issues before they hit production](https://blog.ycrash.io/micro-metrics-every-performance-engineer-should-validate-before-sign-off/).
 
-## Getting Started - How to run the yc-360 Script?
+## Getting Started - How to run the yc-360 Collector?
 
-It's easy to get started with the yc-360 script. Just follow the simple steps given below. In a matter of seconds, you’ll be able to trigger the script and collect all the critical artifacts needed for troubleshooting.
+It's easy to get started with the yc-360 Collector. Just follow the simple steps given below. In a matter of seconds, you’ll be able to trigger the script and collect all the critical artifacts needed for troubleshooting.
 
 <details>
 	<summary><strong>Linux</strong></summary></br>
 	
-<strong>1. Create a directory for yc-360 script </strong>
+<strong>1. Create a directory for yc-360 Collector </strong>
 ```sh
 mkdir -p /opt/workspace/yc-360
 cd /opt/workspace/yc-360
 ```
-<strong>2. Download the latest yc-360 script</strong>
+<strong>2. Download the latest yc-360 Collector</strong>
 
 ```sh
 wget https://tier1app.com/dist/ycrash/yc-360-latest.zip
@@ -63,7 +63,7 @@ unzip yc-360-latest.zip
 ```
 <strong>4.</strong> After unzipping, navigate to the <strong>linux</strong> directory. Inside this directory, select the yc-360 script that matches your server's architecture (`amd64` or `arm64`).
 
-<strong>5. Execute yc-360 Script:</strong> Run the script with your target application's process ID:
+<strong>5. Execute yc-360 Collector:</strong> Run the script with your target application's process ID:
 
 When you execute the below command, the yc-360 script will capture all the artifacts/logs from the target JVM & host for analysis. Captured artifacts will be packed into a zstd-compressed tar file and stored in the directory where the above command was executed. The file will have the name in the format: 'yc-YYYY-MM-DDTHH-mm-ss.zst'. **Example**: 'yc-2024-09-23T14-02-42.zst'. To extract it, run `tar -xf yc-2024-09-23T14-02-42.zst` (this needs the `zstd` package).
 
@@ -132,7 +132,7 @@ unzip yc-360-latest.zip
 ```
 <strong>4.</strong> After unzipping, navigate to the <strong>mac</strong> directory. Inside this directory, select the yc-360 script that matches your server's architecture (`amd64` or `arm64`).
 
-<strong>5. Execute yc-360 Script:</strong> Run the script with your target application's process ID:
+<strong>5. Execute yc-360 Collector:</strong> Run the script with your target application's process ID:
 
 When you execute the below command, the yc-360 script will capture all the artifacts/logs from the target JVM & host for analysis. Captured artifacts will be packed into a zstd-compressed tar file and stored in the directory where the above command was executed. The file will have the name in the format: 'yc-YYYY-MM-DDTHH-mm-ss.zst'. **Example**: 'yc-2024-09-23T14-02-42.zst'. To extract it, run `tar -xf yc-2024-09-23T14-02-42.zst`.
 
@@ -191,7 +191,7 @@ Before running the script, make sure your Node.js application has the yCrash hoo
 cd windows
 ```
 
-<strong>3. Execute yc-360 Script:</strong> Run the script with your target application's process ID:
+<strong>3. Execute yc-360 Collector:</strong> Run the script with your target application's process ID:
 
 When the command is executed, the yc-360 script captures all artifacts from the target application and host. The collected artifacts are packed into a zstd-compressed tar file and saved in the directory where the command was executed. The file is named in the format: **`yc-YYYY-MM-DDTHH-mm-ss.zst`**. For example: **`yc-2024-09-23T14-02-42.zst`**.
 
@@ -264,11 +264,11 @@ Replace {PID} with the process ID of your .NET application.
 
 You can run the yc-360 script in a Docker environment using one of the following approaches, depending on your deployment setup and monitoring preferences:
 
-1. [Run yc-360 Script in Sidecar Container](https://docs.ycrash.io/yc-360/docker-container/deployment-options/run-yc-360-script-as-sidecar-container.html) – Run the script in a separate container alongside your application container.
+1. [Run yc-360 Collector in Sidecar Container](https://docs.ycrash.io/yc-360/docker-container/deployment-options/run-yc-360-script-as-sidecar-container.html) – Run the script in a separate container alongside your application container.
 
-2. [Run yc-360 Script in Same Container](https://docs.ycrash.io/yc-360/docker-container/deployment-options/run-yc-360-script-in-same-container.html) – Embed the yc-360 script directly inside the application container.
+2. [Run yc-360 Collector in Same Container](https://docs.ycrash.io/yc-360/docker-container/deployment-options/run-yc-360-script-in-same-container.html) – Embed the yc-360 script directly inside the application container.
 
-3. [Run yc-360 Script on Host](https://docs.ycrash.io/yc-360/docker-container/deployment-options/run-yc-360-script-on-host.html) – Run the script on the host that is running your Docker containers.
+3. [Run yc-360 Collector on Host](https://docs.ycrash.io/yc-360/docker-container/deployment-options/run-yc-360-script-on-host.html) – Run the script on the host that is running your Docker containers.
 
 **For Node.js applications**, set `NODE_OPTIONS` as an environment variable on your application's container before you start it. See [Node.js Diagnostic Capture](https://docs.ycrash.io/yc-360/features/nodejs-diagnostic-capture.html#hook-mode) for the full setup, including how to point both sides at a shared runtime directory in a containerized deployment.
 
@@ -277,11 +277,11 @@ You can run the yc-360 script in a Docker environment using one of the following
 <details>
 	<summary><strong>Kubernetes</strong></summary></br>
 	
-You can run the yc-360 script in a Kubernetes environment using one of the following approaches, depending on your deployment setup and monitoring preferences:
+You can run the yc-360 Collector in a Kubernetes environment using one of the following approaches, depending on your deployment setup and monitoring preferences:
 
-1. [Run yc-360 Script in Sidecar Container](https://docs.ycrash.io/yc-360/kubernetes/deployment-options/run-as-sidecar-container.html) – Add yc-360 as a separate container in your pod spec.
+1. [Run yc-360 Collector in Sidecar Container](https://docs.ycrash.io/yc-360/kubernetes/deployment-options/run-as-sidecar-container.html) – Add yc-360 as a separate container in your pod spec.
 
-2. [Run yc-360 Script in Same Container](https://docs.ycrash.io/yc-360/kubernetes/deployment-options/run-in-same-container.html) – Install and run the script directly inside your application container.
+2. [Run yc-360 Collector in Same Container](https://docs.ycrash.io/yc-360/kubernetes/deployment-options/run-in-same-container.html) – Install and run the script directly inside your application container.
 
 **For Node.js applications**, set `NODE_OPTIONS` in your pod's container `env` spec before the pod starts. See [Node.js Diagnostic Capture](https://docs.ycrash.io/yc-360/features/nodejs-diagnostic-capture.html#hook-mode) for the full setup.
 </details>
@@ -289,9 +289,9 @@ You can run the yc-360 script in a Kubernetes environment using one of the follo
 <details>
 	<summary><strong>OpenShift</strong></summary></br>
 	
-To monitor applications running in OpenShift, deploy the yc-360 script using:
+To monitor applications running in OpenShift, deploy the yc-360 Collector using:
 
-[Run yc-360 Script in Sidecar Container](https://docs.ycrash.io/yc-360/openshift/deployment-options/run-as-sidecar-container.html)– Add yc-360 alongside your application within the pod template.
+[Run yc-360 Collector in Sidecar Container](https://docs.ycrash.io/yc-360/openshift/deployment-options/run-as-sidecar-container.html)– Add yc-360 alongside your application within the pod template.
 
 **For Node.js applications**, set `NODE_OPTIONS` in your pod's container `env` spec before the pod starts. See [Node.js Diagnostic Capture](https://docs.ycrash.io/yc-360/features/nodejs-diagnostic-capture.html#hook-mode) for the full setup.
 </details>
@@ -299,11 +299,11 @@ To monitor applications running in OpenShift, deploy the yc-360 script using:
 <details>
 	<summary><strong>AWS Fargate</strong></summary></br>
 	
-You can run the yc-360 script in an AWS Fargate environment using one of the following approaches, depending on your orchestration platform:
+You can run the yc-360 Collector in an AWS Fargate environment using one of the following approaches, depending on your orchestration platform:
 
 <strong>Fargate on ECS:</strong>
 
-[Run yc-360 Script in Sidecar Container for ECS Fargate](https://docs.ycrash.io/yc-360/aws-fargate/deployment-options/run-as-sidecar-container-ecs.html) – Add yc-360 as a sidecar container in your ECS task definition to automatically capture metrics and logs from your application container.
+[Run yc-360 Collector in Sidecar Container for ECS Fargate](https://docs.ycrash.io/yc-360/aws-fargate/deployment-options/run-as-sidecar-container-ecs.html) – Add yc-360 as a sidecar container in your ECS task definition to automatically capture metrics and logs from your application container.
 
 **For Node.js applications**, set `NODE_OPTIONS` on your application's container definition before it starts. See [Node.js Diagnostic Capture](https://docs.ycrash.io/yc-360/features/nodejs-diagnostic-capture.html#hook-mode) for the full setup.
 </details>
@@ -336,61 +336,61 @@ The file must be readable by its owner alone (`chmod 600 db.yaml`). Then run one
 See [PostgreSQL capture](docs/postgres-capture.md) for every setting, the role to grant, what leaves the database and where to run the script.
 </details>
 
-## How to Analyze the Artifacts Generated by the yc-360-script?
+## How to Analyze the Artifacts Generated by the yc-360-Collector?
 
-You can analyze the artifacts captured by yc-360-script either manually or through [yCrash server](https://ycrash.io/). yCrash server analyzes all the captured data and generates a root cause analysis report instantly. You can use the [Bundle upload](https://docs.ycrash.io/ycrash-features/bundle-upload.html#step-1-go-to-upload-incident-form) feature in the yCrash server to analyze the captured 360-degree data. 
+You can analyze the artifacts captured by yc-360-Collector either manually or through [yCrash server](https://ycrash.io/). yCrash server analyzes all the captured data and generates a root cause analysis report instantly. You can use the [Bundle upload](https://docs.ycrash.io/ycrash-features/bundle-upload.html#step-1-go-to-upload-incident-form) feature in the yCrash server to analyze the captured 360-degree data. 
 
 ## FAQ
 
 <details>
-  <summary><strong>1. What if I Want to Capture Additional Data that yc-360 Script Doesn’t Collect by Default?</strong></summary></br>
+  <summary><strong>1. What if I Want to Capture Additional Data that yc-360 Collector Doesn’t Collect by Default?</strong></summary></br>
   
 You can extend the functionality using the [`-edScript` argument](https://docs.ycrash.io/yc-360/features/extended-data.html). This lets you specify a custom script that yc-360 script will execute as the final step, allowing you to capture additional logs, metrics, or custom files specific to your environment.
 </details>
 
 <details>
-  <summary><strong>2. What is the Overhead of Running yc-360 Script?</strong></summary></br>
+  <summary><strong>2. What is the Overhead of Running yc-360 Collector?</strong></summary></br>
 
-The yc-360 script is designed to be lightweight and non-intrusive, ensuring minimal impact on your application's performance. It primarily reads existing system and application data without altering configurations or consuming significant resources. In performance tests conducted on a Linux machine running a Java Spring Boot application, the script demonstrated:
+The yc-360 Collector is designed to be lightweight and non-intrusive, ensuring minimal impact on your application's performance. It primarily reads existing system and application data without altering configurations or consuming significant resources. In performance tests conducted on a Linux machine running a Java Spring Boot application, the script demonstrated:
 
 - **CPU Usage:** Averaging around 0.05%, with occasional spikes up to 3% during data collection.
 - **Memory Usage:** Consistently between 0.1% and 0.2%.
 
-These metrics indicate that yc-360 script can safely run in production environments without causing noticeable overhead. For detailed insights, refer to the [yc-360 Script Overhead Performance](https://blog.ycrash.io/ycrash-agent-overhead-performance/) blog post.
+These metrics indicate that yc-360 Collector can safely run in production environments without causing noticeable overhead. For detailed insights, refer to the [yc-360 Collector Overhead Performance](https://blog.ycrash.io/ycrash-agent-overhead-performance/) blog post.
 </details>
 
 <details>
-  <summary><strong>3. Is it Safe to Run yc-360 Script in Production Environments?</strong></summary></br>
+  <summary><strong>3. Is it Safe to Run yc-360 Collector in Production Environments?</strong></summary></br>
 
-Absolutely. The yc-360 script is a non-intrusive, script. It doesn’t modify any application or system configuration. It only reads and collects diagnostics and is safe to run even in high-availability production environments.
+Absolutely. The yc-360 Collector is a non-intrusive, Collector. It doesn’t modify any application or system configuration. It only reads and collects diagnostics and is safe to run even in high-availability production environments.
 </details>
 
 <details>
-  <summary><strong>4. Can yc-360 Script be executed in containerized environments like Docker, Kubernetes, or OpenShift?</strong></summary></br>
+  <summary><strong>4. Can yc-360 Collector be executed in containerized environments like Docker, Kubernetes, or OpenShift?</strong></summary></br>
 
-Yes, yc-360 script is designed to work seamlessly across all major environments — including bare-metal servers, virtual machines, Docker containers, Kubernetes, and OpenShift. You can execute the script directly inside your containers or use it as part of a sidecar or init container to collect diagnostic data. For detailed guidance on each supported environments, visit [https://docs.ycrash.io/yc-360/environment/introduction.html](https://docs.ycrash.io/yc-360/environment/introduction.html)
+Yes, yc-360 Collector is designed to work seamlessly across all major environments — including bare-metal servers, virtual machines, Docker containers, Kubernetes, and OpenShift. You can execute the script directly inside your containers or use it as part of a sidecar or init container to collect diagnostic data. For detailed guidance on each supported environments, visit [https://docs.ycrash.io/yc-360/environment/introduction.html](https://docs.ycrash.io/yc-360/environment/introduction.html)
 </details>
 
 <details>
   <summary><strong>5. What if I don’t have Direct Access to the Production Environment?</strong></summary></br>
 
-That’s exactly what yc-360 script is built for. You can send the script to your customer or operations team and ask them to run it on your behalf. It generates a ZIP file with all the artifacts, which they can send back to you for analysis.
+That’s exactly what yc-360 Collector is built for. You can send the script to your customer or operations team and ask them to run it on your behalf. It generates a ZIP file with all the artifacts, which they can send back to you for analysis.
 </details>
 
 <details>
   <summary><strong>6. How Much Time Does it Take to Run?</strong></summary></br>
 
-In most environments, yc-360 script completes execution in under 30 seconds. However, collecting heap dumps may take longer depending on the heap size and system performance.
+In most environments, yc-360 Collector completes execution in under 30 seconds. However, collecting heap dumps may take longer depending on the heap size and system performance.
 </details>
 
 <details>
-  <summary><strong>7. What Kind of Issues Can yc-360 Script Help Troubleshoot?</strong></summary></br>
+  <summary><strong>7. What Kind of Issues Can yc-360 Collector Help Troubleshoot?</strong></summary></br>
 
-The yc-360 script is effective in diagnosing memory leaks, GC pauses, CPU spikes, thread contention, application freezes, disk pressure, network latency, backend slowness, and more. It provides a 360° snapshot of your application and environment at the time of the issue.
+The yc-360 Collector is effective in diagnosing memory leaks, GC pauses, CPU spikes, thread contention, application freezes, disk pressure, network latency, backend slowness, and more. It provides a 360° snapshot of your application and environment at the time of the issue.
 </details>
 
 <details>
-  <summary><strong>8. Where can I analyze the artifacts generated by the yc-360 script?</strong></summary></br>
+  <summary><strong>8. Where can I analyze the artifacts generated by the yc-360 Collector?</strong></summary></br>
 
 You have two options:
 
@@ -401,30 +401,30 @@ For more details, refer to the [Bundle Upload](https://docs.ycrash.io/ycrash-fea
 </details>
 
 <details>
-  <summary><strong>9. How do I Schedule yc-360 Script to Run Periodically?</strong></summary></br>
+  <summary><strong>9. How do I Schedule yc-360 Collector to Run Periodically?</strong></summary></br>
 
 You can schedule the script using cron (Linux/macOS), Task Scheduler (Windows), or Kubernetes CronJobs (in container environments). Just ensure the appropriate execution permission is set for the yc-360 script and Read/Write permissions for the output directory.
 </details>
 
 <details>
-  <summary><strong>10. Is yc-360 Script Customizable?</strong></summary></br>
+  <summary><strong>10. Is yc-360 Collector Customizable?</strong></summary></br>
 
-Yes. The yc-360 script is designed as a modular shell script. You can clone the repository and customize individual collection commands or add/remove specific artifacts based on your organization’s requirements.
+Yes. The yc-360 Collector is designed as a modular shell script. You can clone the repository and customize individual collection commands or add/remove specific artifacts based on your organization’s requirements.
 </details>
 
 <details>
-  <summary><strong>11. Is Support Available for yc-360 Script?</strong></summary></br>
+  <summary><strong>11. Is Support Available for yc-360 Collector?</strong></summary></br>
 
 For community support, please use the [GitHub Issues page](https://github.com/ycrash/yc-data-script/issues). For enterprise-grade support and integration assistance, visit [yCrash.io](https://ycrash.io/).
 </details>
 
 <details>
-  <summary><strong>12. How to Build the yc-360-script?</strong></summary></br>
+  <summary><strong>12. How to Build the yc-360-Collector?</strong></summary></br>
 
-Please refer to any one of the following links if you want to build the yc-360-script in that corresponding operating system:
+Please refer to any one of the following links if you want to build the yc-360-Collector in that corresponding operating system:
 
-1. Build yc-360-script in [Linux](/docs/build/build_yc_360_script_linux.md)
-2. Build yc-360-script in [MacOS](/docs/build/build_yc_360_script_macos.md)
-3. Build yc-360-script in [Windows](/docs/build/build_yc_360_script_windows.md)
+1. Build yc-360-Collector in [Linux](/docs/build/build_yc_360_script_linux.md)
+2. Build yc-360-Collector in [MacOS](/docs/build/build_yc_360_script_macos.md)
+3. Build yc-360-Collector in [Windows](/docs/build/build_yc_360_script_windows.md)
 
 </details>
