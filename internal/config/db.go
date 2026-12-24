@@ -57,15 +57,31 @@ func decodeConfigFile(path string, doc *yaml.Node, c *Config) error {
 	return nil
 }
 
-// decodeDB reads options.db: into o.Postgres or o.MySQL, after refusing the keys a
-// database was once written under, which decoding alone would drop without a word.
-func (o *Options) decodeDB(doc *yaml.Node) error {
-	root := doc
+// documentOptions returns a -c document's top-level mapping and its options: value, nil
+// when it has none.
+func documentOptions(doc *yaml.Node) (root, options *yaml.Node) {
+	root = doc
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
 		root = doc.Content[0]
 	}
 
-	_, options := mappingEntry(root, "options")
+	_, options = mappingEntry(root, "options")
+
+	return root, options
+}
+
+// hasDBBlock reports whether a -c document has a db: block under options:.
+func hasDBBlock(doc *yaml.Node) bool {
+	_, options := documentOptions(doc)
+	key, _ := mappingEntry(options, dbKey)
+
+	return key != nil
+}
+
+// decodeDB reads options.db: into o.Postgres or o.MySQL, after refusing the keys a
+// database was once written under, which decoding alone would drop without a word.
+func (o *Options) decodeDB(doc *yaml.Node) error {
+	root, options := documentOptions(doc)
 
 	if err := refuseDatabaseKeys(root, options); err != nil {
 		return err

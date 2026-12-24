@@ -415,7 +415,6 @@ The block is the one a one-shot capture reads, and it is checked the same way,
 
 ```yaml
 options:
-  m3Frequency: 1m
   db:
     - id: orders-primary
       engine: postgres
@@ -431,10 +430,11 @@ options:
 ./yc -c db.yaml -m3 -s <server> -k <key>
 ```
 
-**Set `m3Frequency: 1m` in the file.** It is the period between samples: the
-first cycle starts at the next whole second after the agent starts, and each
-later one a whole number of periods after it, however long the cycle before
-took. The default, `3m`, is the one application monitoring uses, where the agent
+**The agent takes a sample every minute.** To change that, set `m3Frequency`
+under `options:`; with a `db:` target its default is `1m`. It is the period
+between samples: the first cycle starts at the next whole second after the agent
+starts, and each later one a whole number of periods after it, however long the
+cycle before took. Application monitoring keeps its own default, `3m`, and
 instead waits `m3Frequency` after each cycle ends. With a `db:` target the value
 must be at least `40s` and a whole number of seconds; any other is refused at
 startup:

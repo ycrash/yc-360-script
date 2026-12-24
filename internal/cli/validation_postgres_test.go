@@ -452,6 +452,13 @@ func testShortOrFractionalM3Frequency(t *testing.T, setTarget func(cfg *config.C
 	assert.Contains(t, invalidArgReason, "at least 40s")
 	assert.Contains(t, invalidArgReason, "m3Frequency: 1m")
 
+	config.GlobalConfig = monitoring(0)
+	invalidArgReason = ""
+
+	assert.Equal(t, ErrInvalidArgumentCantContinue, validate())
+	assert.Contains(t, invalidArgReason, "0s is too short an m3Frequency for database monitoring")
+	assert.NotContains(t, invalidArgReason, "3m", "3m is the default of application monitoring only")
+
 	config.GlobalConfig = monitoring(40 * time.Second)
 	assert.NoError(t, validate(), "database monitoring accepts 40s, the shortest period it allows")
 

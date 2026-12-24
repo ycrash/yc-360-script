@@ -84,6 +84,11 @@ const (
 	// a read still running late in a cycle, which may take 10s, ends before the next cycle starts.
 	MinDatabaseM3Frequency = 40 * time.Second
 
+	// DefaultDatabaseM3Frequency is m3Frequency with a db: target when neither the file nor
+	// the command line sets it: the shortest whole minute that fits a cycle on the
+	// database's host, where top alone takes 40s.
+	DefaultDatabaseM3Frequency = time.Minute
+
 	// ExplainLogged captures only plans the server logged; nothing is submitted.
 	ExplainLogged = "logged"
 

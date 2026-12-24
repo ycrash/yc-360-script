@@ -149,7 +149,7 @@ func TestM3SamplesSayWhyTheServerRefusedTheAgent(t *testing.T) {
 	}
 }
 
-func TestM3RunsEveryThreeMinutesWithoutAnM3Frequency(t *testing.T) {
+func TestM3RunsEveryMinuteWithoutAnM3Frequency(t *testing.T) {
 	t.Parallel()
 
 	dir := harness.TestDir(t)
@@ -168,7 +168,7 @@ func TestM3RunsEveryThreeMinutesWithoutAnM3Frequency(t *testing.T) {
 
 	body := harness.RequestBody(t, sent[0])
 	assert.Equal(t, "complete", harness.SampleStatus(body), "the sample's status")
-	assert.Regexp(t, `(?m)^# engine=mysql source=my_m3 .* status=started .* interval=180s `, body, "the sample's opening line")
+	assert.Regexp(t, `(?m)^# engine=mysql source=my_m3 .* status=started .* interval=60s `, body, "the sample's opening line")
 	assert.Zero(t, res.ExitCode, "yc's exit code")
 	assertConsoleClean(t, res.Console)
 	harness.RequireEveryRequest(t, srv, 200)

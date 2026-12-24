@@ -236,7 +236,6 @@ checked the same way, `captureDuration` included, so one file serves both:
 
 ```yaml
 options:
-  m3Frequency: 1m
   db:
     - id: orders-primary
       engine: mysql
@@ -251,15 +250,15 @@ options:
 ./yc -c db.yaml -m3 -s <server> -k <key>
 ```
 
-**Set `m3Frequency: 1m` in the file.** With a `db:` target the value must be at
-least `40s` and a whole number of seconds; any other is refused at startup. The
-cycles run on a fixed clock, a cycle still running at the next one's time skips
-it, no read starts after the cycle's deadline, and stopping the agent sends the
-sample in progress, all as for PostgreSQL (see `postgres-capture.md`,
-*Monitoring a database with `-m3`*). So do the connection held from cycle to
-cycle, with the line that says when a cycle connects again after refused ones,
-the health check on a new connection every cycle, and the same-host answer that
-holds through an outage. A `SELECT` is limited to 5 seconds on the
+**The agent takes a sample every minute.** To change that, set `m3Frequency`
+under `options:`: at least `40s` and a whole number of seconds; any other value
+is refused at startup. The cycles run on a fixed clock, a cycle still running at
+the next one's time skips it, no read starts after the cycle's deadline, and
+stopping the agent sends the sample in progress, all as for PostgreSQL (see
+`postgres-capture.md`, *Monitoring a database with `-m3`*). So do the connection
+held from cycle to cycle, with the line that says when a cycle connects again
+after refused ones, the health check on a new connection every cycle, and the
+same-host answer that holds through an outage. A `SELECT` is limited to 5 seconds on the
 server (`max_execution_time`, which MySQL applies to `SELECT` only) and every
 statement to 10 on the agent's side; a `SHOW` past the agent's 10 seconds closes
 the held connection, so `SHOW REPLICA STATUS` is the cycle's last read of the

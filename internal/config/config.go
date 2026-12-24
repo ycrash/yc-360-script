@@ -46,7 +46,7 @@ type Options struct {
 	CACertPath string `yaml:"caCertPath" usage:"The CA Cert Path"`
 
 	M3                   bool          `arg:"m3" usage:"Run in m3 mode, default is false"`
-	M3Frequency          Duration      `yaml:"m3Frequency" usage:"Frequency of m3 mode, default is 3 minutes"`
+	M3Frequency          Duration      `yaml:"m3Frequency" usage:"Frequency of m3 mode, default is 3 minutes, or 1 minute with a db: target in the configuration file"`
 	ProcessTokens        ProcessTokens `yaml:"processTokens" usage:"Process tokens of m3 mode"`
 	ExcludeProcessTokens ProcessTokens `yaml:"excludeTokens" usage:"Process exclude tokens of m3 mode"`
 
@@ -400,11 +400,24 @@ func ParseFlags(args []string) error {
 		return wrapConfigDecodeError(GlobalConfig.ConfigPath, err)
 	}
 
+	// Set before the file is decoded, so that an m3Frequency the file sets replaces it.
+	if hasDBBlock(&doc) && !flagPassed(flagSet, "m3Frequency") {
+		GlobalConfig.M3Frequency = Duration(DefaultDatabaseM3Frequency)
+	}
+
 	if err = decodeConfigFile(GlobalConfig.ConfigPath, &doc, &GlobalConfig); err != nil {
 		return err
 	}
 
 	return copyFlagsValue(&GlobalConfig.Options, result)
+}
+
+// flagPassed reports whether the command line set the flag name.
+func flagPassed(flagSet *flag.FlagSet, name string) bool {
+	passed := false
+	flagSet.Visit(func(f *flag.Flag) { passed = passed || f.Name == name })
+
+	return passed
 }
 
 func copyFlagsValue(dst interface{}, src map[int]interface{}) (err error) {
@@ -582,6 +595,9 @@ var sensitiveFlags = map[string]bool{
 // "<name>: <value> (default|set)".
 func EffectiveFlags() string {
 	defCfg := defaultConfig().Options
+	if GlobalConfig.DBTargetConfigured() {
+		defCfg.M3Frequency = Duration(DefaultDatabaseM3Frequency)
+	}
 	curElem := reflect.ValueOf(&GlobalConfig.Options).Elem()
 	defElem := reflect.ValueOf(&defCfg).Elem()
 	typ := curElem.Type()
