@@ -52,7 +52,7 @@ func NewSampler(t Target, opts SamplerOptions) *Sampler {
 // newSampler is NewSampler with connect and inspect replaced, for tests. A cycle also
 // runs currentDatabaseSQL, sameHostFactsSQL, m3ExtensionSQL, logSettingsSQL and the
 // pg_current_logfile calls on the held connection, and the health check runs
-// healthCheckSQL on connections of its own.
+// healthCheckSQL on a connection of its own.
 func newSampler(t Target, opts SamplerOptions, connect connectFunc,
 	inspect func(updateProcessTitle string) processInspector,
 ) *Sampler {

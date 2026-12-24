@@ -90,10 +90,12 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 	// is refused, and the sample records why.
 	for _, sample := range samples(srv)[full : full+2] {
 		body := harness.RequestBody(t, sample)
+		check := harness.Block(body, "health_check")
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
 		assert.Regexp(t, `(?m)^1,.*,too_many_connections,`+regexp.QuoteMeta("FATAL: remaining connection slots are "+
-			"reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)"), harness.Block(body, "health_check"),
+			"reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)"), check,
 			"sample %d's health check records the refusal", sample.Seq)
+		assert.Contains(t, check, " rows=1 ", "sample %d's health check is not retried", sample.Seq)
 	}
 
 	harness.RequireEveryRequest(t, srv, 200)

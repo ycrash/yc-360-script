@@ -154,7 +154,7 @@ func TestSamplerLastKnownKeepsTheAnswerMeasuredBeforeAnOutage(t *testing.T) {
 	conn.lost = true
 	_, refused := refusedForWantOfASlot(context.Background(), testTarget())
 	sampler.Monitor.NewCaptureID = func() string { return outageCaptureID }
-	attemptTo(sampler, &testAttempts{refusals: []error{refused, refused, refused}})
+	attemptTo(sampler, &testAttempts{refusals: []error{refused}})
 
 	result, _ := sampleCycle(t, sampler, 1, 0)
 	require.Equal(t, StatusConnectFailed, result.Status)

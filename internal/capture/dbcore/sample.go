@@ -56,7 +56,7 @@ type ConditionalReadBlock[Q, E any] interface {
 }
 
 // BackgroundBlock is a block with work that runs concurrently with the reads, such as
-// the health check's connections of its own. The sampler starts the work as the cycle
+// the health check's connection of its own. The sampler starts the work as the cycle
 // starts, before the held connection is opened. Read, called in block order, does not
 // wait for it; the sampler calls Finish once every block has been read, also for a block left
 // out of the file, so that no cycle's work outlives it.

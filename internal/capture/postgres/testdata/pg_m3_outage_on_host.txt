@@ -29,11 +29,9 @@ deep_capture_started,
 # capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=text db=orders_db dbid=
 # sample_id=1 source=log_error_lines start_ts= end_ts= duration_ms= status=OK rows=0 truncated=false scope=cluster reason=unresolved log_access=none bytes=0 ts=2026-11-16T09:13:00.000Z
 # capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
-# sample_id=1 source=health_check start_ts=2026-11-16T09:13:00.000Z end_ts=2026-11-16T09:13:28.012Z duration_ms=28012 status=OK rows=3 truncated=false scope=cluster attempts_made=3 attempts_not_made=0 monitoring_user_sessions= monitoring_user_limit= ts=2026-11-16T09:13:00.000Z
+# sample_id=1 source=health_check start_ts=2026-11-16T09:13:00.000Z end_ts=2026-11-16T09:13:00.004Z duration_ms=4 status=OK rows=1 truncated=false scope=cluster attempts_made=1 attempts_not_made=0 monitoring_user_sessions= monitoring_user_limit= ts=2026-11-16T09:13:00.000Z
 attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error
 1,2026-11-16T09:13:00.000Z,4.1,,too_many_connections,"FATAL: too many connections for role ""ycrash_monitor"" (SQLSTATE 53300)",
-2,2026-11-16T09:13:14.004Z,4.1,,too_many_connections,"FATAL: too many connections for role ""ycrash_monitor"" (SQLSTATE 53300)",
-3,2026-11-16T09:13:28.008Z,4.1,,too_many_connections,"FATAL: too many connections for role ""ycrash_monitor"" (SQLSTATE 53300)",
 # capture_id=9d1c7e20-55aa-4f0b-8c3e-2b7f6a1d4e88 target_id=orders-primary engine=postgres engine_version= v=1 format=csv db=orders_db dbid=
 # sample_id=1 source=host_volumes start_ts= end_ts= duration_ms= status=OK rows=2 truncated=false scope=cluster ts=2026-11-16T09:13:00.000Z
 directory,path,used_bytes,total_bytes,error

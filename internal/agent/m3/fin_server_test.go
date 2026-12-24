@@ -14,10 +14,7 @@ import (
 	"time"
 
 	"yc-agent/internal/agent/common"
-	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/executils"
-	"yc-agent/internal/capture/mysql"
-	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/config"
 	"yc-agent/internal/fakeserver"
 
@@ -143,55 +140,14 @@ func runForEachEngine(t *testing.T, test func(t *testing.T, e engineCase)) {
 	}
 }
 
-// healthCheckBlock returns the health check among blocks, failing the test where there
-// is none.
-func healthCheckBlock[Q, E any](t *testing.T, blocks []dbcore.SampleBlock[Q, E]) *dbcore.HealthCheckBlock[Q, E] {
-	t.Helper()
-
-	for _, block := range blocks {
-		if check, ok := block.(*dbcore.HealthCheckBlock[Q, E]); ok {
-			return check
-		}
-	}
-
-	t.Fatal("no health check among the sampler's blocks")
-
-	return nil
-}
-
-// setHealthCheckWait replaces the health check's wait before each retry in app's
-// sampler with after.
-func setHealthCheckWait(t *testing.T, app *M3App, after func(time.Duration) <-chan time.Time) {
-	t.Helper()
-
-	switch sampler := app.database.sampler.(type) {
-	case *postgres.Sampler:
-		healthCheckBlock(t, sampler.Blocks).After = after
-
-	case *mysql.Sampler:
-		healthCheckBlock(t, sampler.Blocks).After = after
-
-	default:
-		t.Fatalf("no health check in a %T", sampler)
-	}
-}
-
-// newDatabaseApp returns the M3 app for the configured database, whose health check
-// retries at once (three refusals would otherwise take 28 seconds); the test waits at
-// its end for any full capture the app started.
+// newDatabaseApp returns the M3 app for the configured database; the test waits at its
+// end for any full capture the app started.
 func newDatabaseApp(t *testing.T) *M3App {
 	t.Helper()
 
 	app := NewM3App()
 	require.NotNil(t, app.database)
 	t.Cleanup(func() { waitForFullCaptureToEnd(t, app.database) })
-
-	setHealthCheckWait(t, app, func(time.Duration) <-chan time.Time {
-		waited := make(chan time.Time, 1)
-		waited <- time.Now()
-
-		return waited
-	})
 
 	return app
 }

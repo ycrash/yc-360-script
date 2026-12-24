@@ -676,54 +676,6 @@ func TestDatabaseTakesNoSampleOnceStopped(t *testing.T) {
 	assert.Empty(t, srv.Requests())
 }
 
-func TestAnM3CycleStoppedWhileItsHealthCheckWaitsToRetrySendsItsSampleAtOnce(t *testing.T) {
-	runForEachEngine(t, testCycleStoppedWhileItsHealthCheckWaitsToRetry)
-}
-
-func testCycleStoppedWhileItsHealthCheckWaitsToRetry(t *testing.T, e engineCase) {
-	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID, Secrets: []string{cyclePassword}})
-	e.monitor(t, srv)
-	config.GlobalConfig.DeferDelete = true
-
-	app := NewM3App()
-	retrying := make(chan struct{}, 1)
-
-	setHealthCheckWait(t, app, func(d time.Duration) <-chan time.Time {
-		if d > time.Second {
-			select {
-			case retrying <- struct{}{}:
-			default:
-			}
-		}
-
-		return time.After(d)
-	})
-
-	cycle := make(chan error, 1)
-
-	go func() { cycle <- app.RunSingle() }()
-
-	waitFor(t, retrying)
-
-	stopped := time.Now()
-	app.Shutdown()
-
-	assert.Less(t, time.Since(stopped), 5*time.Second, "the 14-second wait ends with the stop")
-	assert.Empty(t, cycleDirectories(t), "the cycle's directory is removed before Shutdown returns")
-	require.NoError(t, waitFor(t, cycle))
-
-	requests := srv.Requests()
-	require.Len(t, requests, 1, "the sample, and no closing call")
-	assert.Equal(t, e.dataType, requests[0].DT)
-
-	body, err := requests[0].Body()
-	require.NoError(t, err)
-	assert.Contains(t, string(body), " attempts_made=1 attempts_not_made=0 ",
-		"the attempts the stop kept from starting are not counted")
-	assert.Contains(t, string(body), " status=connect_failed ", "the refusal came first")
-	assert.Empty(t, srv.Violations())
-}
-
 func TestRunLoopOfAStoppedDatabaseInstallationRunsNoCycle(t *testing.T) {
 	srv := fakeserver.Start(t, fakeserver.Options{TargetID: cycleTargetID})
 	monitorUnreachablePostgres(t, srv)

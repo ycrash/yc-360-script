@@ -741,24 +741,23 @@ The goldens:
   `agent_cpu_pct` say whether the agent's own machine was busy.
   No full capture the server asked for is running: `deep_capture_running=false`,
   with `deep_capture_started` empty; while one runs beside the cycles, `true`
-  and the time it started. `health_check` has one row per attempt of the
+  and the time it started. `health_check` has one row for the
   cycle's health check: a connection of its own, opened from the cycle's
   start beside the reads (once the cycle's own connection has signed in or
-  been refused, at most a second after the start), running `SELECT 1`. A row
+  been refused, at most a second after the start), running `SELECT 1`. The row
   says when the attempt
   started, `connect_ms`, `query_ms` (empty where it did not connect), and
   what failed: `connect_error` as the closing line writes it, with
   `connect_message` beside `too_many_connections`, or `query_error`. Here
-  the server refused all three attempts, each 14 seconds after the one before
-  it ended. The sample line counts them in `attempts_made=` and, for the ones
-  the deadline did not let start, `attempts_not_made=`; its times are the
-  attempts', from the first one's start to the last one's end, or the
-  monitoring user's read's in a cycle that made none. It also carries
+  the server refused the attempt, which is not retried. The sample line says
+  `attempts_made=1`, or `0` with `attempts_not_made=1` where the deadline did
+  not let it start; its times are the attempt's, or the monitoring user's
+  read's in a cycle that made none. It also carries
   `monitoring_user_sessions=` and `monitoring_user_limit=`, read over the held
-  connection and empty without one. The attempts run on a clock of their own
-  in the tests, so the closing line's `ts=` comes before the last attempt's
+  connection and empty without one. The attempt runs on a clock of its own
+  in the tests, so the closing line's `ts=` can come before the attempt's
   end here, which it never does in a real cycle: the file closes when the
-  reads and the attempts have both ended. `log_error_lines`, in every sample,
+  reads and the attempt have both ended. `log_error_lines`, in every sample,
   is the server log's new lines at `ERROR`, `FATAL` and `PANIC` (`format=text`;
   see `pg_m3_log_stderr.txt`). It finds the log through the settings it reads
   over the held connection; with none read yet in the process, as here, it says
@@ -778,9 +777,7 @@ The goldens:
   `pg_stat_activity_by_application`, `pg_stat_replication`,
   `pg_replication_slots`, `pg_ls_waldir`, `pg_stat_statements_info` and
   `pg_stat_statements`. `health_check` sits among them, where the monitoring
-  user's read runs; its one attempt connected and answered, so the attempts
-  that would follow a failure are not needed and not counted
-  (`attempts_not_made=0`).
+  user's read runs; its attempt connected and answered.
   Values are written as the full capture writes them; a numeric, such as an
   age in seconds or `lag_bytes`, as its exact decimal value, without the
   trailing zeros of the server's own text (`0`, not `0.000000`). An

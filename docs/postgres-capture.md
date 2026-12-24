@@ -542,13 +542,9 @@ the held connection, the first or one after it was lost or refused, it first
 waits for that connection to sign in or be refused, until at most a second
 after the cycle's start: two sign-ins at the same moment to a server one slot
 from its limit are often both refused, and the held connection is the one that
-keeps the reads going. When an attempt fails, the next starts 14 seconds after
-it ended, up to three attempts, and none starts in the 5 seconds before the
-cycle's deadline: at `1m` the third starts by 39 seconds, at `40s` there is no
-room for a third. At `58s` the wait costs the third when the host does not
-answer: the cycle's sign-in and each attempt then run to their 5-second limit,
-and two attempts are made. The sample's `health_check`
-block has a row per attempt, with how long the connection and the statement
+keeps the reads going. A failed health check is not retried: the next cycle
+makes its own, so a single failure may be a problem that lasted only a moment.
+The sample's `health_check` block says how long the connection and the statement
 took and what failed; a refusal for want of a slot comes with the server's own
 message, which says whose limit was reached. A failed health check does not
 change how the cycle closes, and the sample is sent once the reads and the

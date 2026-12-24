@@ -1151,16 +1151,19 @@ func TestSamplerCycleWhoseHealthCheckFailedIsStillComplete(t *testing.T) {
 	server := newAttemptServer()
 	server.clock.step = 0
 	server.connect = 2 * time.Millisecond
-	server.dialErrs = []error{errors.New("too many"), errors.New("too many"), errors.New("too many")}
+	server.dialErr = errors.New("too many")
+
+	check := healthCheckOn(server)
+	check.After = neverPasses
 
 	sampler := newTestSampler(newTestMonitor(), readBlock("counters"))
-	sampler.Blocks = append(sampler.Blocks, healthCheckOn(server))
+	sampler.Blocks = append(sampler.Blocks, check)
 
 	result, file := sample(t, sampler, cycleStart(1), 0)
 
 	assert.Equal(t, StatusComplete, result.Status, "the held connection's reads ran")
-	assert.Contains(t, file, " source=health_check start_ts=2026-10-27T09:01:00.000Z end_ts=2026-10-27T09:01:28.006Z "+
-		"duration_ms=28006 status=OK rows=3 truncated=false scope=cluster attempts_made=3 attempts_not_made=0 "+
+	assert.Contains(t, file, " source=health_check start_ts=2026-10-27T09:01:00.000Z end_ts=2026-10-27T09:01:00.002Z "+
+		"duration_ms=2 status=OK rows=1 truncated=false scope=cluster attempts_made=1 attempts_not_made=0 "+
 		"monitoring_user_sessions=2 monitoring_user_limit=6 ts=2026-10-27T09:01:00.000Z\n"+
 		"attempt,start_ts,connect_ms,query_ms,connect_error,connect_message,query_error\n"+
 		"1,2026-10-27T09:01:00.000Z,2.0,,token:too many,message:too many,\n")

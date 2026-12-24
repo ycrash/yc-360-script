@@ -95,6 +95,7 @@ func TestM3ContinuesWhenTheServerHasNoFreeConnection(t *testing.T) {
 		assert.Equal(t, "complete", harness.SampleStatus(body), "sample %d's status", sample.Seq)
 		assert.Regexp(t, `(?m)^1,[^,]*,[^,]*,,too_many_connections,Error 1040 \(08004\): Too many connections,$`, check,
 			"sample %d's health check records the refusal", sample.Seq)
+		assert.Contains(t, check, " rows=1 ", "sample %d's health check is not retried", sample.Seq)
 	}
 
 	harness.RequireEveryRequest(t, srv, 200)

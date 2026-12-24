@@ -638,7 +638,7 @@ order - and compares each file with its golden. No server is needed.
   and still writes the blocks that need no connection: the target as
   configured (`my_metadata_target`, twelve rows, without the full capture's
   `explain_mode` and `explain_literals`), the `agent` block, here `unknown`
-  with `no_connection`, and the health check's three refused attempts. Not
+  with `no_connection`, and the health check's refused attempt. Not
   replayed from a recording: `m3sample_test.go` writes it from a refused dial,
   and the matrix's `TestMatrixMonitorRefusedAtTheAccountsLimit` measured
   1226's message on all six servers.
@@ -649,7 +649,7 @@ order - and compares each file with its golden. No server is needed.
   nine rows; `my_metadata_server`'s fourteen keys from its three statements;
   each read under the requirements' column names and order,
   `threads_by_application` and the digest list with `rows_total=`; the
-  health check's one attempt, with the monitoring user's sessions and limit
+  health check's attempt, with the monitoring user's sessions and limit
   on its sample line, after the session counts; `replica_status` with no row
   and `replication_covered=async`; and
   `host_volumes`' data directory, cleaned of its last `/`, and the binary

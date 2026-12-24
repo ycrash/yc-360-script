@@ -190,14 +190,13 @@ func testSamplerWith(dial dialFunc, inspect processLister) *Sampler {
 	return sampler
 }
 
-// testAttempts answers a health check: each attempt takes the next refusal, or connects
+// testAttempts answers a health check: each cycle's attempt takes the next refusal, or connects
 // in 3.2ms and answers in 0.4ms, on a clock that starts at the cycle's scheduled start.
 type testAttempts struct {
 	refusals []error
 
-	now       time.Time
-	conns     []*fakeAttemptConn
-	attempted bool
+	now   time.Time
+	conns []*fakeAttemptConn
 }
 
 // fakeAttemptConn is an attempt's connection: it answers healthCheckSQL.
@@ -225,7 +224,6 @@ func (c *fakeAttemptConn) Close(context.Context) error {
 }
 
 func (a *testAttempts) dial(context.Context) (Querier, dbcore.Closer, error) {
-	a.attempted = true
 	a.now = a.now.Add(3200 * time.Microsecond)
 
 	if len(a.refusals) > 0 {
@@ -243,31 +241,18 @@ func (a *testAttempts) dial(context.Context) (Querier, dbcore.Closer, error) {
 
 func (a *testAttempts) clock(at time.Time) func() time.Time {
 	a.now = at
-	a.attempted = false
 
 	return func() time.Time { return a.now }
-}
-
-// after moves the clock on by d, except before a cycle's first attempt: that waits for
-// the cycle's own dial, which ends at once here, so its timer never fires.
-func (a *testAttempts) after(d time.Duration) <-chan time.Time {
-	if !a.attempted {
-		return nil
-	}
-
-	a.now = a.now.Add(d)
-
-	waited := make(chan time.Time, 1)
-	waited <- a.now
-
-	return waited
 }
 
 // attemptTo makes sampler's health check attempts go to attempts.
 func attemptTo(sampler *Sampler, attempts *testAttempts) {
 	for _, block := range sampler.Blocks {
 		if check, ok := block.(*dbcore.HealthCheckBlock[Querier, Facts]); ok {
-			check.Dial, check.Clock, check.After = attempts.dial, attempts.clock, attempts.after
+			check.Dial, check.Clock = attempts.dial, attempts.clock
+
+			// The wait for the cycle to dial never runs out: that dial ends at once here.
+			check.After = func(time.Duration) <-chan time.Time { return nil }
 		}
 	}
 }
@@ -310,7 +295,7 @@ func (oneRowBlock) Read(ctx context.Context, c MonitorCycle, body io.Writer) (db
 
 func TestSamplerRefusedForTooManyConnections(t *testing.T) {
 	sampler := testSamplerWith(refuseWith(tooManyConnections()), onTheDatabasesHost)
-	attemptTo(sampler, &testAttempts{refusals: []error{tooManyConnections(), tooManyConnections(), tooManyConnections()}})
+	attemptTo(sampler, &testAttempts{refusals: []error{tooManyConnections()}})
 
 	result, file := sampleOnce(t, sampler, testCycleStart)
 

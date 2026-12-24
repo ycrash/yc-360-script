@@ -257,18 +257,14 @@ func testSamplerOptions() SamplerOptions {
 	return SamplerOptions{Interval: time.Minute, YC360Version: "3.6.1", Runner: "runner-01"}
 }
 
-// testAttempts answers a sampler's health check in tests. Each attempt is refused
-// with the next of refusals, or connects and answers, on a clock of its own: it
-// starts at the cycle's scheduled start, a connect takes 4.1ms and the statement
-// 0.6ms, and a wait between attempts moves it on by the time waited. The wait before
-// a cycle's first attempt, for the cycle's own dial, never runs out: that dial ends
-// at once here.
+// testAttempts answers a sampler's health check in tests. Each cycle's attempt is
+// refused with the next of refusals, or connects and answers, on a clock of its own: it
+// starts at the cycle's scheduled start, a connect takes 4.1ms and the statement 0.6ms.
 type testAttempts struct {
 	refusals []error
 
-	now       time.Time
-	conns     []*fakeAttemptConn
-	attempted bool
+	now   time.Time
+	conns []*fakeAttemptConn
 }
 
 // fakeAttemptConn is an attempt's connection: it answers healthCheckSQL, or fails it
@@ -306,7 +302,6 @@ func (c *fakeAttemptConn) Close(context.Context) error {
 }
 
 func (a *testAttempts) dial(context.Context) (RowQuerier, dbcore.Closer, error) {
-	a.attempted = true
 	a.now = a.now.Add(4100 * time.Microsecond)
 
 	if len(a.refusals) > 0 {
@@ -324,29 +319,18 @@ func (a *testAttempts) dial(context.Context) (RowQuerier, dbcore.Closer, error) 
 
 func (a *testAttempts) clock(at time.Time) func() time.Time {
 	a.now = at
-	a.attempted = false
 
 	return func() time.Time { return a.now }
-}
-
-func (a *testAttempts) after(d time.Duration) <-chan time.Time {
-	if !a.attempted {
-		return nil
-	}
-
-	a.now = a.now.Add(d)
-
-	waited := make(chan time.Time, 1)
-	waited <- a.now
-
-	return waited
 }
 
 // attemptTo makes sampler's health check attempts go to attempts.
 func attemptTo(sampler *Sampler, attempts *testAttempts) {
 	for _, block := range sampler.Blocks {
 		if check, ok := block.(*dbcore.HealthCheckBlock[RowQuerier, Facts]); ok {
-			check.Dial, check.Clock, check.After = attempts.dial, attempts.clock, attempts.after
+			check.Dial, check.Clock = attempts.dial, attempts.clock
+
+			// The wait for the cycle to dial never runs out: that dial ends at once here.
+			check.After = func(time.Duration) <-chan time.Time { return nil }
 		}
 	}
 }
@@ -423,7 +407,7 @@ func TestSamplerRefusedForWantOfASlot(t *testing.T) {
 	_, refused := refusedForWantOfASlot(context.Background(), testTarget())
 
 	sampler := testSamplerWith(testSamplerOptions(), refusedForWantOfASlot, baseInspector())
-	attemptTo(sampler, &testAttempts{refusals: []error{refused, refused, refused}})
+	attemptTo(sampler, &testAttempts{refusals: []error{refused}})
 
 	result, file := sampleOnce(t, context.Background(), sampler)
 
@@ -928,7 +912,7 @@ func TestSamplerOnTheDatabasesHostThroughAnOutage(t *testing.T) {
 	conn.lost = true
 
 	sampler.Monitor.NewCaptureID = func() string { return outageCaptureID }
-	attemptTo(sampler, &testAttempts{refusals: []error{refused, refused, refused}})
+	attemptTo(sampler, &testAttempts{refusals: []error{refused}})
 
 	result, file := sampleCycle(t, sampler, 1, 0)
 

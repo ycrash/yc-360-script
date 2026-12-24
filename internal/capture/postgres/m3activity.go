@@ -171,7 +171,7 @@ const m3MonitoringUserSQL = `SELECT (SELECT count(*) FROM pg_catalog.pg_stat_act
        (SELECT rolconnlimit FROM pg_catalog.pg_roles
          WHERE rolname = current_user)                        AS monitoring_user_limit`
 
-// healthCheckSQL is the statement each health check attempt runs on its connection.
+// healthCheckSQL is the statement the health check's attempt runs on its connection.
 const healthCheckSQL = "SELECT 1"
 
 // m3HealthCheckBlock returns the sample's health_check block.
@@ -179,7 +179,7 @@ func m3HealthCheckBlock() *dbcore.HealthCheckBlock[RowQuerier, Facts] {
 	return &dbcore.HealthCheckBlock[RowQuerier, Facts]{Ping: ping, ReadMonitoringUser: readMonitoringUser}
 }
 
-// ping runs healthCheckSQL on a health check attempt's connection.
+// ping runs healthCheckSQL on the health check attempt's connection.
 func ping(ctx context.Context, q RowQuerier) error {
 	stmtCtx, cancel := statementContext(ctx)
 	defer cancel()
