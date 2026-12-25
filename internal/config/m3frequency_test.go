@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -51,6 +52,25 @@ func TestM3FrequencyDefault(t *testing.T) {
 
 			assert.Equal(t, tc.want, GlobalConfig.M3Frequency.Duration())
 			assert.Contains(t, EffectiveFlags(), tc.listed)
+		})
+	}
+}
+
+func TestUsageNamesBothM3FrequencyDefaults(t *testing.T) {
+	// The current value is the flag's default when the usage is printed after a mistake.
+	for _, current := range []time.Duration{3 * time.Minute, time.Minute, 40 * time.Second, 0} {
+		t.Run(current.String(), func(t *testing.T) {
+			withCleanGlobalConfig(t)
+			GlobalConfig.M3Frequency = Duration(current)
+
+			flagSet, _ := registerFlags("yc")
+			var usage bytes.Buffer
+			flagSet.SetOutput(&usage)
+			flagSet.Usage()
+
+			assert.Contains(t, usage.String(),
+				"default is 3 minutes, or 1 minute with a db: target in the configuration file\n")
+			assert.Equal(t, current, GlobalConfig.M3Frequency.Duration(), "the value itself is kept")
 		})
 	}
 }

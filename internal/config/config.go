@@ -573,6 +573,9 @@ func registerFlags(flagSetName string) (*flag.FlagSet, map[int]interface{}) {
 	// secrets such as the -k API key. Redact them just before printing.
 	flagSet.Usage = func() {
 		RedactUsageDefaults(flagSet)
+		// m3Frequency's text names both its defaults. The flag package adds no
+		// "(default ...)" of its own after a flag whose default is the zero value.
+		flagSet.Lookup("m3Frequency").DefValue = Duration(0).String()
 		fmt.Fprintf(flagSet.Output(), "Usage of %s:\n", flagSet.Name())
 		flagSet.PrintDefaults()
 	}
