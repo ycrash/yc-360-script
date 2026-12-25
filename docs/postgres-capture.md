@@ -475,11 +475,11 @@ says `status=deadline_exceeded` and names the reads that did not start in
 answering slowly, and a longer `m3Frequency` gives the reads more time.
 
 **Stopping the agent sends the sample in progress.** On Ctrl-C or `SIGTERM`, a
-cycle taking its sample starts no further read of the database and no further
-health check attempt. A read or attempt already running is not stopped: it
-ends within its own time limit, as at the deadline. A cycle still connecting
-finishes connecting, and the check of which machine runs the database still
-runs. The sample is then sent as it stands: its last line says
+cycle taking its sample starts no further read of the database, and no health
+check if it has not started one. A read or health check already running is not
+stopped: it ends within its own time limit, as at the deadline. A cycle still
+connecting finishes connecting, and the check of which machine runs the database
+still runs. The sample is then sent as it stands: its last line says
 `status=cancelled` and names the reads that did not start in
 `blocks_not_read=`, empty when every read had run. Where the deadline had also
 passed when a read was kept from starting, it says `status=deadline_exceeded`
