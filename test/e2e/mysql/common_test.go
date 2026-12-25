@@ -257,7 +257,12 @@ func (d *database) replaceTemporaryRootPassword(t *testing.T) string {
 	var temporary string
 
 	harness.WaitUntil(t, 4*time.Minute, "the temporary password in the error log", func() bool {
-		out, _ := d.container.TryExec("sed", "-n", "s/.*A temporary password is generated for root@localhost: //p", errorLog)
+		out, err := d.container.TryExec("sed", "-n", "s/.*A temporary password is generated for root@localhost: //p", errorLog)
+		if err != nil {
+			// The server has not made its log yet, and out is sed's error.
+			return false
+		}
+
 		temporary, _, _ = strings.Cut(strings.TrimSpace(out), "\n")
 
 		return temporary != ""
