@@ -54,8 +54,9 @@ var stableSlotColumns = []string{
 	"two_phase",
 }
 
-// Columns pg_replication_slots gained after 14 (16/17/18). Read via to_jsonb
-// since a bare SELECT would raise 42703 on servers that lack them.
+// Columns pg_replication_slots gained after 14 (16 to 19), ordered by the version that
+// added each, so a new one goes last and the columns before it keep their positions.
+// Read via to_jsonb since a bare SELECT would raise 42703 on servers that lack them.
 var optionalSlotColumns = []struct {
 	name string
 	expr string
@@ -66,6 +67,7 @@ var optionalSlotColumns = []struct {
 	{"invalidation_reason", `to_jsonb(s) ->> 'invalidation_reason'`},
 	{"synced", `(to_jsonb(s) ->> 'synced')::boolean`},
 	{"two_phase_at", `to_jsonb(s) ->> 'two_phase_at'`},
+	{"slotsync_skip_reason", `to_jsonb(s) ->> 'slotsync_skip_reason'`},
 }
 
 func optionalSlotColumnNames() []string {
@@ -89,7 +91,7 @@ var slotColumns = func() []string {
 		stableSlotColumns[after:], optionalSlotColumnNames())
 }()
 
-// Column-identical on PG 14-18. usesysid casts to text since pgx can't scan oid into
+// Column-identical on PG 14-19. usesysid casts to text since pgx can't scan oid into
 // *int32 mid-scan; client_addr uses host() to avoid /32 CIDR rendering. Ordered by pid, never a lag column, uncapped since max_wal_senders bounds it.
 const sendersSQL = `SELECT pid,
        usesysid::text,
@@ -114,10 +116,14 @@ const sendersSQL = `SELECT pid,
 FROM pg_catalog.pg_stat_replication
 ORDER BY pid`
 
-// Shared by every version; casts datoid, xmin, catalog_xmin and the two LSN
-// columns to text for sendersSQL's pgx scan-plan reason. pg_current_wal_lsn()
-// raises during recovery and would cost the whole statement, so a standby measures
-// retained_bytes against the WAL it has received. numeric, so cast to text too.
+// walPositionSQL is the server's WAL position. A standby cannot call pg_current_wal_lsn(),
+// and the WAL it has received is behind what it replayed after a restart, so it takes the greater.
+const walPositionSQL = `CASE WHEN pg_is_in_recovery()
+                            THEN greatest(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())
+                            ELSE pg_current_wal_lsn() END`
+
+// Shared by every version; casts datoid, xmin, catalog_xmin, the two LSN columns and
+// pg_wal_lsn_diff's numeric to text for sendersSQL's pgx scan-plan reason.
 const stableSlotsSelect = `SELECT s.slot_name::text,
        s.plugin::text,
        s.slot_type::text,
@@ -129,8 +135,7 @@ const stableSlotsSelect = `SELECT s.slot_name::text,
        s.xmin::text,
        s.catalog_xmin::text,
        s.restart_lsn::text,
-       pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()
-                            ELSE pg_current_wal_lsn() END,
+       pg_wal_lsn_diff(` + walPositionSQL + `,
                        s.restart_lsn)::text,
        s.confirmed_flush_lsn::text,
        s.wal_status::text,
@@ -150,7 +155,7 @@ FROM pg_catalog.pg_replication_slots s
 ORDER BY s.slot_name`
 
 // Uncapped: max_replication_slots bounds the row count, so building a jsonb of
-// each row six times costs nothing.
+// each row once per optional column costs nothing.
 var slotsSQL = buildSlotsSQL()
 
 func buildSlotsSQL() string {
@@ -376,7 +381,7 @@ func senderCells(rows []senderRow) [][]string {
 
 // slotRow: pointer fields' NULLs are meaningful - plugin/datoid/database/
 // confirmed_flush_lsn are NULL by definition for a physical slot; safe_wal_size is NULL cluster-wide while max_slot_wal_keep_size sits at its -1 default.
-// retained_bytes is NULL with restart_lsn, and on a standby that isn't streaming.
+// retained_bytes is NULL only with restart_lsn.
 type slotRow struct {
 	slotName          string
 	plugin            *string
@@ -403,6 +408,7 @@ type slotRow struct {
 	invalidationReason *string
 	synced             *bool
 	twoPhaseAt         *string
+	slotsyncSkipReason *string
 }
 
 // readSlots returns the rows and the presence set for the block header; the
@@ -448,6 +454,7 @@ func readSlots(ctx context.Context, q RowQuerier) ([]slotRow, *string, error) {
 			&row.invalidationReason,
 			&row.synced,
 			&row.twoPhaseAt,
+			&row.slotsyncSkipReason,
 			&optionalColumns,
 		); err != nil {
 			return nil, nil, err
@@ -491,6 +498,7 @@ func slotCells(rows []slotRow) [][]string {
 			text(row.invalidationReason),
 			boolText(row.synced),
 			text(row.twoPhaseAt),
+			text(row.slotsyncSkipReason),
 		}
 	}
 

@@ -38,6 +38,9 @@ type M3App struct {
 	// runtimeMismatchLogged holds the PIDs already reported as not matching
 	// -appRuntime, so the error is logged once per PID rather than every cycle.
 	runtimeMismatchLogged map[int]bool
+
+	// database is the database this installation monitors; nil for an application's.
+	database *database
 }
 
 func NewM3App() *M3App {
@@ -49,70 +52,130 @@ func NewM3App() *M3App {
 		dotNetGCBaseDir = config.GlobalConfig.StoragePath
 	}
 
-	return &M3App{
+	app := &M3App{
 		appLogM3:             appLogM3,
 		accessLogM3:          accessLogM3,
 		AsyncDotNetGCCapture: capture.NewDotnetGCAsync(dotNetGCBaseDir),
 		dotnetGCReadySeen:    make(map[int]bool),
 		nodeGCTracker:        capture.NewNodeGCTracker(),
 	}
+
+	switch interval := config.GlobalConfig.M3Frequency.Duration(); config.GlobalConfig.DBEngine() {
+	case config.EnginePostgres:
+		app.database = newPostgresDatabase(config.GlobalConfig.Postgres, interval)
+
+	case config.EngineMySQL:
+		app.database = newMySQLDatabase(config.GlobalConfig.MySQL, interval)
+	}
+
+	return app
 }
 
+// Shutdown stops monitoring. A database cycle in flight starts no further read and
+// sends its sample as it stands; Shutdown waits for that cycle at most its deadline
+// margin.
 func (m3 *M3App) Shutdown() {
+	if m3.database != nil {
+		m3.database.shutdown()
+	}
+
 	if m3.AsyncDotNetGCCapture != nil {
 		m3.AsyncDotNetGCCapture.StopAll("m3 shutdown")
 	}
 }
 
+// RunLoop runs a cycle every m3Frequency. An application installation waits
+// m3Frequency after each cycle ends; a database installation starts its cycles on a
+// fixed clock, so that m3Frequency is the period between its samples, and returns at
+// the first scheduled start after Shutdown has stopped it.
 func (m3 *M3App) RunLoop() {
+	if m3.database == nil {
+		for {
+			m3.RunSingle()
+			time.Sleep(config.GlobalConfig.M3Frequency.Duration())
+		}
+	}
+
+	cycles := newSchedule(config.GlobalConfig.M3Frequency.Duration())
 	for {
-		m3.RunSingle()
-		time.Sleep(config.GlobalConfig.M3Frequency.Duration())
+		at, skipped := cycles.next()
+		if m3.database.stopped() {
+			return
+		}
+
+		m3.runCycle(at, skipped)
 	}
 }
 
+// RunSingle runs one cycle, now.
 func (m3 *M3App) RunSingle() error {
-	logger.Debug().Msgf("M3App.RunSingle: running M3 capture")
+	return m3.runCycle(time.Now().Truncate(time.Second), 0)
+}
+
+// runCycle runs the cycle scheduled for at, with skipped cycles since the one before.
+// at is the cycle's ts= on every request.
+func (m3 *M3App) runCycle(at time.Time, skipped int) error {
+	logger.Debug().Msgf("M3App.runCycle: running M3 capture")
 
 	m3.runLock.Lock()
 	defer m3.runLock.Unlock()
 
-	now, timezone := common.GetAgentCurrentTime()
-	timestamp := now.Format("2006-01-02T15-04-05")
+	// Deferred first so that it runs last: a stop that came before the sample was sent
+	// waits until the cycle has also removed its directory.
+	if m3.database != nil {
+		if !m3.database.startCycle() {
+			return nil
+		}
+		defer m3.database.endCycle()
+	}
 
-	// Database monitoring: no application target, so no process found is expected.
-	// Only engine: postgres is polled; engine: mysql with -m3 is refused before the loop.
-	dbMonitoring := config.GlobalConfig.DBTargetConfigured()
+	at, timezone := common.InAgentTimeZone(at)
+	timestamp := at.Format(common.TimestampLayout)
 
-	pids, err := capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)
-	logger.Debug().Msgf("M3App.RunSingle: got process IDs: %v", pids)
+	// A database installation has no application target, so it lists no processes.
+	var (
+		pids map[int]string
+		err  error
+	)
 
-	if err != nil {
-		logger.Warn().Msgf("Couldn't list the running processes to match processTokens: %v. Checking again in %s.",
-			err, config.GlobalConfig.M3Frequency.Duration())
-	} else if len(pids) == 0 && !dbMonitoring {
-		logger.Warn().Msg(noMatchingProcessMessage(config.GlobalConfig.ProcessTokens,
-			config.GlobalConfig.ExcludeProcessTokens, config.GlobalConfig.M3Frequency.Duration()))
+	if m3.database == nil {
+		pids, err = capture.GetProcessIds(config.GlobalConfig.ProcessTokens, config.GlobalConfig.ExcludeProcessTokens)
+		logger.Debug().Msgf("M3App.runCycle: got process IDs: %v", pids)
+
+		if err != nil {
+			logger.Warn().Msgf("Couldn't list the running processes to match processTokens: %v. Checking again in %s.",
+				err, config.GlobalConfig.M3Frequency.Duration())
+		} else if len(pids) == 0 {
+			logger.Warn().Msg(noMatchingProcessMessage(config.GlobalConfig.ProcessTokens,
+				config.GlobalConfig.ExcludeProcessTokens, config.GlobalConfig.M3Frequency.Duration()))
+		}
 	}
 
 	// Init directory
 	// TODO: This has a similar functionality with ondemand. It might be good to extract this to a common reusable function.
-	var cctx capture.CaptureContext
+	var (
+		cctx capture.CaptureContext
+
+		// keepDir leaves the directory in place for host data still writing into it.
+		keepDir bool
+	)
 	{
 		captureDir := "yc-" + timestamp
-		if len(config.GlobalConfig.StoragePath) > 0 {
-			captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
+		if m3.database != nil {
+			// The target's id makes the name differ from another installation's that
+			// shares storagePath.
+			captureDir += "-" + m3.database.targetID
 		}
 
-		cctx.Dir, err = filepath.Abs(captureDir)
+		cctx.Dir, err = filepath.Abs(filepath.Join(config.GlobalConfig.StoragePath, captureDir))
 		if err != nil {
 			return err
 		}
 
-		logger.Debug().Msgf("M3App.RunSingle: about to create and change directory to %s", captureDir)
+		logger.Debug().Msgf("M3App.runCycle: about to create directory %s", cctx.Dir)
 
 		{
-			err = os.Mkdir(captureDir, 0777)
+			err = os.Mkdir(cctx.Dir, 0777)
 			if err != nil {
 				return err
 			}
@@ -120,7 +183,11 @@ func (m3 *M3App) RunSingle() error {
 			// Cleanup directory
 			if config.GlobalConfig.DeferDelete {
 				defer func() {
-					err := ondemand.RemoveDirWithRetry(captureDir)
+					if keepDir {
+						return
+					}
+
+					err := ondemand.RemoveDirWithRetry(cctx.Dir)
 					if err != nil {
 						logger.Log("WARNING: Can not remove the current directory: %s", err)
 						return
@@ -128,52 +195,57 @@ func (m3 *M3App) RunSingle() error {
 				}()
 			}
 		}
-
-		{
-			dir, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-
-			// @Andy: This prevents concurrent uses
-			// Could be eliminated to prevent issues
-			err = os.Chdir(captureDir)
-			if err != nil {
-				return err
-			}
-
-			// Reset Chdir
-			defer os.Chdir(dir)
-		}
-
-		logger.Debug().Msgf("M3App.RunSingle: successfully changed directory to %s", captureDir)
 	}
 
 	// Capture
 	{
-		logger.Debug().Msgf("M3App.RunSingle: about to call captureAndTransmit")
+		logger.Debug().Msgf("M3App.runCycle: about to call captureAndTransmit")
 
 		endpoint := GetM3ReceiverEndpoint(timestamp, timezone)
 
-		// The poll runs first and is bounded. Its answer decides whether the
-		// host-scoped capture below runs at all, and where it does not, the poll
-		// already carries the runner-health rows that stand in for it.
-		hostAllowed := true
-		if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
-			hostAllowed = uploadPostgresM3(cctx, endpoint, pg)
-		} else if dbMonitoring {
-			// Not established as the database's host.
-			hostAllowed = false
-		}
+		logger.Log("yc-360 script version: %s", executils.SCRIPT_VERSION)
+		logger.Log("yc-360 script starting in m3 mode...")
 
-		m3.captureAndTransmit(cctx, pids, endpoint, hostAllowed)
+		if m3.database != nil {
+			// The sample's same-host answer decides whether host data is sent, which then
+			// runs concurrently with the rest of the sample. The opening line's ts= is the
+			// instant the cycle's ts= names.
+			var host hostCaptures
+
+			m3.database.sample(cctx.Dir, endpoint, at, skipped, func() { host = startHostCaptures(cctx, endpoint) })
+
+			// A stopped cycle sends its sample as it stands, and nothing after it. Host data
+			// started with the sample is not waited for, and the directory it writes into is kept.
+			if m3.database.stopped() {
+				if host.started() {
+					keepDir = true
+
+					go host.wait()
+				}
+
+				return nil
+			}
+
+			if !host.started() {
+				logger.Log("Skipping collection of top and disk data: this machine is not confirmed to run the database.")
+			}
+
+			host.wait()
+		} else {
+			m3.captureAndTransmit(cctx, pids, endpoint)
+		}
 	}
 
 	// Finish
 	{
-		logger.Debug().Msgf("M3App.RunSingle: about to call fin endpoint")
+		logger.Debug().Msgf("M3App.runCycle: about to call fin endpoint")
 
-		finEndpoint := GetM3FinEndpoint(timestamp, timezone, pids)
+		var targetID string
+		if m3.database != nil {
+			targetID = m3.database.targetID
+		}
+
+		finEndpoint := GetM3FinEndpoint(timestamp, timezone, pids, targetID)
 		resp, err := ondemand.RequestFin(finEndpoint)
 
 		if err != nil {
@@ -201,7 +273,9 @@ func GetM3ReceiverEndpoint(timestamp string, timezone string) string {
 	return fmt.Sprintf("%s/m3-receiver?%s", config.GlobalConfig.Server, GetM3CommonEndpointParameters(timestamp, timezone))
 }
 
-func GetM3FinEndpoint(timestamp string, timezone string, pids map[int]string) string {
+// GetM3FinEndpoint is the cycle's m3-fin URL. targetID is the id of the database the
+// installation monitors, empty for an application's.
+func GetM3FinEndpoint(timestamp string, timezone string, pids map[int]string, targetID string) string {
 	parameters := GetM3CommonEndpointParameters(timestamp, timezone)
 
 	if len(pids) > 0 {
@@ -222,13 +296,10 @@ func GetM3FinEndpoint(timestamp string, timezone string, pids map[int]string) st
 
 	parameters += "&cpuCount=" + strconv.Itoa(runtime.NumCPU())
 
-	// Names the database this run monitors, so the server can tell two runners
-	// polling one target apart - the agent cannot see the other runners. Escaped
-	// because a socket path or an IPv6 address would otherwise break the query.
-	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
-		parameters += "&target_host=" + url.QueryEscape(pg.Host) +
-			"&target_port=" + strconv.Itoa(pg.Port) +
-			"&target_database=" + url.QueryEscape(pg.Database)
+	// The database's id is what tells the server the cycle is a database's, and
+	// which one.
+	if targetID != "" {
+		parameters += "&target_id=" + url.QueryEscape(targetID)
 	}
 
 	/// append pod name and namespace in Kubernetes
@@ -261,44 +332,11 @@ func GetM3CommonEndpointParameters(timestamp string, timezone string) string {
 	return parameters
 }
 
-// uploadPostgresM3 takes the cycle's database reading and reports whether this
-// machine is confirmed to be the database's. Unlike the uploads around it, the
-// caller waits on this one: the host-scoped capture that follows is gated on the
-// answer.
-func uploadPostgresM3(cctx capture.CaptureContext, endpoint string, target *config.Postgres) bool {
-	capPostgresM3 := &capture.PostgresM3{Target: target}
-	chanPostgresM3 := capture.GoCapture(endpoint, capture.WrapRun(cctx, capPostgresM3))
-
-	result := <-chanPostgresM3
-	logger.Log(
-		`POSTGRES DATA
-Is transmission completed: %t
-Resp: %s
-
---------------------------------
-`, result.Ok, result.Msg)
-
-	return capPostgresM3.OnDBHost()
-}
-
 //nolint:unparam // error return kept for future error handling
-func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]string, endpoint string, hostAllowed bool) {
-	logger.Log("yc-360 script version: %s", executils.SCRIPT_VERSION)
-	logger.Log("yc-360 script starting in m3 mode...")
-
-	// top describes the runner, so a database monitoring run ships it only where the
-	// runner is confirmed to be the database host. On a shared jump box top -bc also
-	// carries other users' command lines.
-	var top chan capture.Result
-
-	if hostAllowed {
-		logger.Log("Starting collection of top data...")
-		capTop := &capture.Top4M3{}
-		top = capture.GoCapture(endpoint, capture.WrapRun(cctx, capTop))
-		logger.Log("Collection of top data started.")
-	} else {
-		logger.Log("Skipping collection of top data: this machine is not confirmed to run the database.")
-	}
+func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]string, endpoint string) {
+	logger.Log("Starting collection of top data...")
+	top := capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Top4M3{}))
+	logger.Log("Collection of top data started.")
 
 	// lp is a process listing keyed by PID, so a run with no application target has
 	// nothing to list. LPM3 already declines an empty map before it uploads, which is
@@ -312,16 +350,9 @@ func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]st
 		logger.Log("Collection of lp data started.")
 	}
 
-	// df describes the runner's disks too, so it follows the same rule as top.
-	var diskChan chan capture.Result
-
-	if hostAllowed {
-		logger.Log("Starting collection of disk data...")
-		diskChan = capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Disk{}))
-		logger.Log("Collection of disk data started.")
-	} else {
-		logger.Log("Skipping collection of disk data: this machine is not confirmed to run the database.")
-	}
+	logger.Log("Starting collection of disk data...")
+	diskChan := capture.GoCapture(endpoint, capture.WrapRun(cctx, &capture.Disk{}))
+	logger.Log("Collection of disk data started.")
 
 	if len(pids) > 0 {
 		dotnetPIDs := make(map[int]string)
@@ -417,16 +448,8 @@ func (m3 *M3App) captureAndTransmit(cctx capture.CaptureContext, pids map[int]st
 		}
 	}
 
-	if top != nil {
-		topResult := <-top
-		logger.Log(
-			`TOP DATA
-Is transmission completed: %t
-Resp: %s
-
---------------------------------
-`, topResult.Ok, topResult.Msg)
-	}
+	topResult := <-top
+	logTransmission("TOP DATA", topResult.Ok, topResult.Msg)
 
 	if lpM3Chan != nil {
 		lpM3Result := <-lpM3Chan
@@ -439,23 +462,15 @@ Resp: %s
 `, lpM3Result.Ok, lpM3Result.Msg)
 	}
 
-	if diskChan != nil {
-		diskResult := <-diskChan
-		logger.Log(
-			`DISK USAGE DATA
-Is transmission completed: %t
-Resp: %s
-
---------------------------------
-`, diskResult.Ok, diskResult.Msg)
-	}
+	diskResult := <-diskChan
+	logTransmission("DISK USAGE DATA", diskResult.Ok, diskResult.Msg)
 }
 
 // uploadGCLogM3 uploads the last 5000 lines of the GC log, captured to
 // gc.<pid>.log in cctx.Dir, and returns the GC log path it used.
 func uploadGCLogM3(cctx capture.CaptureContext, endpoint string, pid int) string {
 	var gcPath string
-	bs, err := ondemand.RunGCCaptureCmd(pid)
+	bs, err := ondemand.RunGCCaptureCmd(pid, cctx.Dir)
 	dockerID, _ := capture.GetDockerID(pid)
 	if err == nil && len(bs) > 0 {
 		gcPath = string(bs)
@@ -563,7 +578,7 @@ func uploadThreadDumpM3(cctx capture.CaptureContext, endpoint string, pid int, s
 	gcPath := config.GlobalConfig.GCPath
 	tdPath := config.GlobalConfig.ThreadDumpPath
 	hdPath := config.GlobalConfig.HeapDumpPath
-	ondemand.UpdatePaths(pid, &gcPath, &tdPath, &hdPath)
+	ondemand.UpdatePaths(pid, cctx.Dir, &gcPath, &tdPath, &hdPath)
 
 	// endpoint, pid, tdPath
 	// ------------------------------------------------------------------------------
@@ -806,20 +821,17 @@ Resp: %s
 }
 
 func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name map[int]string) (err error) {
-	pids, tags, timestamps, captureDB, err := ParseM3FinResponse(resp)
+	if m3.database != nil {
+		return m3.database.processFinResponse(resp, time.Now())
+	}
+
+	pids, tags, timestamps, err := ParseM3FinResponse(resp)
 	if err != nil {
 		logger.Log("WARNING: Get PID from ParseJsonResp failed, %s", err)
 		return
 	}
-	t := strings.Join(tags, ",")
 
-	tmp := config.GlobalConfig.Tags
-	if len(tmp) > 0 {
-		ts := strings.Trim(tmp, ",")
-		tmp = strings.Trim(ts+","+t, ",")
-	} else {
-		tmp = strings.Trim(t, ",")
-	}
+	allTags := withConfiguredTags(tags)
 
 	// The incident capture writes into this cycle's directory.
 	opts := ondemand.CaptureOptions{Dir: captureDir}
@@ -838,17 +850,20 @@ func (m3 *M3App) processM3FinResponse(captureDir string, resp []byte, pid2Name m
 		}
 	}
 
-	// Runs inside the cycle lock, like the pid captures below: a database capture
-	// takes captureDuration, so it delays the next cycle by its own length and two
-	// can never overlap.
-	if captureDB {
-		logger.Log("Running the database capture the server asked for.")
+	_, err = ondemand.ProcessPids(pids, pid2Name, config.GlobalConfig.HeapDump, allTags, timestamps, opts)
+	return
+}
 
-		ondemand.ProcessDatabase(config.GlobalConfig.HeapDump, tmp, ondemand.CaptureOptions{Dir: captureDir})
+// withConfiguredTags joins the tags of an m3-fin reply to the configured ones.
+func withConfiguredTags(tags []string) string {
+	joined := strings.Join(tags, ",")
+
+	configured := config.GlobalConfig.Tags
+	if len(configured) == 0 {
+		return strings.Trim(joined, ",")
 	}
 
-	_, err = ondemand.ProcessPids(pids, pid2Name, config.GlobalConfig.HeapDump, tmp, timestamps, opts)
-	return
+	return strings.Trim(strings.Trim(configured, ",")+","+joined, ",")
 }
 
 type M3FinResponse struct {
@@ -858,49 +873,40 @@ type M3FinResponse struct {
 	Timestamps []string
 }
 
-// captureDBAction asks for a database capture. It takes no argument: one run
-// monitors one database, so the target is the agent's own configuration. The name
-// is a placeholder until the receiver assigns one.
-const captureDBAction = "capture db"
+// readM3FinResponse decodes an m3-fin reply. Its Timestamps hold the legacy
+// "timestamp" alone where the reply has no "timestamps".
+func readM3FinResponse(resp []byte) (*M3FinResponse, error) {
+	r := &M3FinResponse{}
+	if err := json.Unmarshal(resp, r); err != nil {
+		return nil, err
+	}
 
-func ParseM3FinResponse(resp []byte) (pids []int, tags []string, timestamps []string, captureDB bool, err error) {
+	if len(r.Timestamps) == 0 && r.Timestamp != "" {
+		r.Timestamps = []string{r.Timestamp}
+	}
+
+	return r, nil
+}
+
+func ParseM3FinResponse(resp []byte) (pids []int, tags []string, timestamps []string, err error) {
 	// Init empty slice instead of []int(nil)
 	pids = []int{}
 	tags = []string{}
 	timestamps = []string{}
 
-	r := &M3FinResponse{}
-	err = json.Unmarshal(resp, r)
+	r, err := readM3FinResponse(resp)
 	if err != nil {
 		return
 	}
 
 	tags = r.Tags
 	if len(r.Timestamps) > 0 {
-		// If the new "timestamps" field is present
 		timestamps = r.Timestamps
-	} else if r.Timestamp != "" {
-		// If the new "timestamps" is not present,
-		// Use the legacy "timestamp" field
-		timestamps = append(timestamps, r.Timestamp)
 	}
 
 	for _, s := range r.Actions {
-		if strings.TrimSpace(s) == captureDBAction {
-			captureDB = true
-			continue
-		}
-
-		if strings.HasPrefix(s, "capture ") {
-			ss := strings.Split(s, " ")
-			if len(ss) == 2 {
-				id := ss[1]
-				pid, err := strconv.Atoi(id)
-				if err != nil {
-					continue
-				}
-				pids = append(pids, pid)
-			}
+		if pid, ok := parsePIDCapture(s); ok {
+			pids = append(pids, pid)
 		}
 	}
 	return
@@ -995,7 +1001,7 @@ Resp: %s
 }
 
 func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid int) string {
-	nodeCtx := capture.ResolveNodeCapture(pid)
+	nodeSession := capture.ResolveNodeCapture(pid)
 
 	// Each PID's Node.js files go in their own subdirectory of the cycle's.
 	nodeCctx := cctx
@@ -1021,7 +1027,7 @@ func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid
 	// GC log (continuous delta; no dumpGC fallback under M3).
 	nodeGC := &capture.NodeGC{
 		Pid:     pid,
-		Ctx:     nodeCtx,
+		Session: nodeSession,
 		Tracker: m3.nodeGCTracker,
 		M3:      true,
 	}
@@ -1030,7 +1036,7 @@ func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid
 
 	// Process overview for M3 samples (dt=nodepo): yCrash EE runs
 	// detectM3ProcessOverviewProblems (heap, activeResources stockpile, workers).
-	nodePO := &capture.NodeProcessOverview{Pid: pid, Ctx: nodeCtx}
+	nodePO := &capture.NodeProcessOverview{Pid: pid, Session: nodeSession}
 	nodePO.SetEndpointParam("pid", pidParam)
 	runNodeM3Capture(nodeCctx, endpoint, "PROCESS OVERVIEW", nodePO)
 
@@ -1041,14 +1047,14 @@ func (m3 *M3App) captureNodeM3(cctx capture.CaptureContext, endpoint string, pid
 	// "Event loop saturated" when a peak crosses its line.
 	nodeELL := &capture.NodeEventLoopLag{
 		Pid:           pid,
-		Ctx:           nodeCtx,
+		Session:       nodeSession,
 		WindowSeconds: capture.NodeM3EventLoopWindowSeconds(),
 	}
 	nodeELL.SetEndpointParam("pid", pidParam)
 	runNodeM3Capture(nodeCctx, endpoint, "EVENT LOOP LAG", nodeELL)
 
 	// Heap summary (safe every cycle).
-	nodeHS := &capture.NodeHeapSummary{Pid: pid, Ctx: nodeCtx}
+	nodeHS := &capture.NodeHeapSummary{Pid: pid, Session: nodeSession}
 	nodeHS.SetEndpointParam("pid", pidParam)
 	runNodeM3Capture(nodeCctx, endpoint, "HDSUB", nodeHS)
 

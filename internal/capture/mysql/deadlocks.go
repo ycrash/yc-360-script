@@ -39,8 +39,10 @@ const (
 // from the error log, redacted, tailed from the log's end at the first sample.
 //
 // At verbosity 3 a report opens with [MY-012468]; at 2 only the raw dump remains
-// ("TRANSACTION <id>, ACTIVE"), and back-to-back reports read as one. If the log is
-// unreadable, the fallback is my_buffer_pool.txt's LATEST DETECTED DEADLOCK.
+// ("TRANSACTION <id>, ACTIVE"), and back-to-back reports read as one. A crash report's
+// first line and its statement end a report, so the statement is never copied. If the
+// log is unreadable, the fallback is my_buffer_pool.txt's LATEST DETECTED DEADLOCK.
+// Where its connection was refused, it reads the log the M3 cycles' settings name.
 type Deadlocks struct {
 	Interval time.Duration
 
@@ -51,12 +53,40 @@ type Deadlocks struct {
 	verbosity  string
 	file       *os.File
 	offset     int64
+	firstBytes []byte
 	pending    []byte
 	event      []string
 	inEvent    bool
 	announced  bool
 	rotated    bool
 	readErrors int
+
+	// openError is how opening the file at path failed, as log_open_error= says it.
+	openError string
+
+	// logRead reports whether a sample read the log, and unreadSamples counts those that
+	// could not.
+	logRead       bool
+	unreadSamples int
+
+	// m3Settings are the error log's settings the M3 cycles last read, used only where
+	// the connection was refused.
+	m3Settings errorLogSettings
+
+	// start, where the log history ran first, is the file it read and the offset it read to:
+	// the tail reads on from there.
+	start *logStart
+}
+
+// SetLastKnown gives the tail the error log's settings the M3 cycles last read.
+func (d *Deadlocks) SetLastKnown(k LastKnown) { d.m3Settings = k.logSettings }
+
+// SamplesWithoutConnection implements dbcore.ConnectionOptional: a tail whose cycles'
+// settings name a file reads it where its connection could not be opened.
+func (d *Deadlocks) SamplesWithoutConnection() bool {
+	path, _ := resolveErrorLog(d.m3Settings.logError, d.m3Settings.datadir)
+
+	return d.m3Settings.read && path != ""
 }
 
 func (d *Deadlocks) Artifact() Artifact {
@@ -71,21 +101,73 @@ func (d *Deadlocks) Artifact() Artifact {
 }
 
 func (d *Deadlocks) Sample(ctx context.Context, q Querier, w io.Writer, s SampleContext) error {
-	if !d.resolved {
+	d.useHistoryFile()
+
+	switch {
+	case q == nil:
+		// No connection: the path the cycles' settings give is tried at each sample
+		// until the file opens, so a log that becomes readable is read.
+		if d.file == nil {
+			d.open(resolveErrorLog(d.m3Settings.logError, d.m3Settings.datadir))
+		}
+
+	case !d.resolved:
 		d.resolve(ctx, q, s)
 	}
 
 	if d.file == nil {
+		d.unreadSamples++
+
 		return d.writeReason(w, s, false)
 	}
+
+	d.logRead = true
 
 	events, from, to := d.readNew(false)
 
 	return d.writeEvents(w, s, events, from, to, false)
 }
 
+// ErrorLogState is what the deadlock tail among collectors found of the error log across
+// the window, for the console: read where any sample read it. ok is false where there is
+// no deadlock tail, or it never sampled.
+func ErrorLogState(collectors []Collector) (state dbcore.LogState, ok bool) {
+	for _, collector := range collectors {
+		if d, found := collector.(*Deadlocks); found {
+			return d.logState()
+		}
+	}
+
+	return dbcore.LogState{}, false
+}
+
+// logState is what the tail found of the log across the window: read where any sample
+// read it. ok is false for a tail that never sampled.
+func (d *Deadlocks) logState() (state dbcore.LogState, ok bool) {
+	if d.logRead {
+		return dbcore.LogState{Read: true, Path: d.path}, true
+	}
+
+	if d.unreadSamples == 0 {
+		return dbcore.LogState{}, false
+	}
+
+	reason := d.reason
+
+	switch reason {
+	case deadlockReasonLogUnread:
+		reason = logReasonSettingsUnread
+	case deadlockReasonUnreadable:
+		reason = logReasonUnreadable
+	}
+
+	return unreadLogState(reason, d.path, d.openError), true
+}
+
 // WriteClosing drains the log, including any open report, and closes it.
 func (d *Deadlocks) WriteClosing(w io.Writer, s SampleContext) error {
+	d.useHistoryFile()
+
 	if d.file == nil {
 		return nil
 	}
@@ -119,18 +201,41 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 	d.printAll = values["innodb_print_all_deadlocks"]
 	d.verbosity = values["log_error_verbosity"]
 
-	path, reason := resolveErrorLog(values["log_error"], values["datadir"])
+	if d.file == nil {
+		d.open(resolveErrorLog(values["log_error"], values["datadir"]))
+	}
+}
+
+// useHistoryFile switches the tail to the file the log history read, from the offset it read
+// to. The tail then follows a rotation from there.
+func (d *Deadlocks) useHistoryFile() {
+	if d.start == nil || d.start.file == nil {
+		return
+	}
+
+	if d.file != nil {
+		d.file.Close()
+	}
+
+	d.file, d.path, d.offset = d.start.file, d.start.path, d.start.offset
+	d.firstBytes = d.start.firstBytes[:min(len(d.start.firstBytes), int(d.offset))]
+	d.start.file = nil
+}
+
+// open opens the log at path at its end, or records why it cannot: reason where the
+// settings give no path.
+func (d *Deadlocks) open(path, reason string) {
+	d.path = path
+
 	if path == "" {
 		d.reason = reason
 
 		return
 	}
 
-	d.path = path
-
 	file, err := os.Open(path)
 	if err != nil {
-		d.reason = deadlockReasonUnreadable
+		d.reason, d.openError = deadlockReasonUnreadable, openErrorClass(err)
 
 		return
 	}
@@ -138,13 +243,13 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 	info, err := file.Stat()
 	if err != nil {
 		file.Close()
-		d.reason = deadlockReasonUnreadable
+		d.reason, d.openError = deadlockReasonUnreadable, openErrorClass(err)
 
 		return
 	}
 
-	d.file = file
-	d.offset = info.Size()
+	d.file, d.offset = file, info.Size()
+	d.firstBytes, _ = readFirstBytes(file, d.offset)
 }
 
 // readNew returns the reports completed since the last read and the offsets read.
@@ -152,6 +257,15 @@ func (d *Deadlocks) resolve(ctx context.Context, q Querier, s SampleContext) {
 func (d *Deadlocks) readNew(drain bool) (events []string, from, to int64) {
 	from = d.offset
 	d.rotated = false
+
+	// A log truncated in place is read again from its start.
+	if d.checkTruncation() {
+		if event, done := d.finish(); done {
+			events = append(events, event)
+		}
+
+		d.offset, d.pending, d.rotated = 0, nil, true
+	}
 
 	// Finish the held file, then follow a rotation from the new file's start.
 	d.readChunk()
@@ -227,7 +341,33 @@ func (d *Deadlocks) readChunk() {
 	d.pending = append(d.pending, chunk...)
 }
 
-// followRotation detects a replaced or truncated log and rewinds to its start,
+// checkTruncation reports whether the held file is shorter than the position read to, or
+// its first bytes changed, and keeps more of its first bytes as it grows.
+func (d *Deadlocks) checkTruncation() bool {
+	info, err := d.file.Stat()
+	if err != nil {
+		return false
+	}
+
+	first, err := readFirstBytes(d.file, info.Size())
+	if err != nil {
+		return false
+	}
+
+	if info.Size() < d.offset || !bytes.HasPrefix(first, d.firstBytes) {
+		d.firstBytes = first
+
+		return true
+	}
+
+	if len(first) > len(d.firstBytes) {
+		d.firstBytes = first
+	}
+
+	return false
+}
+
+// followRotation detects a log replaced by a new file and opens that file at its start,
 // dropping the old file's unfinished line.
 func (d *Deadlocks) followRotation() bool {
 	current, err := os.Stat(d.path)
@@ -236,38 +376,31 @@ func (d *Deadlocks) followRotation() bool {
 	}
 
 	held, err := d.file.Stat()
+	if err != nil || os.SameFile(current, held) {
+		return false
+	}
+
+	file, err := os.Open(d.path)
 	if err != nil {
 		return false
 	}
 
-	switch {
-	case !os.SameFile(current, held):
-		file, err := os.Open(d.path)
-		if err != nil {
-			return false
-		}
-
-		d.file.Close()
-		d.file = file
-
-	case held.Size() < d.offset:
-
-	default:
-		return false
-	}
-
-	d.offset = 0
-	d.pending = nil
+	d.file.Close()
+	d.file, d.offset, d.firstBytes, d.pending = file, 0, nil, nil
 
 	return true
 }
 
-// consume adds a line to the open report, returning a report the line ends.
+// consume adds a line to the open report, returning a report the line ends. A crash
+// report's statement line, and up to 8.0.30 its first line, have no timestamp, so both end it.
 func (d *Deadlocks) consume(line string) (string, bool) {
 	prefixed := hasLogPrefix(line)
 	code, _ := entryCode(line)
 
 	switch {
+	case isCrashReportStart(line) || isCrashReportQuery(line):
+		return d.finish()
+
 	case prefixed && code == codeDeadlockDetected:
 		event, done := d.finish()
 		d.event, d.inEvent = []string{line}, true

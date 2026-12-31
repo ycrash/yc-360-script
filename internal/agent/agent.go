@@ -2,9 +2,11 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"strconv"
 	"sync"
+	"time"
 	"yc-agent/internal/agent/api"
 	"yc-agent/internal/agent/common"
 	"yc-agent/internal/agent/m3"
@@ -34,10 +36,6 @@ func Run() error {
 	appTokensMode := len(config.GlobalConfig.ProcessTokens) > 0
 
 	if err := checkRunTargets(onDemandMode, m3Mode, apiMode, dbTargetMode, appTokensMode); err != nil {
-		return err
-	}
-
-	if err := checkM3DatabaseTarget(m3Mode, config.GlobalConfig.DBTargetConfigured()); err != nil {
 		return err
 	}
 
@@ -79,16 +77,18 @@ func Run() error {
 }
 
 // Shutdown stops the run and waits: a database window ends early and uploads what
-// it has; other captures finish first.
+// it has, as does a database M3 cycle in flight; other captures finish first.
 func Shutdown() {
 	ondemand.Stop()
 
 	m3AppMu.Lock()
-	if runningM3App != nil {
-		runningM3App.Shutdown()
-		runningM3App = nil
-	}
+	app := runningM3App
+	runningM3App = nil
 	m3AppMu.Unlock()
+
+	if app != nil {
+		app.Shutdown()
+	}
 
 	ondemand.Wg.Wait()
 	executils.RemoveFromTempPath()
@@ -117,12 +117,35 @@ func runAPIMode() {
 	}
 }
 
-func runM3Mode() {
-	if config.GlobalConfig.Postgres.IsConfigured() {
-		logger.Log("Running M3 mode: database monitoring (db: engine postgres, no application target)")
-	} else {
-		logger.Log("Running M3 mode")
+// m3ModeLine returns the line M3 mode starts with, where target is the configured
+// database, or nil where there is none.
+func m3ModeLine(target *config.DBTargetInfo, frequency time.Duration) string {
+	if target == nil {
+		return "Running M3 mode"
 	}
+
+	return fmt.Sprintf("Monitoring the %s database %q (%s) every %s.",
+		target.Engine, target.ID, target.Address, config.ShortDuration(frequency))
+}
+
+// databaseCaptureLine returns the line a one-shot database capture starts with.
+func databaseCaptureLine(target config.DBTargetInfo, onlyCapture bool) string {
+	line := fmt.Sprintf("Capturing the %s database %q (%s) for %s.",
+		target.Engine, target.ID, target.Address, config.ShortDuration(target.CaptureDuration))
+	if onlyCapture {
+		line += " Nothing is uploaded: the files are packed into a local .zst archive, named when the capture ends."
+	}
+
+	return line
+}
+
+func runM3Mode() {
+	var target *config.DBTargetInfo
+	if info, ok := config.GlobalConfig.DBTarget(); ok {
+		target = &info
+	}
+
+	logger.Log("%s", m3ModeLine(target, config.GlobalConfig.M3Frequency.Duration()))
 
 	m3App := m3.NewM3App()
 	m3AppMu.Lock()
@@ -138,21 +161,6 @@ func runM3Mode() {
 	}()
 
 	m3App.RunLoop()
-}
-
-// ErrDatabaseM3 refuses a db: target under -m3: database monitoring is not supported yet.
-var ErrDatabaseM3 = errors.New("db: block with -m3")
-
-// checkM3DatabaseTarget refuses a db: target under -m3, saying what runs instead.
-func checkM3DatabaseTarget(m3Mode, dbConfigured bool) error {
-	if !m3Mode || !dbConfigured {
-		return nil
-	}
-
-	logger.Error().Msg("A db: block can not run with -m3 - database monitoring is not supported yet. " +
-		"Run without -m3 for a one-shot capture over captureDuration.")
-
-	return ErrDatabaseM3
 }
 
 // capturesOnDemand reports whether the run takes the on-demand path: a PID, or a database block without -m3.
@@ -177,7 +185,7 @@ func checkRunTargets(onDemandMode, m3Mode, apiMode, dbTargetMode, appTokensMode 
 		return ErrConflictingMode
 	}
 
-	// Validation: -m3 with only a database block is not a conflict; checkM3DatabaseTarget refuses it.
+	// Validation: -m3 with only a database block is database monitoring.
 	if dbTargetMode && m3Mode && !onDemandMode && !apiMode && !appTokensMode {
 		return nil
 	}
@@ -202,8 +210,8 @@ func runOnDemandMode() error {
 	switch {
 	case pidStr == "":
 		// Only reachable for a configured database block.
-		logger.Log("Running database-only capture (no PID; db: engine %s)",
-			config.GlobalConfig.DBEngine())
+		target, _ := config.GlobalConfig.DBTarget()
+		logger.Log("%s", databaseCaptureLine(target, config.GlobalConfig.OnlyCapture))
 	case config.GlobalConfig.OnlyCapture:
 		// OnlyCapture mode is technically the same code path as on demand,
 		// but the artifacts aren't uploaded.

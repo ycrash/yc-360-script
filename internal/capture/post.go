@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"yc-agent/internal/config"
@@ -23,6 +25,74 @@ func GetOutboundIP() net.IP {
 	localAddr := conn.LocalAddr().(*net.UDPAddr)
 
 	return localAddr.IP
+}
+
+// transports holds one transport per verifySSL and caCertPath, so requests to the
+// server share connections without writing into http.DefaultTransport.
+var (
+	transportsMu sync.Mutex
+	transports   = map[transportKey]cachedTransport{}
+)
+
+type transportKey struct {
+	verifySSL  bool
+	caCertPath string
+}
+
+type cachedTransport struct {
+	ca        []byte
+	transport *http.Transport
+}
+
+// NewServerClient returns a client for the yCrash server with the configured TLS settings,
+// reading the CA on every call; clients with the same settings share one transport.
+func NewServerClient(timeout time.Duration) (*http.Client, error) {
+	key := transportKey{verifySSL: config.GlobalConfig.VerifySSL, caCertPath: config.GlobalConfig.CACertPath}
+
+	var ca []byte
+
+	if key.caCertPath != "" {
+		var err error
+		if ca, err = os.ReadFile(key.caCertPath); err != nil {
+			return nil, err
+		}
+	}
+
+	transportsMu.Lock()
+	defer transportsMu.Unlock()
+
+	cached, ok := transports[key]
+	if !ok || !bytes.Equal(cached.ca, ca) {
+		if ok {
+			cached.transport.CloseIdleConnections()
+		}
+
+		cached = cachedTransport{ca: ca, transport: newTransport(key, ca)}
+		transports[key] = cached
+	}
+
+	return &http.Client{Transport: cached.transport, Timeout: timeout}, nil
+}
+
+// newTransport is http.DefaultTransport's settings with the agent's TLS ones, over
+// HTTP/1.1 only: over HTTP/2 a dropped connection fails every request sharing it.
+func newTransport(key transportKey, ca []byte) *http.Transport {
+	tlsConfig := &tls.Config{InsecureSkipVerify: !key.verifySSL}
+
+	if key.caCertPath != "" {
+		pool := x509.NewCertPool()
+		pool.AppendCertsFromPEM(ca)
+		tlsConfig.RootCAs = pool
+	}
+
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = tlsConfig
+	transport.Protocols = &protocols
+
+	return transport
 }
 
 func PostData(endpoint, dt string, file *os.File) (msg string, ok bool) {
@@ -48,24 +118,10 @@ func postCustomReaderWithTimeout(endpoint, params string, body io.Reader, timeou
 	}
 
 	url := fmt.Sprintf("%s&%s", endpoint, params)
-	transport := http.DefaultTransport.(*http.Transport)
-	transport.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: !config.GlobalConfig.VerifySSL,
-	}
-	path := config.GlobalConfig.CACertPath
-	if len(path) > 0 {
-		pool := x509.NewCertPool()
-		ca, err := os.ReadFile(path)
-		if err != nil {
-			msg = err.Error()
-			return
-		}
-		pool.AppendCertsFromPEM(ca)
-		transport.TLSClientConfig.RootCAs = pool
-	}
-	httpClient := &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
+	httpClient, err := NewServerClient(timeout)
+	if err != nil {
+		msg = err.Error()
+		return
 	}
 	req, err := http.NewRequest("POST", url, body)
 	if err != nil {
@@ -244,24 +300,10 @@ func PostCustomDataWithPositionFuncWithTimeout(endpoint, params string, file *os
 	}
 
 	url := fmt.Sprintf("%s&%s", endpoint, params)
-	transport := http.DefaultTransport.(*http.Transport)
-	transport.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: !config.GlobalConfig.VerifySSL,
-	}
-	path := config.GlobalConfig.CACertPath
-	if len(path) > 0 {
-		pool := x509.NewCertPool()
-		ca, err := os.ReadFile(path)
-		if err != nil {
-			msg = err.Error()
-			return
-		}
-		pool.AppendCertsFromPEM(ca)
-		transport.TLSClientConfig.RootCAs = pool
-	}
-	httpClient := &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
+	httpClient, err := NewServerClient(timeout)
+	if err != nil {
+		msg = err.Error()
+		return
 	}
 	err = position(file)
 	if err != nil {
@@ -300,24 +342,10 @@ func GetData(endpoint string) (msg string, ok bool) {
 		msg = "in only capture mode"
 		return
 	}
-	transport := http.DefaultTransport.(*http.Transport)
-	transport.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: !config.GlobalConfig.VerifySSL,
-	}
-	path := config.GlobalConfig.CACertPath
-	if len(path) > 0 {
-		pool := x509.NewCertPool()
-		ca, err := os.ReadFile(path)
-		if err != nil {
-			msg = err.Error()
-			return
-		}
-		pool.AppendCertsFromPEM(ca)
-		transport.TLSClientConfig.RootCAs = pool
-	}
-	httpClient := &http.Client{
-		Transport: transport,
-		Timeout:   config.GlobalConfig.HttpClientTimeout.Duration(),
+	httpClient, err := NewServerClient(config.GlobalConfig.HttpClientTimeout.Duration())
+	if err != nil {
+		msg = err.Error()
+		return
 	}
 	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {

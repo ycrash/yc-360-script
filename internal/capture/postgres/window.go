@@ -82,11 +82,15 @@ type Window struct {
 	// Dir is the directory the artifacts are created in; empty is the working directory.
 	Dir string
 
+	// AfterDial, unless nil, runs once every connection is dialled and before any sample,
+	// with each refused file's Status, Err and ConnectErr already set.
+	AfterDial func(results []ArtifactResult)
+
 	// Test seams, zero in production: now/after skip real waits, connect skips a server, grace shortens the deadline,
 	// statementClock times each sample's statements from its clock read.
 	now            func() time.Time
 	after          func(time.Duration) <-chan time.Time
-	connect        func(ctx context.Context, t Target) (windowConn, error)
+	connect        connectFunc
 	grace          time.Duration
 	statementClock func(at time.Time) func() time.Time
 }
@@ -101,6 +105,7 @@ func (w *Window) core() *dbcore.Window[RowQuerier, Facts] {
 		TargetID:   w.Target.id(),
 		Database:   w.Target.Database,
 		Dir:        w.Dir,
+		AfterDial:  w.AfterDial,
 		Seams: dbcore.Seams{
 			Now:            w.now,
 			After:          w.after,
@@ -111,16 +116,21 @@ func (w *Window) core() *dbcore.Window[RowQuerier, Facts] {
 }
 
 func (w *Window) engine() dbcore.Engine[RowQuerier, Facts] {
-	target := w.Target
+	return newEngine(w.Target, w.connect)
+}
 
+// newEngine returns the core's engine for target; a non-nil connect replaces Connect,
+// for tests.
+func newEngine(target Target, connect connectFunc) dbcore.Engine[RowQuerier, Facts] {
 	return dbcore.Engine[RowQuerier, Facts]{
 		Name:     engineName,
-		Dial:     w.dial,
-		Identify: w.identifyInto,
+		Dial:     func(ctx context.Context) (RowQuerier, dbcore.Closer, error) { return dial(ctx, target, connect) },
+		Identify: identifyInto,
 		Location: location,
 
 		ErrorText:        func(err error) string { return errorText(err, target.Password) },
 		ConnectErrorText: func(err error) string { return ConnectErrorText(err, target) },
+		ConnectDetail:    func(err error) string { return ConnectDetailText(err, target) },
 
 		// A refusal at max_connections, a role's CONNECTION LIMIT and a database's
 		// are all SQLSTATE 53300 with three different fixes, told apart only by the
@@ -179,7 +189,9 @@ func (w *Window) identify(ctx context.Context, conn RowQuerier) SampleContext {
 	return w.core().Identify(ctx, conn)
 }
 
-func (w *Window) identifyInto(ctx context.Context, conn RowQuerier, sampleCtx SampleContext) SampleContext {
+// identifyInto returns sampleCtx with what conn reports about itself, or unchanged on
+// failure.
+func identifyInto(ctx context.Context, conn RowQuerier, sampleCtx SampleContext) SampleContext {
 	stmtCtx, cancel := statementContext(ctx)
 	defer cancel()
 
@@ -203,19 +215,22 @@ func (w *Window) identifyInto(ctx context.Context, conn RowQuerier, sampleCtx Sa
 	return sampleCtx
 }
 
+// connectFunc opens a connection in place of Connect.
+type connectFunc func(ctx context.Context, t Target) (windowConn, error)
+
 // dial opens one connection; ctx is already bounded by ConnectTimeout.
-func (w *Window) dial(ctx context.Context) (RowQuerier, dbcore.Closer, error) {
+func dial(ctx context.Context, target Target, connect connectFunc) (RowQuerier, dbcore.Closer, error) {
 	var (
 		conn windowConn
 		err  error
 	)
 
-	if w.connect != nil {
-		conn, err = w.connect(ctx, w.Target)
+	if connect != nil {
+		conn, err = connect(ctx, target)
 	} else {
 		var real *Conn
 
-		real, err = Connect(ctx, w.Target)
+		real, err = Connect(ctx, target)
 		if err == nil {
 			conn = real
 		}

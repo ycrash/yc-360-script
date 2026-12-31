@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // measured on postgres:18, 2026-09-27, one session per event, with log_destination set to
@@ -189,6 +192,39 @@ func errorStreams() []errorStream {
 		},
 	}
 }
+
+// measuredGerman*: byte for byte from a postgres:17.12 container with lc_messages =
+// de_DE.UTF-8, 2026-12-05. stderr: a wrong password's FATAL, then a deadlock, a
+// statement timeout and a missing relation, logged at the German level FEHLER. csvlog
+// and jsonlog: a unique violation in a DO block, the wrong password and the deadlock.
+const (
+	measuredGermanStderr = `2026-12-05 13:19:03.035 UTC [439] FATAL:  Passwort-Authentifizierung für Benutzer »postgres« fehlgeschlagen` + "\n" +
+		`2026-12-05 13:19:03.035 UTC [439] DETAIL:  Verbindung stimmte mit Datei »/var/lib/postgresql/data/pg_hba.conf« Zeile 128 überein: »host all all all scram-sha-256«` + "\n" +
+		`2026-12-05 13:19:05.111 UTC [452] FEHLER:  Verklemmung (Deadlock) entdeckt` + "\n" +
+		`2026-12-05 13:19:05.111 UTC [452] DETAIL:  Prozess 452 wartet auf ShareLock-Sperre auf Transaktion 772; blockiert von Prozess 451.` + "\n" +
+		"\t" + `Prozess 451 wartet auf ShareLock-Sperre auf Transaktion 771; blockiert von Prozess 452.` + "\n" +
+		"\t" + `Prozess 452: UPDATE w22_dl SET v = v + 1 WHERE id = 2 AND 'deadlock secret' <> '';` + "\n" +
+		"\t" + `Prozess 451: UPDATE w22_dl SET v = v + 1 WHERE id = 1 AND 'deadlock secret' <> '';` + "\n" +
+		`2026-12-05 13:19:05.111 UTC [452] TIPP:  Einzelheiten zur Anfrage finden Sie im Serverlog.` + "\n" +
+		`2026-12-05 13:19:05.111 UTC [452] ZUSAMMENHANG:  beim Aktualisieren von Tupel (0,12) in Relation »w22_dl«` + "\n" +
+		`2026-12-05 13:19:05.111 UTC [452] ANWEISUNG:  UPDATE w22_dl SET v = v + 1 WHERE id = 2 AND 'deadlock secret' <> '';` + "\n" +
+		`2026-12-05 13:19:05.438 UTC [459] FEHLER:  storniere Anfrage wegen Zeitüberschreitung der Anfrage` + "\n" +
+		`2026-12-05 13:19:05.438 UTC [459] ANWEISUNG:  SET statement_timeout = '200ms'; SELECT pg_sleep(1), 'timeout secret'` + "\n" +
+		`2026-12-05 13:19:05.542 UTC [466] FEHLER:  Relation »w22 sentinel« existiert nicht bei Zeichen 15` + "\n" +
+		`2026-12-05 13:19:05.542 UTC [466] ANWEISUNG:  SELECT 1 FROM "w22 sentinel"` + "\n"
+
+	measuredGermanCSV = `2026-12-05 13:18:10.177 UTC,"postgres","postgres",289,"127.0.0.1:33492",6b140f12.121,1,"DO",2026-12-05 13:18:10 UTC,38/2,762,FEHLER,23505,"doppelter Schlüsselwert verletzt Unique-Constraint »w22_p_pkey«","Schlüssel »(id)=(77)« existiert bereits.",,,,"SQL-Anweisung »INSERT INTO w22_p VALUES (77, 'frame secret')«` + "\n" +
+		`PL/pgSQL-Funktion inline_code_block Zeile 1 bei SQL-Anweisung","DO $$ BEGIN INSERT INTO w22_p VALUES (77, 'frame secret'); INSERT INTO w22_p VALUES (77, 'frame secret'); END $$",,,"psql","client backend",,0` + "\n" +
+		`2026-12-05 13:18:10.278 UTC,"postgres","postgres",297,"192.168.65.1:28077",6b140f12.129,1,"authentication",2026-12-05 13:18:10 UTC,40/1,0,FATAL,28P01,"Passwort-Authentifizierung für Benutzer »postgres« fehlgeschlagen","Verbindung stimmte mit Datei »/var/lib/postgresql/data/pg_hba.conf« Zeile 128 überein: »host all all all scram-sha-256«",,,,,,,,"","client backend",,0` + "\n" +
+		`2026-12-05 13:18:12.359 UTC,"postgres","postgres",311,"127.0.0.1:33506",6b140f12.137,1,"UPDATE",2026-12-05 13:18:10 UTC,42/2,764,FEHLER,40P01,"Verklemmung (Deadlock) entdeckt","Prozess 311 wartet auf ShareLock-Sperre auf Transaktion 763; blockiert von Prozess 310.` + "\n" +
+		`Prozess 310 wartet auf ShareLock-Sperre auf Transaktion 764; blockiert von Prozess 311.` + "\n" +
+		`Prozess 311: UPDATE w22_dl SET v = v + 1 WHERE id = 1 AND 'deadlock secret' <> '';` + "\n" +
+		`Prozess 310: UPDATE w22_dl SET v = v + 1 WHERE id = 2 AND 'deadlock secret' <> '';","Einzelheiten zur Anfrage finden Sie im Serverlog.",,,"beim Aktualisieren von Tupel (0,7) in Relation »w22_dl«","UPDATE w22_dl SET v = v + 1 WHERE id = 1 AND 'deadlock secret' <> '';",,,"psql","client backend",,0` + "\n"
+
+	measuredGermanJSON = `{"timestamp":"2026-12-05 13:17:17.498 UTC","user":"postgres","dbname":"postgres","pid":147,"remote_host":"127.0.0.1","remote_port":57522,"session_id":"6b140edd.93","line_num":1,"ps":"DO","session_start":"2026-12-05 13:17:17 UTC","vxid":"11/2","txid":743,"error_severity":"ERROR","state_code":"23505","message":"doppelter Schlüsselwert verletzt Unique-Constraint »w22_p_pkey«","detail":"Schlüssel »(id)=(77)« existiert bereits.","context":"SQL-Anweisung »INSERT INTO w22_p VALUES (77, 'frame secret')«\nPL/pgSQL-Funktion inline_code_block Zeile 1 bei SQL-Anweisung","statement":"DO $$ BEGIN INSERT INTO w22_p VALUES (77, 'frame secret'); INSERT INTO w22_p VALUES (77, 'frame secret'); END $$","application_name":"psql","backend_type":"client backend","query_id":0}` + "\n" +
+		`{"timestamp":"2026-12-05 13:17:17.774 UTC","user":"postgres","dbname":"postgres","pid":155,"remote_host":"192.168.65.1","remote_port":42365,"session_id":"6b140edd.9b","line_num":1,"ps":"authentication","session_start":"2026-12-05 13:17:17 UTC","vxid":"13/1","txid":0,"error_severity":"FATAL","state_code":"28P01","message":"Passwort-Authentifizierung für Benutzer »postgres« fehlgeschlagen","detail":"Verbindung stimmte mit Datei »/var/lib/postgresql/data/pg_hba.conf« Zeile 128 überein: »host all all all scram-sha-256«","backend_type":"client backend","query_id":0}` + "\n" +
+		`{"timestamp":"2026-12-05 13:17:19.874 UTC","user":"postgres","dbname":"postgres","pid":168,"remote_host":"127.0.0.1","remote_port":57556,"session_id":"6b140edd.a8","line_num":1,"ps":"UPDATE","session_start":"2026-12-05 13:17:17 UTC","vxid":"14/2","txid":744,"error_severity":"ERROR","state_code":"40P01","message":"Verklemmung (Deadlock) entdeckt","detail":"Prozess 168 wartet auf ShareLock-Sperre auf Transaktion 745; blockiert von Prozess 169.\nProzess 169 wartet auf ShareLock-Sperre auf Transaktion 744; blockiert von Prozess 168.\nProzess 168: UPDATE w22_dl SET v = v + 1 WHERE id = 1 AND 'deadlock secret' <> '';\nProzess 169: UPDATE w22_dl SET v = v + 1 WHERE id = 2 AND 'deadlock secret' <> '';","hint":"Einzelheiten zur Anfrage finden Sie im Serverlog.","context":"beim Aktualisieren von Tupel (0,1) in Relation »w22_dl«","statement":"UPDATE w22_dl SET v = v + 1 WHERE id = 1 AND 'deadlock secret' <> '';","application_name":"psql","backend_type":"client backend","query_id":0}` + "\n"
+)
 
 // ended follows a stderr entry with one that proves where it ends: until then the tail holds
 // the entry back, since another continuation line could still arrive.
@@ -674,10 +710,17 @@ func TestErrorsUnreadableLogLeavesTheFileEmpty(t *testing.T) {
 
 	assert.Empty(t, artifactText(t, results[0]), "no entry was read, and no line in the file says why")
 
+	const path = "/var/lib/postgresql/18/docker/log/postgresql-2026-08-15_000000.log"
+
 	assert.Equal(t, TailSummary{
 		UnreadSamples: 3,
 		NotRead:       reasonUnreadable,
-		NotReadPath:   "/var/lib/postgresql/18/docker/log/postgresql-2026-08-15_000000.log",
+		NotReadPath:   path,
+		unread: dbcore.LogState{
+			Path: path,
+			Why:  path + " does not exist on this machine",
+			Fix:  "Run the agent on the database's machine to read the log.",
+		},
 	}, collector.Summary(), "the summary does")
 }
 
@@ -848,6 +891,22 @@ func TestRedactDetail(t *testing.T) {
 		{name: "an expression index", detail: "Key (lower(email::text))=(a@example.com) already exists.", want: "Key (lower(email::text))=(<redacted>) already exists."},
 		{name: "a value holding a parenthesis", detail: "Key (note)=(a) b) already exists.", want: "Key (note)=(<redacted>) already exists."},
 		{name: "a failing row", detail: "Failing row contains (2, 1, check secret, -5).", want: "Failing row contains (<redacted>)."},
+		{
+			// measured on 19.0: the remote row before the key
+			name: "a replication conflict's rows", sqlstate: "23505",
+			detail: "Could not apply remote change: remote row (1, paid).\n" +
+				"Key already exists in unique index \"c_pkey\", modified locally in transaction 674 at 2026-12-06 11:50:27.264985+00: " +
+				"key (id)=(1), local row (1, due).",
+			want: "Could not apply remote change: remote row (<redacted>).",
+		},
+		{
+			// measured on 18.7: the key on the line after the message
+			name: "a replication conflict's key and rows", sqlstate: "23505",
+			detail: "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 11:50:04.456011+00.\n" +
+				"Key (id)=(1); existing local row (1, due); remote row (1, paid).",
+			want: "Key already exists in unique index \"c_pkey\", modified locally in transaction 764 at 2026-12-06 11:50:04.456011+00.\n" +
+				"Key (id)=(<redacted>).",
+		},
 		{name: "a partition key", detail: "Partition key of the failing row contains (region) = (eu).", want: "Partition key of the failing row contains (region) = (<redacted>)."},
 		{name: "a json token", detail: `Token "secret" is invalid.`, want: `Token "<redacted>" is invalid.`},
 		{name: "a json expectation", detail: `Expected ":", but found "x".`, want: `Expected ":", but found "<redacted>".`},
@@ -926,10 +985,171 @@ func TestRedactDetail(t *testing.T) {
 func TestErrorsAndDeadlocksShareTheirRules(t *testing.T) {
 	statement := "ERROR:  boom\nQUERY:  SELECT 'a'\nCONTEXT:  SQL statement \"SELECT 'a'\"\nSTATEMENT:  SELECT 'a'\n"
 
-	errorsGot, errorsRedacted := NewErrors().tail.redaction.event([]byte(statement), logFormatStderr)
-	deadlocksGot, deadlocksRedacted := NewDeadlocks().tail.redaction.event([]byte(statement), logFormatStderr)
+	errorsGot, errorsRedacted := NewErrors().tail.redaction.endedEvent([]byte(statement), logFormatStderr, endWhole)
+	deadlocksGot, deadlocksRedacted := NewDeadlocks().tail.redaction.endedEvent([]byte(statement), logFormatStderr, endWhole)
 
 	assert.Equal(t, string(errorsGot), string(deadlocksGot), "QUERY, CONTEXT and STATEMENT alike in both files")
 	assert.Equal(t, 3, errorsRedacted)
 	assert.Equal(t, errorsRedacted, deadlocksRedacted)
+}
+
+func TestErrorsAndDeadlocksInAnotherLanguageKeepOnlyTheirSQL(t *testing.T) {
+	german := logSettings{lcMessages: "de_DE.UTF-8", read: true}
+	errorRules := NewErrors().tail.redaction.(*logRedaction).inLanguage(german)
+	deadlockRules := NewDeadlocks().tail.redaction.(*logRedaction).inLanguage(german)
+
+	t.Run("stderr", func(t *testing.T) {
+		body, matched, redacted := matchWritten(logFormatStderr, errorMatch, errorRules,
+			ended(logFormatStderr, measuredGermanStderr))
+
+		require.Equal(t, 1, matched, "FEHLER is no level the matcher knows, so its lines are read as part of the FATAL")
+		assert.Equal(t,
+			"2026-12-05 13:19:03.035 UTC [439] FATAL:  <redacted>\n"+
+				"2026-12-05 13:19:03.035 UTC [439] DETAIL:  <redacted>\n"+
+				"2026-12-05 13:19:05.111 UTC [452] DETAIL:  <redacted>\n",
+			body, "the lines of other entries go with the field they were read into")
+		assert.Equal(t, 3, redacted)
+	})
+
+	t.Run("jsonlog", func(t *testing.T) {
+		body, matched, redacted := matchWritten(logFormatJSON, errorMatch, errorRules, measuredGermanJSON)
+
+		require.Equal(t, 2, matched, "jsonlog writes the English level")
+
+		records := strings.SplitAfter(measuredGermanJSON, "\n")
+		assert.Equal(t, strings.NewReplacer(
+			`"message":"doppelter Schlüsselwert verletzt Unique-Constraint »w22_p_pkey«"`, `"message":"<redacted>"`,
+			`"detail":"Schlüssel »(id)=(77)« existiert bereits."`, `"detail":"<redacted>"`,
+			`"context":"SQL-Anweisung »INSERT INTO w22_p VALUES (77, 'frame secret')«\nPL/pgSQL-Funktion inline_code_block Zeile 1 bei SQL-Anweisung"`,
+			`"context":"<redacted>"`,
+			`"statement":"DO $$ BEGIN INSERT INTO w22_p VALUES (77, 'frame secret'); INSERT INTO w22_p VALUES (77, 'frame secret'); END $$"`,
+			`"statement":"DO $$<redacted>$$"`,
+			`"message":"Passwort-Authentifizierung für Benutzer »postgres« fehlgeschlagen"`, `"message":"<redacted>"`,
+			`"detail":"Verbindung stimmte mit Datei »/var/lib/postgresql/data/pg_hba.conf« Zeile 128 überein: »host all all all scram-sha-256«"`,
+			`"detail":"<redacted>"`,
+		).Replace(records[0]+records[1]), body,
+			"the message, DETAIL and CONTEXT go whole, a SQL frame among them; the statement keeps its shape")
+		assert.Equal(t, 6, redacted)
+	})
+
+	for _, stream := range []struct {
+		format        logFormat
+		log           string
+		errorsMatched int
+	}{
+		{logFormatCSV, measuredGermanCSV, 1},
+		{logFormatJSON, measuredGermanJSON, 2},
+	} {
+		t.Run(string(stream.format)+" deadlock", func(t *testing.T) {
+			errorBody, matched, _ := matchWritten(stream.format, errorMatch, errorRules, stream.log)
+			assert.Equal(t, stream.errorsMatched, matched,
+				"jsonlog writes the English level; csvlog writes the German one, which is not matched")
+
+			deadlock, matched, redacted := matchWritten(stream.format, deadlockMatch, deadlockRules, stream.log)
+			require.Equal(t, 1, matched, "a deadlock is taken by its code")
+			assert.Equal(t, 8, redacted, "the message, DETAIL, HINT and CONTEXT, and the four values in the statement")
+			assert.Contains(t, deadlock, "UPDATE w22_dl SET v = v + <redacted> WHERE id = <redacted> AND '<redacted>' <> '<redacted>';")
+
+			for _, body := range []string{errorBody, deadlock} {
+				assert.NotContains(t, body, "secret")
+				assert.NotContains(t, body, "»", "no German text is left outside the SQL")
+				assert.NotContains(t, body, "Einzelheiten", "a HINT goes whole too")
+			}
+		})
+	}
+}
+
+func TestErrorsRedactInTheLanguageTheirSettingsGive(t *testing.T) {
+	const entry = "2026-12-05 10:00:00.000 UTC [7] ERROR:  invalid input syntax for type integer: \"abc secret\" at character 8\n" +
+		"2026-12-05 10:00:00.000 UTC [7] STATEMENT:  SELECT 'abc secret'::int\n"
+
+	const english = "2026-12-05 10:00:00.000 UTC [7] ERROR:  invalid input syntax for type integer: \"<redacted>\" at character 8\n" +
+		"2026-12-05 10:00:00.000 UTC [7] STATEMENT:  SELECT '<redacted>'::int\n"
+
+	const whole = "2026-12-05 10:00:00.000 UTC [7] ERROR:  <redacted>\n" +
+		"2026-12-05 10:00:00.000 UTC [7] STATEMENT:  SELECT '<redacted>'::int\n"
+
+	for _, tt := range []struct {
+		lcMessages string
+		want       string
+	}{
+		{"en_US.UTF-8", english},
+		{"C", english},
+		{"POSIX", english},
+		{"English_United States.1252", english},
+		{"de_DE.UTF-8", whole},
+		{"", whole},
+	} {
+		t.Run(fmt.Sprintf("lc_messages=%q", tt.lcMessages), func(t *testing.T) {
+			dir := newLogDir(t)
+			dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+
+			settings := dir.settings()
+			settings.lcMessages = tt.lcMessages
+
+			h := &tailHarness{t: t, collector: NewErrors(), q: deniedQuerier(settings)}
+			h.nextText()
+
+			dir.append(entry + unrelatedTraffic)
+
+			assert.Equal(t, tt.want, h.nextText())
+		})
+	}
+}
+
+func TestErrorsReplaceEveryFieldButTheSQLUntilTheirSettingsAreRead(t *testing.T) {
+	dir := newLogDir(t)
+
+	settings := dir.settings()
+	q := &fakeLogQuerier{
+		settings:    settings,
+		settingsErr: errors.New("ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"),
+		logfiles:    map[string]string{"": dir.path},
+	}
+
+	collector := NewErrors()
+	h := &tailHarness{t: t, collector: collector, q: q}
+
+	h.nextText()
+	require.Equal(t, resolvedByFunction, collector.tail.source.resolvedBy, "the log is found without the settings")
+
+	dir.append("2026-12-05 10:00:00.000 UTC [7] ERROR:  relation \"orders\" does not exist at character 15\n" + unrelatedTraffic)
+
+	assert.Equal(t, "2026-12-05 10:00:00.000 UTC [7] ERROR:  <redacted>\n", h.nextText(),
+		"a language not read is not known to be English")
+
+	q.settingsErr = nil
+
+	dir.append("2026-12-05 10:00:01.000 UTC [7] ERROR:  relation \"orders\" does not exist at character 15\n" + unrelatedTraffic)
+
+	assert.Equal(t, "2026-12-05 10:00:01.000 UTC [7] ERROR:  relation \"orders\" does not exist at character 15\n",
+		h.nextText(), "the next read has the settings, and the English rules keep a name")
+}
+
+func TestErrorsGoldenTranslated(t *testing.T) {
+	for _, tt := range []struct {
+		format  logFormat
+		log     string
+		golden  string
+		entries int
+	}{
+		{logFormatJSON, measuredGermanJSON, "pg_errors_translated_jsonlog.txt", 2},
+		{logFormatStderr, ended(logFormatStderr, measuredGermanStderr), "pg_errors_translated_stderr.txt", 1},
+	} {
+		t.Run(string(tt.format), func(t *testing.T) {
+			collector := NewErrors()
+			results := runLogGoldenWindowIn(t, "de_DE.UTF-8", collector, tt.format,
+				"", []string{tt.log}, 20*time.Second, logGoldenClock(t, 2))
+
+			require.Equal(t, StatusComplete, results[0].Status)
+
+			artifact := artifactText(t, results[0])
+
+			assert.NotContains(t, artifact, "secret")
+			assert.NotContains(t, artifact, "»")
+
+			assert.Equal(t, bloatGolden(t, tt.golden), artifact)
+			assert.Equal(t, TailSummary{Read: true, Entries: tt.entries}, collector.Summary())
+		})
+	}
 }

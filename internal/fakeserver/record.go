@@ -24,6 +24,7 @@ type Request struct {
 	Seq        int           `json:"seq"` // arrival order: from 1, or on from Dir's requests.jsonl
 	Time       time.Time     `json:"time"`
 	Method     string        `json:"method"`
+	Proto      string        `json:"proto"` // the HTTP version, such as HTTP/1.1
 	Path       string        `json:"path"`
 	DT         string        `json:"dt"`
 	Query      url.Values    `json:"query"`

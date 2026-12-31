@@ -29,27 +29,59 @@ database. `engine` is required and has no default: it decides the port, the
 defaults and the keys the entry takes, so a file without it is refused rather
 than read as one engine or the other. It takes `postgres` or `mysql`, the
 `engine=` every file this capture writes names; any other value, such as
-`oracle` or `postgresql`, is refused at startup with the engines this agent
+`oracle` or `postgresql`, is refused at startup with what to write: `postgresql`
+is answered with `engine: postgres`, any other with the two engines this agent
 captures. `id` names that target and is required. It takes ASCII letters,
 digits, `-`, `_` and `.`, starts with a letter or a digit, and is at most 64
 characters long: `orders-primary` and `orders_db.eu-1` pass, while
 `orders primary` and `-orders` are refused with a message that names the
 character. Every sample the capture writes carries it as `target_id` (see *What
-a capture writes*). A block written without the leading `- ` is refused with a
-message saying what to write, and so is an empty list or a list of two, which
-the message names by id and engine; to capture two databases, write a
-configuration file for each and run the agent once for each.
+a capture writes*), and every request the capture sends to the yCrash server
+carries it as `target_id=`, its host files' and its closing call included.
+Monitoring names it on its samples and closing calls, and not on `top` and `df`
+(see *Monitoring a database with `-m3`*). A block written without the leading
+`- ` is refused with a message saying what to write, and so is an empty list or
+a list of two, which the message names by id and engine; to capture two
+databases, write a configuration file for each and run the agent once for each.
 
 The variable in `password: ${...}` is any environment variable of the agent's;
 `YC_ORDERS_DB_PASSWORD` is only an example. A name for each target keeps two
-installations that share one environment file apart.
+installations that share one environment file apart. A variable that is not set,
+or is empty, stops the run before it connects, with the command that sets it:
+
+```
+ERR Stopped before connecting to your database: the environment variable YC_ORDERS_DB_PASSWORD is not set.
+
+The password line in db.yaml is ${YC_ORDERS_DB_PASSWORD}, which tells the yc-360 script to pull your database password from the environment variable YC_ORDERS_DB_PASSWORD rather than from the file.
+
+To set it, run this command with your database password in place of <your-password>:
+
+    export YC_ORDERS_DB_PASSWORD='<your-password>'
+
+Then run the yc-360 script again in the same terminal.
+```
+
+On Windows the message gives the PowerShell (`$env:NAME = '...'`) and Command
+Prompt (`set "NAME=..."`) forms instead. Where part of the password is typed in
+the file, the message names only the variables, never the typed part.
+
+Every mistake in the `db:` block's values is listed in one message, numbered
+when there are several, before the run connects; the list of arguments is not
+printed with it.
 
 `port`, `database` and `tls` may be omitted; they default to `5432`,
 `postgres` and an encrypted connection whose certificate is not checked.
 `captureDuration`, how long to capture, is required and has no default. It is
 capped at `2h`, or at `24h` on a run with `-onlyCapture`, which saves the
 capture locally and uploads nothing. A longer value is cut to the cap, with a
-warning that says so.
+warning that says so. `-m3` ignores `-onlyCapture`, so under `-m3` the cap stays
+`2h`. Under `-m3`,
+`captureDuration` and `frequency` apply only to the full capture the yCrash server
+asks for, and the startup refusals and warnings about them say so.
+
+A value of the wrong kind, such as `port: five` or `tls: false`, is refused at
+startup with the key, its line and what to write, for example `db.port (line 5)
+must be a whole number, found "five"`.
 
 A long `-onlyCapture` window needs disk space on the machine running the agent.
 The files grow with every sample until the window closes, and most with the
@@ -63,26 +95,47 @@ inside `tls:` too, rather than ignored: a misspelled
 unchecked.
 
 Ctrl-C or `SIGTERM` ends the window early: each file closes with
-`status=cancelled` and is uploaded as a full window's would be, and the agent
-exits once the upload is done. A second signal exits at once, abandoning what
+`status=cancelled` (`pg_errors.txt`, which has no header lines, simply ends) and
+is uploaded as a full window's would be, and the agent exits once the upload is
+done. A second signal exits at once, abandoning what
 has not been uploaded and leaving the capture directory in place.
 
 ### The file must be readable by its owner alone
 
 On Linux and macOS the agent refuses to start when the `-c` file gives its
 group or any other account access of any kind. `0600` and `0400` pass; `0644`
-does not:
+does not. The refusal is printed on its own, without the list of arguments, and
+says who can read the file, why that matters and the command that fixes it:
 
 ```
-ERR  config file db.yaml is open to group or others (mode 0644). It holds the
-     database connection settings, so only its owner may read it: chmod 600 db.yaml
+ERR Stopped before connecting to your database: other users on this machine can read the configuration file db.yaml.
+
+This file contains the password that the yc-360 script uses to connect to your database as yc_monitor. Any user or program on this machine that can read the file could in theory use it to connect as well.
+The script only runs when the file's owner is the only one who can read it. Currently, every user on this machine can read it (-rw-r--r--, mode 0644).
+
+To fix it, run this command, which lets only you read and change the file:
+
+    chmod 600 db.yaml
+
+Then run the yc-360 script again.
 ```
 
 This holds whatever the password is, a `${VAR}` reference included: the file
-still carries the host, port, user name and TLS file paths. It applies only to a
-file with a `db:` block, so an application capture's configuration keeps
-whatever mode it has. Windows files have no such mode bits, and there the file is
-not checked. Each account that runs the agent needs a copy of its own.
+still carries the host, port, user name and TLS file paths, and the message then
+says the password is not in the file. It applies only to a file with a `db:`
+block, so an application capture's configuration keeps whatever mode it has.
+
+Each account that runs the agent needs a copy of its own. When another account
+owns the file and the agent does not run as root, `chmod` is not yours to run:
+the message gives the `cp` and `chmod` commands that put a copy only you can
+read in your home directory, and the `-c` to run it with.
+
+`chmod` does not change a file whose mode the mount sets. On a read-only mount,
+such as a Kubernetes Secret volume, set the volume's `defaultMode` to `0400`.
+Under WSL, a file on a Windows drive (`/mnt/c/...`) keeps the drive's mode,
+usually `0777`, unless the drive is mounted with the `metadata` option: keep the
+file in your Linux home directory. Windows files have no such mode bits, and
+there the file is not checked.
 
 ### `tls` — how the connection is encrypted and checked
 
@@ -179,14 +232,19 @@ and `samples_written`, and says `status=partial`.
 
 The agent works out for itself whether it is running on the database's machine,
 and captures host artifacts only when it establishes that it is (see *Where to
-run it*). This key declares the deployment for the one case it cannot check: the
-database is down, so there is no connection and no backend process to look for —
-which is exactly when `dmesg` holds the kill and `df` holds the full disk.
+run it*). This key declares the deployment where the check answers `unknown`.
+The case that matters most is a database that is down, so there is no
+connection and no backend process to look for — which is exactly when `dmesg`
+holds the kill and `df` holds the full disk. An agent in a container of its own
+is another.
 
 It never overrides a measurement. A run that establishes the database is
 elsewhere skips host capture anyway and logs the disagreement;
 `pg_metadata.txt` records `agent_on_db_host_by=configured` whenever the
-declaration, rather than a reading, is what authorised the capture. Omitting it
+declaration, rather than a reading, is what authorised the capture. Under
+`-m3`, the yes or no a cycle last measured decides in its place where a cycle,
+or a full capture the server asks for, cannot check, and a carried no is not
+reported as a disagreement (see *Monitoring a database with `-m3`*). Omitting it
 is the default, and setting it on a machine that is not the database host files
 that machine's readings under the database's name.
 
@@ -226,7 +284,9 @@ of the plan itself counts: the same text in the statement, or in a string one of
 the plan's expressions holds, names no identifier. With
 neither, the plan is written with `reason=no_query_identifier`. Only
 `auto_explain` plans are copied; `log_min_duration_statement`'s own `duration:`
-lines are not. A shape attempted after the
+lines are not. A plan the server is still writing when a sample reads the log is
+read whole by the next sample; the window's last read writes the whole lines it
+has and says `carry_dropped=true` for a line left unfinished. A shape attempted after the
 fifth with no logged plan is written with `reason=plan_limit_reached`, and each
 sample's summary counts those as `candidates_skipped_limit=`. Five in the order
 shapes are first seen is a real limit on a database with many shapes: the first
@@ -254,9 +314,13 @@ ERR PostgreSQL connection failed: nothing is accepting connections at localhost:
 ```
 
 It is an error when no connection opened, so nothing was read from the
-database. It is a warning when only some did, which in practice means the
-server ran out of connection slots partway through dialling. The warning
-says how many files were not captured.
+database. Where a full capture `capture-db` started can still open the log file
+the M3 cycles read, which its log artifacts then read (see *Monitoring a database
+with `-m3`*), the error says `Only the server log was read, from its file.` in
+place of `No database data was captured.` It is a warning when only some
+connections opened, which in practice means the server ran out of connection
+slots partway through dialling. The warning says how many files were not
+captured.
 
 | What is wrong | What the line says |
 | --- | --- |
@@ -265,11 +329,12 @@ says how many files were not captured.
 | the host address, or a firewall in the way | `host:port` did not answer within 5s |
 | the database name | database `"…"` does not exist on the server |
 | the username or the password | the server rejected the login of user `"…"`: the username or the password is wrong |
-| the username, where `pg_hba.conf` trusts the connection; a role without `LOGIN`; or no `pg_hba.conf` entry admits this machine, user and database | the server refused user `"…"` on database `"…"`: the user does not exist, may not log in, or pg_hba.conf does not admit it from this machine |
+| the username, where `pg_hba.conf` trusts the connection; a role without `LOGIN`; or, with `tls` enabled, no `pg_hba.conf` entry admits this machine, user and database | the server refused user `"…"` on database `"…"`: the user does not exist, may not log in, or pg_hba.conf does not admit it from this machine |
 | the role has no `CONNECT` on the database | user `"…"` may not connect to database `"…"` (no CONNECT privilege) |
-| the server is starting, stopping or recovering | the server is starting up, shutting down or recovering … |
+| the server is starting, stopping or recovering | the server is starting up, shutting down or recovering, and is not accepting connections yet (a full capture adds `Run the capture again once the database is up.`; `-m3` tries again each cycle) |
 | no free connection slot | the server has no free connection slot … |
-| `tls: enabled` against a server without SSL | tls is enabled for this target, but the server does not accept encrypted connections |
+| with `tls: enabled: false`, no `pg_hba.conf` entry admits this machine, user and database unencrypted (there may be only a `hostssl` one) | pg_hba.conf has no entry that admits user `"…"` on database `"…"` from this machine without encryption, then: If pg_hba.conf admits it with hostssl, set tls: enabled: true in the db: block; otherwise add an entry for it |
+| `tls: enabled` against a server without TLS | tls is enabled for this target, but the server does not accept encrypted connections |
 | a certificate `verifyServerCertificate` rejects | the server's TLS certificate failed verification |
 
 **A wrong username reads the same as a wrong password.** With password
@@ -281,19 +346,27 @@ user that does not exist gets the "refused user" line instead, the same SQLSTATE
 as a role without `LOGIN` and a connection `pg_hba.conf` does not admit.
 
 A cause the table does not list is still reported, with the address or the
-server's SQLSTATE, and its details. The password never appears in the line;
+server's SQLSTATE, and its details; a failure the agent cannot name says so
+(`failed for a reason the agent does not recognise`), and the driver's error after
+`Details:` is the reason. A stop (Ctrl-C) during the dial is a warning, not an error. The password never appears in the line;
 the driver's error names the user and the database, as it does in the
-`connect_error=` row every file closes with.
+`connect_error=` row every file but `pg_errors.txt` closes with.
 
-The run itself still completes. Every `pg_*.txt` file closes with
-`status=connect_failed`, the bundle is uploaded, and the agent exits as usual,
+The run itself still completes. Every `pg_*.txt` file but `pg_errors.txt`, which
+stays empty, closes with `status=connect_failed` (the run's result line for each says
+`the connection failed (see the error above)`, not the driver's error again), the bundle is uploaded, and the agent exits as usual,
 because the bundle's record of the failed attempt is what tells a database that
-could not be reached apart from one that was never configured. Host capture is
+could not be reached apart from one that was never configured. In place of the
+server block, `pg_metadata.txt` has a `pg_metadata_agent` block: the rows of the
+server block the agent can fill without the server, which here say there was
+nothing to go on (`log_access=unknown`, `agent_on_db_host=unknown` with
+`agent_on_db_host_reason=no_connection`). Host capture is
 skipped, since no connection means the agent cannot confirm it runs on the
-database's machine. The host lines say so after the error, and they point to
-`agentOnDbHost` only for a database that is down on this machine. When some
-connections opened but not the one the check runs on, the host line says that
-instead, since the database is up.
+database's machine. The console says nothing about host data after the error,
+since the error is the explanation, except where nothing is accepting
+connections at the target: there one line points to `agentOnDbHost`, for a
+database that is down on this machine. After a wrong password or a wrong
+database name the database is up, and no host line is printed.
 
 ## A database capture is its own run
 
@@ -316,15 +389,11 @@ already uses.** Give the database capture a file of its own:
 ```sh
 ./yc -c app.yaml -p 4821 -s <server> -k <key>   # application capture, no db: block
 ./yc -c db.yaml -s <server> -k <key>            # database capture, db: block, no PID
+./yc -c db.yaml -m3 -s <server> -k <key>        # database monitoring, the same block on a loop
 ```
 
-`-m3` with the block and no application target is refused too, because database
-monitoring is not supported yet:
-
-```
-ERR  A db: block can not run with -m3 - database monitoring is not supported
-     yet. Run without -m3 for a one-shot capture over captureDuration.
-```
+The third is the one combination with `-m3` that is allowed: the block and **no**
+application target. That is database monitoring, described in the next section.
 
 **A database written anywhere else is refused.** The file takes a database only
 as a `db:` block under `options:`. A key the file does not take would otherwise
@@ -336,6 +405,356 @@ at startup with its line and what to write instead:
   form earlier versions read: move its keys under `db:` and add `engine:`;
 - a `databases:` list, at the top level or under `options:`.
 
+## Monitoring a database with `-m3`
+
+`-m3` with a `db:` block whose engine is `postgres`, and no application target,
+monitors the database:
+each M3 cycle takes one small sample of it and sends it to the yCrash server.
+The block is the one a one-shot capture reads, and it is checked the same way,
+`captureDuration` included, so one file serves both:
+
+```yaml
+options:
+  db:
+    - id: orders-primary
+      engine: postgres
+      host: db.internal
+      database: orders_db
+      username: yc_monitor
+      password: ${YC_ORDERS_DB_PASSWORD}
+      captureDuration: 120s
+      frequency: 30s
+```
+
+```sh
+./yc -c db.yaml -m3 -s <server> -k <key>
+```
+
+**The agent takes a sample every minute.** To change that, set `m3Frequency`
+under `options:`; with a `db:` target its default is `1m`. It is the period
+between samples: the first cycle starts at the next whole second after the agent
+starts, and each later one a whole number of periods after it, however long the
+cycle before took. Application monitoring keeps its own default, `3m`, and
+instead waits `m3Frequency` after each cycle ends. With a `db:` target the value
+must be at least `40s` and a whole number of seconds; any other is refused at
+startup:
+
+```
+ERR  20s is too short an m3Frequency for database monitoring. With a db: target
+     it must be at least 40s, and 1m is recommended: set m3Frequency: 1m in the
+     configuration file.
+```
+
+**A cycle still running at the next one's time skips it.** A cycle starts only
+at its scheduled time. If the cycle before is still running then, the agent
+skips that start and waits for the following one; the same goes for starts
+that pass while the machine is paused or when its clock moves forward. The
+console warns, saying when the skipped cycles were due, and the next sample
+counts them in `cycles_skipped=`. If it repeats while the machine runs, raise
+`m3Frequency`. A slow database or yCrash server lengthens a cycle: each
+upload and the cycle's closing call may take up to `httpClientTimeout`, 60
+seconds by default. On the database's host `top` runs beside the reads, but
+alone takes 40 seconds, and the cycle ends only once it has been sent, so at
+`40s` every other cycle is skipped there; `1m` leaves room. When the clock moves
+back, the agent waits until it reaches the next scheduled start, so no sample is
+dated before one already sent, and warns when that is more than a period away.
+It reads the clock at least once a period while it waits, so it notices within
+a period when the clock is put right, and goes on from the next scheduled start.
+
+**No read starts after the cycle's deadline.** The deadline is the period less
+a margin of 15 seconds, or a quarter of the period where that is less: at `1m`
+no read of the database starts after 45 seconds, at `40s` none after 30. A read
+already running when the deadline passes is not stopped: each of its statements
+ends within its own time limit, and the deadline never closes the connection.
+The margin leaves room for that read, the upload and the cycle's closing call.
+A cycle whose reads ran into the deadline still sends its sample, with the
+blocks that need no read of the database (the target, the same-host answer and
+the health check, whose monitoring role figures are then empty). Its last line
+says `status=deadline_exceeded` and names the reads that did not start in
+`blocks_not_read=`, and the console warns. If it happens often, the database is
+answering slowly, and a longer `m3Frequency` gives the reads more time.
+
+**Stopping the agent sends the sample in progress.** On Ctrl-C or `SIGTERM`, a
+cycle taking its sample starts no further read of the database, and no health
+check if it has not started one. A read or health check already running is not
+stopped: it ends within its own time limit, as at the deadline. A cycle still
+connecting finishes connecting, and the check of which machine runs the database
+still runs. The sample is then sent as it stands: its last line says
+`status=cancelled` and names the reads that did not start in
+`blocks_not_read=`, empty when every read had run. Where the deadline had also
+passed when a read was kept from starting, it says `status=deadline_exceeded`
+instead, and a cycle that could not connect, or whose connection was lost,
+says that. The cycle
+sends no closing call after the sample, and does not wait for `top` and `df`
+where it had started them beside the reads: what they have not sent when the
+agent exits is not sent. It removes its directory, unless it had started them,
+since they may still be writing into it, and the agent closes its connection to
+the database and exits. It
+waits for the cycle at most the cycle's margin, 15 seconds at `1m` and 10 at
+`40s`; after that the agent exits without it, and that cycle's sample may not
+reach the server. A second signal exits at once. A stop after
+the cycle sent its sample, or between cycles, exits at once; a cycle still
+running `top` then leaves its directory behind. A stop while a full capture the
+server asked for runs (below) ends it early, as it ends a one-shot capture: its
+files close `status=cancelled` and are sent, and the agent exits once they are
+and, unless `-d` is off, its directory is removed.
+
+**What each cycle sends:**
+
+- `pg_m3.txt`, under a type of its own and the target's `id`. It has one block
+  per read: the server's facts (version, connection limits, whether it is a
+  standby, and the logging and statistics settings), each database's counters,
+  the sessions by state and by what they wait on, lock waits, prepared
+  transactions, the health check below with the monitoring role's own sessions
+  against its connection limit, the sessions grouped by application, the
+  `pg_stat_statements` counters of the 500 statements with the most execution
+  time, the replication senders and slots
+  (on a standby, the receiver and how far replay has got), and the size of the
+  WAL directory. It also carries the target as configured, the same-host
+  answer below, whether a full capture the server asked for is running (below),
+  the server log's new error lines where the agent can read the log (below), and
+  on the database's host the disk usage of the volumes that hold its data
+  directory and WAL. A cycle that could not read the database
+  still sends the file, saying why.
+- `top` and `df`, on the database's host only, sent beside the reads (below).
+- The cycle's closing call to the server, which names the target's `id`.
+
+**One connection, held from cycle to cycle.** Every read goes over one
+connection the agent keeps open, so that sampling goes on when the server has no
+connection slot left, which is when the samples matter most. That connection
+takes a slot for as long as the agent runs. When it is lost, the cycle's sample
+says `status=connection_lost` with the error, the console warns, and the next
+cycle opens a new one; after a stop the console does not say that. When it cannot be opened, the sample says
+`status=connect_failed` with the error, and the console reports it as a one-shot
+capture does (see [When the agent cannot
+connect](#when-the-agent-cannot-connect)): once, and again only when the answer
+changes. The first cycle that connects after refused ones says so, with how many
+cycles were refused and since when: `PostgreSQL connection restored after 3
+failed cycles (unreachable since 10:09:44).` A same-host answer the cycles had
+before the outage is not described again after it.
+
+**A health check on a new connection, every cycle.** A server with no
+connection slot left still answers over the held connection, so each cycle also
+opens a connection of its own, runs `SELECT 1` on it and closes it. It starts
+with the cycle and runs beside the reads, with the held connection's session
+settings and the same 5-second limit to connect. In a cycle that has to open
+the held connection, the first or one after it was lost or refused, it first
+waits for that connection to sign in or be refused, until at most a second
+after the cycle's start: two sign-ins at the same moment to a server one slot
+from its limit are often both refused, and the held connection is the one that
+keeps the reads going. A failed health check is not retried: the next cycle
+makes its own, so a single failure may be a problem that lasted only a moment.
+The sample's `health_check` block says how long the connection and the statement
+took and what failed; a refusal for want of a slot comes with the server's own
+message, which says whose limit was reached. A failed health check does not
+change how the cycle closes, and the sample is sent once the reads and the
+health check have both ended. The health check signs in as the monitoring
+role, beside the held connection: leave the role and the database room for
+both under any `CONNECTION LIMIT`, or the health check is refused every cycle.
+
+**Host data only on the database's host.** Each cycle checks whether this
+machine runs the database, as a one-shot capture does and with the same
+10-second limit (see [Where to run it](#where-to-run-it)). Where it does, `top`
+and `df` start as soon as the check has answered and run beside the reads, each
+sent on its own; the cycle's closing call waits for them. The sample then also
+has a `host_volumes` block, one row per directory, the data directory and its
+`pg_wal`, with the size of the volume that holds it and the bytes used on it.
+Space the volume keeps for the superuser counts as used, so a volume with only
+that space left reads as full. A directory that cannot be measured keeps its
+row, with `error` set to `permission_denied`, `not_found` or `other`. Elsewhere
+`top`, `df` and `host_volumes` are left out, the sample's
+`agent_on_db_host_reason` says why, and the console says so, in one line, whenever
+the answer changes: a measured no is an information line; an unknown answer is
+a warning where a step would fix it (run the agent with `--pid=host`, or as the
+`postgres` OS user) and an information line otherwise. A yes that came from
+`agentOnDbHost: true` says that it was declared, not that it was confirmed.
+Each cycle also prints one line in words for its sample, for example
+`orders-primary: sample sent; PostgreSQL was read.`, followed by the sample's
+`status=`, `sent=` and `agent_on_db_host=` keys in parentheses.
+
+**The last answer holds through an outage.** A cycle that cannot check, because
+it has no connection, the check's statement failed or the check ran out of
+time, keeps the last yes or no a cycle measured: the sample says
+`agent_on_db_host_by=carried`, with that answer's reason and no evidence, and
+the console says so. So while the database is down on this machine, `top`, `df`
+and `host_volumes` are still sent, the volumes those of the directories the
+database last named, which is when they matter most. A check that answered
+`unknown` is not kept. `agentOnDbHost: true` counts only until a cycle has
+measured a yes or a no; from then on the last measured answer decides.
+`host_volumes` says `reason=no_connection` while no cycle has connected since
+the agent started, and `reason=settings_unread` where cycles connected but no
+read of the server's settings has named the directories.
+
+**The server log's errors, where the agent can read the log.** Each sample has a
+`log_error_lines` block with the entries the server logged at `ERROR`, `FATAL`
+or `PANIC` since the cycle before, deadlocks and statement timeouts among them.
+It reads the log file the server names, as a one-shot capture's log artifacts
+do, so it needs `log_access=direct` (see [`log_access` is a permission, not a
+location](#log_access-is-a-permission-not-a-location)); where the agent cannot
+read the log, the block says why in `reason=`, with no lines and no `matched=`.
+A role with `LOGIN` alone is not told where the log is, and reads
+`reason=unresolved`. The cycle that first opens the log starts at its end, so
+nothing logged before is sent. Of a stderr entry only its first line is sent,
+prefix included; the `DETAIL`, `HINT`, `CONTEXT` and `STATEMENT` lines after it
+are not. Of a csvlog or jsonlog record eight fields are sent: the time, level,
+error code, message, role, database, application name and process type. A
+cycle sends the first 200 lines and counts the rest in `lines_dropped=`. In
+csvlog and jsonlog the monitoring role's own entries are left out and counted in
+`monitoring_user_lines=`; a stderr line names no role, so there they are sent
+with the rest. The levels are matched by their English names, as the one-shot
+capture's log artifacts match theirs, so a translated level, such as German's
+`FEHLER`, is not matched. The console says so on the first cycle that does not
+read the log, and again when that changes: why, and what would let the agent
+read it, as a warning where the agent runs on the database's machine or cannot
+tell; a plain line where it does not, since that log is out of its reach. A
+cycle that cannot connect is passed over, since its connection error says why;
+a new log file at a rotation is not a change. Where the log is read after it was
+not, a line says so.
+
+The values a message quotes are replaced with `<redacted>`, as in
+`pg_errors.txt` (see [What leaves the database](#what-leaves-the-database)).
+That rests on the messages being in English: where the server's `lc_messages`
+is not `C`, `POSIX` or an English locale, or is empty, which leaves the language
+to the server's environment, or was set other than for the whole server (for
+roles, a database or a session), each message is replaced whole, and the level
+and error code stay.
+So is each message until a cycle has read `lc_messages`; the last value read
+holds through an outage.
+
+The log is read on while the database is down: a cycle with no connection still
+reads what the log gained, and follows a rotation through the data directory and
+log settings the database last named, so the `FATAL` and `PANIC` lines of a
+crash or a restart are sent. The log settings are read again in every cycle that
+connects, so a log the server starts writing while the agent runs is found; the
+block that first reads it says `resolved_late=true`, since what the log held
+before is not sent. Once the settings say `logging_collector` is off, the log the
+agent has open is read to its end and closed, and the blocks after it say
+`reason=collector_off`.
+
+**A role only the agent signs in with.** The samples leave the monitoring role's
+own sessions out of every session count, and its statements out of the
+statement list, so that the agent does not report itself. A role the
+application also signs in with would hide the application's sessions and
+statements too. Grant the role `pg_monitor`, as for a one-shot capture (see
+[Which role to use](#which-role-to-use)). A role with `LOGIN` alone still runs.
+The sample then says `has_pg_read_all_stats=false`, the session counts and the
+statement list say how many rows they could not see (`hidden`,
+`statements_hidden`), the sessions grouped by application come back empty,
+other roles' replication rows hold only their `pid` and `application_name`, and
+the WAL directory's block says `reason=permission_denied`, as does
+`host_volumes` on the database's host, since such a role may not read where the
+data directory is.
+
+**Statement texts are sent once each, and redacted.** A listed statement's
+counters go in every sample. Its text goes in each sample until the server
+answers one of them with success. It is sent again only over a new connection,
+or when the statement drops out of the list and comes back. Each text is cut at
+1,000 characters, and its values are replaced with `<redacted>`, as in
+`pg_slow_queries.txt` (see [What leaves the
+database](#what-leaves-the-database)). Where reading the texts fails or runs out
+of time, the agent waits 15 cycles before it tries again.
+
+**Every read has the 5-second limit a one-shot capture's statements have.** On
+a server holding so many locks that reading `pg_locks` takes longer, in the
+order of a million, that read is cancelled in every cycle: the sample's lock
+block says `status=TIMEOUT`, and the server logs one
+`ERROR: canceling statement due to statement timeout` a cycle.
+
+**A full capture when the server asks for one.** The server can answer a
+cycle's closing call with `capture-db <id>`, naming the target's `id`. The agent
+then runs the one-shot capture `./yc -c db.yaml` would, over the block's
+`captureDuration` and `frequency`, and uploads it. Its uploads carry the time
+the server gave for the incident, so that the server files them with it, or the
+time the request arrived where the server gave none the agent could read, and
+every one names the target's `id`. It runs beside the cycles, which go on taking
+and sending their samples, and one at a time: a `capture-db` that arrives while
+one runs is ignored, with a console line, and each sample says whether one is
+running and since when (`deep_capture_running` and `deep_capture_started`). It
+writes into a directory of its own under `storagePath`,
+`yc-db-<timestamp>-<id>`, and removes it after its last upload unless `-d` is
+off. It opens three connections, one per speed, beside the held connection and
+the health check's: leave the monitoring role and the database room for six
+under any `CONNECTION LIMIT`, the sixth for a new held connection while the
+server still counts one just lost. Where it finds no slot, its files say
+`connect_failed`, as a one-shot capture's do, and the samples go on over the
+held connection. Every other action is ignored, with a console line: a
+`capture-db` naming another `id`, and `capture <pid>`, since a process is
+captured by its application's own installation (see [A database capture is its
+own run](#a-database-capture-is-its-own-run)).
+
+**The full capture takes what the cycles know.** It is started with what the
+cycles last read that it may not be able to read itself, since a full capture
+is usually asked for while something is wrong: the yes or no a cycle last
+measured, the log settings and the log file the cycles read, and the log's
+language and time zone. Where its own same-host check reaches no answer
+(no connection, a failed statement, or out of time), `pg_metadata.txt` writes
+the cycles' answer as `agent_on_db_host_by=carried`, with no evidence, and a yes
+captures host data over the window, as a measured one does. A carried no stops
+host capture, and is not reported as contradicting `agentOnDbHost`. Where its
+connections are refused, `pg_deadlocks.txt`, `pg_timeouts.txt`,
+`pg_checkpoint_log.txt` and `pg_errors.txt` still read the log, from its end
+when the window opens: the file the cycles read, where the agent can still open
+it (`log_resolved_by=m3`), or else the file `current_logfiles` or the log
+directory names under the cycles' settings. They follow a rotation the same
+way, except where the cycles found the file through `pg_current_logfile()`,
+which needs a connection; and they close `connect_failed` with the samples they
+took. `pg_errors.txt` has no header line to say either, and holds only the
+entries it read. Where the agent can open the cycles' file, the console's
+connection error says that only the server log was read. `pg_metadata_agent`
+names the file, the log settings, the data directory, `lc_messages` and
+`log_timezone`. A full capture whose connections open reads the database as a
+one-shot capture does: its own check and its own log settings decide.
+
+**The log before the incident.** A full capture that `capture-db` starts also
+writes `pg_log_history.txt`, uploaded under `dt=pgLogHistory`: every entry the
+server logged from 15 minutes before the incident time to where the capture's
+log tails begin, at every level and each whole, read once as the capture
+starts. It reads to the end of the log; only an entry the server is still
+writing, whose last line has not ended, is left to the tails. The tails begin
+where the history ended, in the file it read last, and follow a rotation from
+there, so no entry is in two files and none falls between them. The entries are placed by
+their own times, read in `log_timezone`: an abbreviation such as `EST` names no
+zone by itself, and `UTC` and `GMT` are read as offset 0 in any zone, as entries
+written before `log_timezone` changed may be. Where the window crosses a
+rotation, the files before the current one are read too, those `log_directory`
+holds under `log_filename`'s pattern, newest first by when they were last
+written, or by name where two were last written in the same second, at most 32
+of them; each file is a block, oldest first, under the log tails' keys and
+`window_start=` and `window_end=`, when it read the log's end. The file keeps the
+latest 10,000 entries and 16 MB, as written; once an entry does not fit, no older
+one is kept, and the block says `truncated=true` and counts the rest as
+`lines_dropped=`. It cuts an entry over 256 KB, whatever its number of lines, and
+reads only the first 1 MB of a longer one (`events_truncated=` counts both). It
+reads back through at most 256 MB of log (`scan_truncated=true` and
+`skipped_bytes=` where it stops short, `error=` where a read fails), and counts a
+csvlog or jsonlog stretch that does not read as a record as `events_unreadable=`.
+Where it did not find an entry older than the window, the oldest block says
+`window_start_reached=false` and why, in `window_start_reached_reason=`:
+`no_earlier_file`, `file_limit`, `scan_limit`, `read_error`,
+`entries_without_time` (more than 100 entries in a row without a time, which it
+cannot place among the others) or the reason a file before it could not be read.
+Where the entries cannot be placed, a block says why in their place:
+`reason=no_entry_times` where `log_line_prefix` writes no time (`%m`, `%t` or
+`%n`) or a file's entries carry none, `reason=timezone_unknown` where the agent
+cannot load `log_timezone`. A file before the current one that cannot be listed,
+opened or placed has a block of its own, with the reason a log tail would give (a
+role that may not read `log_directory` is not told where the earlier files are),
+and the history stops there. A repeated hour is placed by its abbreviation (`CEST`
+or `CET`). In stderr an entry at
+a level the tails do not know, such as German's `FEHLER`, is read as part of the
+entry before it and placed with it. Without a connection it reads the file the
+cycles read, as the tails do. A one-shot capture writes no history. The run's
+summary line for the file says where the history is short: `10000 entries kept,
+523 older ones dropped`, `does not go back the full 15 minutes before the
+incident (the log has no earlier file)`, or `no entries written (log_line_prefix
+gives the entries no time)`.
+
+**`-onlyCapture` is ignored under `-m3`.** It is cleared at startup, with a
+warning that says so, and every cycle uploads. A database capture that has to
+stay local is the one-shot run: `./yc -c db.yaml -onlyCapture`.
+
+**One runner per database.** See [One sampler per cluster](#one-sampler-per-cluster).
+
 ## What a capture writes
 
 Every artifact is a `pg_*.txt` file in the bundle, uploaded under a type of its
@@ -344,7 +763,10 @@ own. Read once, at the start:
 - `pg_metadata.txt` — the target as configured, its `id` and `tls:` settings included;
   the server's version, settings and capabilities; its uptime as
   `uptime_seconds`; the same-host verdict and what it decided; and the
-  tablespace locations.
+  tablespace locations. Where its connection was refused, the
+  `pg_metadata_agent` block takes the place of the server's: the log's settings
+  and location and the same-host verdict, as far as the agent knows them without
+  the server.
 - `pg_catalog_map.txt` — the names the OIDs in `pg_locks` resolve to:
   `pg_class` (tables, indexes, materialized views and partitioned tables),
   `pg_namespace` and `pg_database`, every row, unsorted and uncapped. The first
@@ -360,14 +782,23 @@ closing one:
   whose `backend_type` is `client backend`. A sample holds at most 1000
   sessions; `sessions_total` is how many there were, so above 1000 the counts
   by application and role cover only the sessions written.
-- `pg_health.txt` — `pg_stat_database`, every database in the cluster.
+- `pg_health.txt` — `pg_stat_database`, every database in the cluster, up to
+  1,000 a sample; `databases_total` is how many there were, and
+  `truncated=true` says there were more.
 - `pg_xid_age.txt` — each database's transaction-ID age, `age(datfrozenxid)`,
   oldest first and `template0` included: how far each is from wraparound.
 - `pg_replication.txt` — the WAL senders, and the replication slots with
   `retained_bytes`, the WAL each slot holds back. On a primary that is measured
   from `pg_current_wal_lsn()`. A standby cannot call that, so there it is
-  measured from the WAL received so far, `pg_last_wal_receive_lsn()`, and it is
-  empty on a standby that is not streaming.
+  measured from the greater of the WAL received and the WAL replayed
+  (`pg_last_wal_receive_lsn()`, `pg_last_wal_replay_lsn()`): after the standby
+  restarts, the WAL received is behind what it has already replayed until the
+  primary writes again, and there is none until it streams. On a primary and a
+  standby alike, the column is empty only for a slot with no `restart_lsn`.
+  The slots carry the view's columns up to PostgreSQL 19's
+  `slotsync_skip_reason`, why the last sync of a slot to a standby was skipped.
+  A column the server is too old to have is empty, and on a block with slots
+  `optional_columns=` names the ones it has.
 - `pg_nondefault_settings.txt` — every setting not at its built-in default, with
   passwords replaced (see *What leaves the database*).
 - `pg_memory.txt` — `pg_shmem_allocations`, the server's shared memory by
@@ -386,29 +817,31 @@ closing one:
   `last_autoanalyze` and `n_mod_since_analyze`: when the planner's statistics
   were last taken, and how many rows have changed since. Each sample holds the
   50 tables with the most dead tuples and the 50 whose sequential scans have
-  read the most rows, a table in both written once, so 50 to 100 rows;
-  `tables_total` is how many tables they were chosen from. Each sample ranks
+  read the most rows, a table in both written once, so at most 100 rows;
+  `tables_total` is how many tables they were chosen from, and
+  `truncated=true` says the lists left some of them out. Each sample ranks
   afresh, so a table can be in one sample and not the other.
 - `pg_index_usage.txt` — `pg_stat_user_indexes` with each index's size, and
   from `pg_index` whether it is a primary key (`indisprimary`) or unique
   (`indisunique`). Each sample holds the 50 least-used indexes, the largest
   first where the scan counts tie, and the 50 most-used, an index in both
-  written once; `indexes_total` is how many indexes they were chosen from. The
-  least-used list leaves out primary key and unique indexes: they enforce a
-  constraint and cannot be dropped as unused, and they sit at zero scans on a
-  table that is written to but never looked up by its key. The most-used list
-  holds every kind. The sizes are read in the same statement as the scan
-  counts, so a filesystem slow enough to run that statement past its 5s limit
-  loses the sample.
+  written once; `indexes_total` is how many indexes they were chosen from, and
+  `truncated=true` says the lists left some of them out. The least-used list
+  leaves out primary key and unique indexes: they enforce a constraint and
+  cannot be dropped as unused, and they sit at zero scans on a table that is
+  written to but never looked up by its key. The most-used list holds every
+  kind. The sizes are read in the same statement as the scan counts, so a
+  filesystem slow enough to run that statement past its 5s limit loses the
+  sample.
 - `pg_tablespaces.txt` — each tablespace's size.
 - `pg_slow_queries.txt` — `pg_stat_statements`, including `stddev_exec_time`
   and `max_exec_time`, with the values in the statement text replaced. Each
   sample holds the 100 statements with the highest `total_exec_time`, heaviest
-  first; `statements_total` is how many statements they were chosen from. The
-  ranking is by totals since the statistics were last reset, not by time spent
-  inside the window, so a statement that only became slow during the capture
-  can be below the 100, and a statement can be in one sample and not the
-  other.
+  first; `statements_total` is how many statements they were chosen from, and
+  `truncated=true` says there were more than 100. The ranking is by totals
+  since the statistics were last reset, not by time spent inside the window, so
+  a statement that only became slow during the capture can be below the 100,
+  and a statement can be in one sample and not the other.
 - `pg_explain.txt` — query plans, when `explain:` is set, their constants
   replaced.
 
@@ -419,14 +852,15 @@ every file; `target_id`, the configured `id`; the engine and its version,
 second describes the read: `sample_id`, the sample it belongs to; `source`,
 what was read; `start_ts`, `end_ts` and `duration_ms`, when its statements ran
 and how long they took; `status`; `rows`, how many rows the block holds (plans,
-in `pg_explain.txt`); and `truncated`, whether a cap cut them. `status` is `OK`,
-`ERROR` for a statement that failed, `TIMEOUT` for one the server cancelled at
-its 5s limit or that ran out the agent's own time, and `TRUNCATED` for a plan
-cut at its size cap. A block with nothing to show by design — a view the role
-may not read, an extension that is not created — is `OK` and says why with
-`reason=`. The rest of each file, and the files read once and copied from the
-log, keep one header line, except `pg_errors.txt`, which has none;
-`pg_metadata.txt` records the `target_id` in its target block.
+in `pg_explain.txt`); and `truncated`, whether a cap cut them or a top list
+left some out. `status` is `OK`, `ERROR` for a statement that failed,
+`TIMEOUT` for one the server cancelled at its 5s limit or that ran out the
+agent's own time, and `TRUNCATED` for a plan cut at its size cap. A block
+with nothing to show by design — a view the role may not read, an extension
+that is not created — is `OK` and says why with `reason=`. The rest of each
+file, and the files read once and copied from the log, keep one header line,
+except `pg_errors.txt`, which has none; `pg_metadata.txt` records the
+`target_id` in its target block.
 
 Copied from the server's log every 10 seconds, where the log is readable (see
 *Where to run it*): `pg_deadlocks.txt`, `pg_timeouts.txt`,
@@ -452,13 +886,21 @@ pg_errors.txt written (360/360 samples); 81234 log entries copied, size limit of
 ```
 
 It gives the entries copied (only where the log was read), why the log was not
-read and in how many samples (`cannot open <path>`, `log file not found`,
-`logging_collector is off`, `log settings not read`), the 32 MB limit, the log
+read and in how many samples (`cannot open <path>`, `this role cannot see where
+the log is`, `no log file where the settings point`, `logging_collector is off`,
+`log settings not read`), the 32 MB limit, the log
 skipped unread when more than 16 MB arrived between two reads, the times the log
 file was truncated while read, the entries cut at 256 KB, and the unfinished
-lines dropped at a gap or at the window's end. The levels are matched by their English
-names, as the other log tails match theirs, so a server writing translated
-stderr messages leaves the file empty.
+lines dropped at a gap or at the window's end. The levels are matched by their
+English names, as the other log tails match theirs. jsonlog always writes them
+in English; stderr and csvlog write them in the server's language, so on a
+German server an `ERROR`, logged as `FEHLER`, is not matched there, and in
+stderr its lines are read as part of the entry before them, where they are
+replaced whole (see *What leaves the database*).
+
+A full capture that the server asks for under `-m3` also writes
+`pg_log_history.txt`, the log from 15 minutes before the incident (see
+[Monitoring a database with `-m3`](#monitoring-a-database-with--m3)).
 
 ## Which database to name
 
@@ -527,8 +969,9 @@ least three connections under any `CONNECTION LIMIT`.
 
 ### One exception: `explain: all`
 
-`pg_monitor` does not let the agent plan a query. Under `explain: all` every
-candidate comes back `error=permission denied for table …`, and that file is a
+`pg_monitor` does not let the agent plan a query. Under `explain: all` its
+candidates come back `error=permission denied for table …`, or `for schema …`
+where the table sits in a schema the role cannot use, and that file is a
 finding rather than an absence — the grant is the fix:
 
 ```sql
@@ -536,8 +979,10 @@ GRANT pg_read_all_data TO yc_monitor;
 ```
 
 `pg_read_all_data` is a predefined role since PostgreSQL 14. It is broader than
-this needs; the narrower alternative is per-table `GRANT SELECT` on the tables
-you expect to appear.
+this needs, and it answers both refusals: it reads every table and uses every
+schema. The narrower alternative is `GRANT SELECT` on each table you expect to
+appear, and `GRANT USAGE ON SCHEMA` on each schema they sit in; every role can
+use `public` unless that was revoked.
 
 **With the qualifier that matters:** `EXPLAIN` runs the executor's permission
 checks, so this grant yields plans for SELECT-shaped candidates only. INSERT,
@@ -546,6 +991,12 @@ UPDATE, DELETE and MERGE candidates still return `permission denied` under
 result, and the answer is **not** to grant write privileges to a monitoring
 role — an unplanned write candidate is a smaller loss than a monitoring role
 that can write.
+
+**A refused candidate is also an `ERROR` in the server log,** so it appears in
+`pg_errors.txt` and in anything that watches the log. A capture causes at most
+five: every `EXPLAIN` the agent submits counts towards the five plans it may ask
+for, refused or not. Where the server logs the failing statement, as it does by
+default, that statement opens with `/* yCrash-DB-Agent */`.
 
 `explain: all` also wants `database:` pointed at the application database. Under
 the `postgres` default most candidates are counted `excluded_other_database`, and
@@ -563,7 +1014,8 @@ and the block says `reason=permission_denied`, so nothing is silently missing.
 `pg_capacity.txt`'s WAL block is one: `pg_ls_waldir()` needs `pg_monitor`. The
 log tails are another, and say more: without the grant they cannot find the log
 at all, so they say `reason=unresolved` (`pg_errors.txt`, which has no header
-line, is left empty).
+line, is left empty), and the console says the role cannot see where the server
+log is and that `pg_monitor` would let it.
 
 `pg_replication.txt` is the first exception and it is worth understanding before
 reading one. `pg_stat_replication` does not refuse a least-privilege role — it
@@ -771,7 +1223,14 @@ replaced whole, never dropped. What goes and what stays:
   network address or a JSON path could not be read from (`syntax error in tsquery:
   "<redacted>"`), an XML document's error with the text around it (`line 1:
   <redacted>`), and the variables `plpgsql.print_strict_params` lists
-  (`parameters: p = '<redacted>'`). Any other message or `DETAIL` that ends on a
+  (`parameters: p = '<redacted>'`). A logical replication conflict's `DETAIL`
+  (from 18; an `ERROR` for `insert_exists`) loses everything from the first key
+  or row it names to its last parenthesis, as one `<redacted>`, the column names
+  of a first key or replica identity kept (`key (id)=(<redacted>)`, `remote row
+  (<redacted>)`): a row's values are written unquoted and can hold any text, so
+  where one ends cannot be told. 19 names the remote row before the key, so its
+  `insert_exists` keeps only `Could not apply remote change: remote row
+  (<redacted>).`, without the index, transaction and time on the line after. Any other message or `DETAIL` that ends on a
   quoted text after a colon loses that text too (`invalid size: "<redacted>"`),
   since that is where the server puts input it could not read; a name that ends
   a message this way, such as a locale's or an option's, goes with it. In a
@@ -801,19 +1260,109 @@ replaced whole, never dropped. What goes and what stays:
   `&lt;redacted&gt;`, as the server escapes any `<`.
 - In csvlog and jsonlog only the fields that changed are encoded again, the way the
   server encodes them; everything else in the record is as read.
+- **In stderr, a line that is no entry's own is replaced whole.** The server
+  begins each later line of an entry with a TAB, or with the prefix and a field's
+  keyword. A line with neither, read with the entry before it, is another's: a
+  csvlog or jsonlog record written into the stderr file at a `log_destination`
+  change, before its own file opened, or a command's output (`archive_command`).
+  It is replaced as one `<redacted>`, with the lines after it in that field. A
+  `BACKTRACE:` line (`backtrace_functions`), function names and addresses, is
+  written as read. One that holds a level's
+  keyword and a colon, `ERROR:` say, is read as an entry of its own instead, and
+  what comes before the keyword is written as read.
 
 **What this does not catch:** text an application writes itself — a `RAISE
 EXCEPTION` message, `DETAIL` or `HINT`, such as `customer 12345 over limit` — is in
 no shape the agent knows, and stays; so does a value an application writes into
 dynamic SQL without quoting it, which reads as a name. A value the server, or an
 extension, quotes elsewhere in a message, in a shape that is not on the agent's
-list, passes as written, and a `HINT` line always does. The
-message shapes are English, as the tails' matching is: a server whose `lc_messages`
-translates them writes values the shapes do not find. In csvlog and jsonlog a
-deadlock's `DETAIL` in another language is replaced whole, and so is a translated
-constraint violation's, by its SQLSTATE; other translated messages pass as written.
+list, passes as written, and in English a `HINT` line always does. The
+message shapes are English, as the tails' matching is. So where the server's
+`lc_messages` is not `C`, `POSIX` or an English locale, or is empty, which leaves
+the language to the server's environment, every field of an entry but its SQL is
+replaced whole: the message (after the error code a verbose stderr log writes
+before it), `DETAIL`, `HINT` and `CONTEXT`, and in stderr `LOCATION` too. The SQL
+keeps its shape, with its values replaced: `STATEMENT` and `QUERY`, csvlog's
+`query` and `internal_query`, jsonlog's `statement` and `internal_query`. In
+stderr a line at a level the tail does not know, such as German's `FEHLER`, is
+read as part of the field before it, and so is a line from another session where
+`log_line_prefix` names the user or the database; after the SQL such a line, with
+every line after it in that field, is replaced by one `<redacted>`. A plan
+`auto_explain` logged keeps the plan rules, since its text is never translated,
+and the lines of other entries after it are replaced the same way. In
+`pg_explain.txt` the error an `EXPLAIN` got is in the language of the agent's own
+session, which it came to; where that is not English, its message is replaced
+whole, after its level and before its code.
+
+Each log tail reads `lc_messages` with the other log settings, as its own session
+sees it, and until it has, it counts the language as not English. Only a value
+set for the whole server counts as English (`pg_settings.source` of `default`,
+`configuration file` or `command line`): one set for roles, `ALTER ROLE ALL`
+included, for a database or for a session says nothing of the language the other
+sessions write in, nor of the server's own, in which it logs what comes before a
+session's settings apply, such as a refused password. So setting
+`lc_messages = 'C'` for the monitoring role does not make a German log English.
+Another role or database with an `lc_messages` of its own logs in that language,
+which the tail does not see, and the settings are read once, so a change of
+`lc_messages` during the window is not seen either. `pg_metadata.txt` carries
+`lc_messages`, not where it was set.
 There is no switch to turn the redaction off, and `-onlyCapture` is still the
 control for a bundle that must not leave your perimeter.
+
+**`pg_log_history.txt` keeps every level,** where the log tails keep only what
+they match, so it carries what the server logs below `ERROR` too. Its entries
+take the log tails' rules above, a deadlock report's statements included at
+whatever level it is logged, and these for the places entries below `ERROR`
+carry values in, after the error code a verbose stderr log writes first:
+
+- the SQL in the message itself, after `statement:` (`log_statement`),
+  `duration: … statement:` (`log_min_duration_statement`), and a prepared
+  statement's `parse`, `bind` or `execute <name>:`, which can name a portal
+  (`<name>/<portal>:`) or fetch from one (`execute fetch from …`): its values
+  are replaced as a `STATEMENT` field's are, the names kept. A name runs to its
+  first `: `; where the SQL after it then ends inside a string or a quoted name,
+  as it does when the name holds a quote, the SQL is replaced as one
+  `<redacted>`;
+- a `DETAIL` with a prepared statement's bind values, `parameters:` (up to 16)
+  or `Parameters:` (from 17): each quoted value is replaced, `NULL` kept;
+- a `DETAIL` that begins `prepare:`, the text of a statement prepared with SQL's
+  `PREPARE`, logged after its `EXECUTE`: its values are replaced;
+- `auto_explain`'s plans, `duration: … plan:`, in any of its four formats: the
+  plan rules `pg_explain.txt` uses replace the constants, the query's text and,
+  from 16, its `Query Parameters`;
+- a setting a reload changed, `parameter "…" changed to "…"`: the new value,
+  which can be a connection string with its password; and a configuration file
+  a reload could not read, `syntax error in file "…" line …, near token "…"`:
+  the token;
+- a logical replication conflict's `DETAIL` at `LOG` (`update_missing`,
+  `delete_missing`, `update_origin_differs` and the rest), by the conflict rule
+  above;
+- pgaudit's `AUDIT:` line: its statement field by the SQL rules, in the csv
+  quoting pgaudit gave it, and its parameter list as one `<redacted>` (`<none>`,
+  `<not logged>`, `<previously logged>` and `<long param suppressed>` kept); the class, command and object fields stay. A line
+  whose fields cannot be read, such as one cut inside its statement, keeps only
+  those before the statement. pgaudit itself writes a password as `<REDACTED>`;
+- pg_cron's `cron job … starting:`, the job's command: its values are replaced
+  as a statement's are.
+
+Text a function builds, `RAISE LOG` or `RAISE WARNING`, has no shape to split,
+and is written as the server wrote it, as a `RAISE EXCEPTION`'s message is in
+`pg_errors.txt`. So is any other message in English that is in none of the
+shapes above. Where `lc_messages` is not English (above), the shapes are
+translated, so the history replaces every entry's message (a plan's too),
+`DETAIL`, `HINT` and `CONTEXT` whole, and redacts as SQL only the fields that hold
+nothing but SQL. Measured on 14 to 19 in every log format each writes, in German,
+and on 17 with `log_error_verbosity = verbose`, with `log_statement = all`,
+`log_min_duration_statement = 0` and `auto_explain`: no value planted in a simple
+query, a `DO` body, a password, a bind, a portal, a cursor, an `EXECUTE` sent as
+SQL, a plan, a deadlock, a reloaded setting or a conflict was left. Nor was one
+in what pgaudit (1.6 to 19.0, `pgaudit.log = all`, `log_parameter` and
+`log_relation` on) and pg_cron 1.6 wrote on 14 to 19: session and object audit,
+bind parameters, a `DO` block's statements, a function's argument, and a job's
+command, its failure and pg_cron's own bookkeeping. Settings that print a statement's tree (`debug_print_parse`,
+`debug_print_rewritten`, `debug_print_plan`) write its constants as byte values in
+a `DETAIL` that is in none of these shapes, so they are written as read (measured
+on 18); they are for debugging the server and should be off.
 
 Three things follow:
 
@@ -836,8 +1385,10 @@ Three things follow:
   `pg_stat_statements.track_utility` row says whether utility statements are
   tracked at all. Setting it to `off` closes it for future statements; the
   entries already recorded stay until they age out or the statistics are reset.
-- **`-onlyCapture` keeps everything local.** It writes the bundle and uploads
-  nothing, which is the mode to use while a security review is pending.
+- **`-onlyCapture` keeps everything local, on a one-shot run.** It writes the
+  bundle and uploads nothing, which is the mode to use while a security review
+  is pending. Under `-m3` it is ignored and every cycle uploads; see
+  [Monitoring a database with `-m3`](#monitoring-a-database-with--m3).
 
 **`pg_nondefault_settings.txt` carries every setting changed from its default,
 with passwords replaced.** A setting's value can hold a connection string —
@@ -971,7 +1522,8 @@ on it, which close with `status=connect_failed` and
 `connect_error=too_many_connections`; the next connection is still tried, and
 the ones that opened run to the end. Any other refusal — the address, TLS, the
 password, the database — would fail every connection the same way, so it is
-tried once, and every file closes `connect_failed`. Either way the console
+tried once, and every file closes `connect_failed` (`pg_errors.txt`, with no
+header lines, stays empty). Either way the console
 names the refusal in one line; see *When the agent cannot connect*.
 
 **A connection lost mid-capture.** Each connection is held for the whole
@@ -979,7 +1531,7 @@ window, and the agent does not reconnect: a new connection would restart every
 delta baseline under the same artifact. When the driver reports one closed — a
 terminated backend, a broken network, a failover — that connection's timeline
 stops at the sample that found out, and the closing block of every file sampled
-on it says `status=connection_lost` with a `samples_written` below
+on it but `pg_errors.txt`, which has none, says `status=connection_lost` with a `samples_written` below
 `samples_expected` and,
 in `connection_error=`, the error the driver closed the connection on: the
 server's own message where it sent one — `FATAL: terminating connection due to
@@ -1037,10 +1589,18 @@ describe the machine that ran the script, so a database capture takes them only
 when the run establishes that this is the database's machine. It does that by
 looking up the backend process the server reported for its own connection —
 `pg_metadata.txt` records the answer in `agent_on_db_host`, the test behind it,
-and, whenever the answer is not `yes`, the reason. `host_artifacts` says what
+and, whenever the answer is not `yes`, the reason. The lookup has 10 seconds:
+where it does not finish in that time (a `ps` or PowerShell command that does
+not return, or a read of the process table that blocks), or the capture stops
+while it runs, the answer is `unknown` with `reason=probe_timeout`, and host
+artifacts are skipped unless `agentOnDbHost: true` is set. `host_artifacts` says what
 the run did with it, so a bundle with no host files explains itself, and
 `host_metrics_available` says the same as `true` or `false`. The agent log
-carries the deployment change that would turn most reasons into a `yes`.
+carries the deployment change that would turn most reasons into a `yes`. An
+agent in a container of its own answers `unknown` with `reason=container`: it
+sees no process outside that container, so it cannot tell a sidecar on the
+database's machine from another machine, and a `no` would switch host capture
+off for the sidecar. A sidecar takes host artifacts with `agentOnDbHost: true`.
 
 Two things follow. A run against a managed service or a remote host never
 uploads a foreign machine's process list and connection table under the
@@ -1089,7 +1649,29 @@ the logging collector at all.** Debian and Ubuntu packaging ships
 `logging_collector = off` and redirects the server's stderr through the cluster
 wrapper to `/var/log/postgresql/postgresql-NN-main.log` — a file PostgreSQL
 cannot name, so the agent refuses to guess at it. Every log artifact reports
-`reason=collector_off` in every deployment until the collector is enabled. The
+`reason=collector_off` (`pg_errors.txt` stays empty, and the run's summary line
+says `logging_collector is off`) in every deployment until the collector is
+enabled.
+
+Whichever of these a capture meets, the console says once, as the capture ends,
+that the server log was not read, why, and what the capture lacks for it. Where
+the agent runs on the database's machine, or cannot tell, it is a warning that
+names the change that lets the agent read the log: run it as the `postgres` OS
+user or give its account read access (deployments 1 and 2), turn the collector
+on, or grant the role `pg_monitor`. Where the agent does not run there, a plain
+line says so, since the log is out of its reach:
+
+```
+WRN The PostgreSQL server log was not read: the agent cannot open
+    /var/lib/postgresql/data/log/postgresql-2026-12-03_111123.log. This capture
+    has none of the log's errors, deadlocks, lock timeouts or checkpoints. Run
+    the agent as the postgres OS user, or let its account read the log: a
+    log_directory outside the data directory, log_file_mode = 0640, and the
+    account in the postgres group.
+INF The PostgreSQL server log was not read, since the agent does not run on the
+    database's machine. This capture has none of the log's errors, deadlocks,
+    lock timeouts or checkpoints.
+``` The
 PGDG RPM packaging and the official containers run the collector, and are
 deployments 1–3 territory.
 
@@ -1129,7 +1711,9 @@ that value opens (`invalid input syntax for type integer: "<redacted>`). The sam
 is done for a record flushed with `partial_event=true` while the server was
 still writing it: its last message or `DETAIL` is read as cut when a quote or a
 parenthesis in it has no partner yet. csvlog
-and jsonlog records carry their own end and are not held this way. Nothing is
+and jsonlog records carry their own end and are not held this way. In csvlog, text
+that does not parse as a record, such as the end of one that began before the
+tail's first read, is skipped up to the next record, with `carry_dropped=true`. Nothing is
 lost and nothing is written twice; which sample a record appears in is governed
 by what the server logged after it, not by when it happened.
 
@@ -1156,7 +1740,8 @@ it — and keep the `db:` block in that host's configuration file and
 nowhere else.
 
 Sharing one configuration file across N hosts running `-m3` is the way this
-usually happens by accident. Today that mistake cannot reach the database,
-because `-m3` refuses a database block (see
-[A database capture is its own run](#a-database-capture-is-its-own-run)) — but
-the refusal is a side effect, not a guard, so the rule stands on its own.
+usually happens by accident: N runners with that file give the database N
+monitoring loops, each holding a connection, for as long as they run. Each
+sample names its runner and its target, so the server can see the duplication,
+but the agent cannot see the other runners and does not try to. Keep the block
+on one host.

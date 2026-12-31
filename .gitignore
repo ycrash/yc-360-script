@@ -4,6 +4,7 @@ vendor
 scripts/bak.*
 yc-*
 !/cmd/yc-fake-server/
+!/cmd/yc-db-faults/
 yc
 .claude
 .codesight

@@ -3,13 +3,12 @@ package ondemand
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path"
@@ -25,6 +24,8 @@ import (
 	"yc-agent/internal/capture"
 	"yc-agent/internal/capture/executils"
 	"yc-agent/internal/capture/java"
+	"yc-agent/internal/capture/mysql"
+	"yc-agent/internal/capture/postgres"
 	runtimedetect "yc-agent/internal/capture/runtime"
 	"yc-agent/internal/config"
 	"yc-agent/internal/logger"
@@ -71,14 +72,27 @@ func start() bool {
 // additional information to pass into FullCapture.
 type CaptureOptions struct {
 	DotnetAsyncGCPaths map[int]string // pid → absolute path to accumulated async GC log
-	// Dir is the absolute path of a capture directory the caller owns. M3
-	// passes the directory of its cycle, which it has already chdir'd into, so
-	// the capture's artifacts go there. Empty means FullCapture uses its own.
+	// Dir is the absolute path of the directory the capture writes into. Empty
+	// means a yc-<timestamp> directory FullCapture creates, or under -m3 a
+	// yc-api-<timestamp> one.
 	Dir string
+
+	// CreateDir has FullCapture create Dir and, with -d, remove it once the
+	// capture has ended.
+	CreateDir bool
 
 	// SkipPostgres and SkipMySQL suppress the database capture for this call.
 	SkipPostgres bool
 	SkipMySQL    bool
+
+	// PostgresLastKnown and MySQLLastKnown are what the M3 cycles that start the capture
+	// last read of the database, used where the capture cannot read it itself.
+	PostgresLastKnown postgres.LastKnown
+	MySQLLastKnown    mysql.LastKnown
+
+	// Incident is when the server dated the incident a capture-db asked about, which
+	// the database capture's log history ends 15 minutes after; zero writes none.
+	Incident time.Time
 }
 
 // withSkipDatabase merges both flags into opts rather than replacing it, so M3's
@@ -127,7 +141,13 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 		}
 
 		if len(config.GlobalConfig.CaptureCmd) > 0 {
-			_, err := executils.RunCaptureCmd(pid, config.GlobalConfig.CaptureCmd)
+			// It runs in the directory the caller gives, an M3 cycle's, else in the agent's.
+			var dir string
+			if len(opts) > 0 {
+				dir = opts[0].Dir
+			}
+
+			_, err := executils.RunCaptureCmd(pid, config.GlobalConfig.CaptureCmd, dir)
 			if err != nil {
 				logger.Log("WARNING: runCaptureCmd failed %s", err)
 				continue
@@ -149,9 +169,9 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 				captureOpts = withSkipDatabase(opts)
 			}
 
-			url := FullCapture(pid, name, hd, tags, timestamp, captureOpts...)
-			if len(url) > 0 {
-				rUrls = append(rUrls, url)
+			reportURL := FullCapture(pid, name, hd, tags, timestamp, captureOpts...)
+			if len(reportURL) > 0 {
+				rUrls = append(rUrls, reportURL)
 			}
 		}
 	}
@@ -159,18 +179,23 @@ func ProcessPids(pids []int, pid2Name map[int]string, hd bool, tags string, time
 	return
 }
 
-// ProcessDatabase runs the database capture for the configured target. There is no
-// pid to pass: one run monitors one database, so the target is the configuration
-// itself, and PID 0 is the same no-process capture a one-shot database run takes.
-// opts passes on, so M3 can name the directory of its cycle.
-func ProcessDatabase(hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
+// ProcessDatabase runs the configured database's capture, PID 0 as a one-shot run takes,
+// with incident as its ts= and the time its log history is read back from.
+func ProcessDatabase(incident time.Time, hd bool, tags string, opts ...CaptureOptions) (rUrl string) {
 	if !config.GlobalConfig.DBTargetConfigured() {
 		logger.Log("No db: block is configured, no action needed.")
 
 		return
 	}
 
-	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, "", opts...)
+	opt := CaptureOptions{}
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
+	opt.Incident = incident
+
+	return FullCapture(0, config.GlobalConfig.AppName, hd, tags, common.FormatAgentTimestamp(incident), opt)
 }
 
 func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, opts ...CaptureOptions) (rUrl string) {
@@ -180,6 +205,11 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 		return
 	}
 	defer Wg.Done()
+
+	var opt CaptureOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 
 	var err error
 	defer func() {
@@ -201,7 +231,7 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 		// A.1 Define yc-server endpoint and parameters
 		{
 			now, timezone := common.GetAgentCurrentTime()
-			timestamp = now.Format("2006-01-02T15-04-05")
+			timestamp = now.Format(common.TimestampLayout)
 
 			if tsParam == "" {
 				tsParam = timestamp
@@ -209,10 +239,19 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 			// parameters = fmt.Sprintf("de=%s&ts=%s", getOutboundIP().String(), tsParam)
 			timezoneBase64 := base64.StdEncoding.EncodeToString([]byte(timezone))
 			parameters = fmt.Sprintf("de=%s&ts=%s&timezoneId=%s", getOutboundIP().String(), tsParam, timezoneBase64)
+
+			// Every request of a database capture names its target, as its files do.
+			if id := config.GlobalConfig.DBTargetID(); id != "" {
+				parameters += "&target_id=" + url.QueryEscape(id)
+			}
+
 			endpoint = fmt.Sprintf("%s/ycrash-receiver?%s", config.GlobalConfig.Server, parameters)
 		}
 
-		// A.2 Setup capture directory: yc-$timestamp
+		// A.2 Setup capture directory: yc-$timestamp, or the caller's. Only a directory
+		// created here is removed, and only the capture's own yc-$timestamp is packed.
+		// Relative paths a user names resolve against the agent's working directory,
+		// which the capture never changes.
 		// TODO: This has a similar functionality with m3. It might be good to extract this to a common reusable function.
 		{
 			captureDir := "yc-" + timestamp
@@ -220,37 +259,36 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 				captureDir = filepath.Join(config.GlobalConfig.StoragePath, captureDir)
 			}
 
-			// The directory the capture tasks write to. They still write to
-			// the working directory, so this must be the directory the code
-			// below chdirs into, or the inherited one when it doesn't.
+			var createDir, packDir bool
+
 			switch {
-			case len(opts) > 0 && opts[0].Dir != "":
-				cctx.Dir = opts[0].Dir
+			case opt.Dir != "":
+				cctx.Dir = opt.Dir
+				createDir = opt.CreateDir
 			case !config.GlobalConfig.M3:
 				cctx.Dir, err = filepath.Abs(captureDir)
-				if err != nil {
-					return
-				}
+				createDir = true
+				packDir = config.GlobalConfig.OnlyCapture
 			default:
-				// Under -m3 without a Dir (API mode running next to M3),
-				// nothing is created or chdir'd into.
-				cctx.Dir, err = os.Getwd()
-				if err != nil {
-					return
-				}
+				// Under -m3 without a Dir, an /action capture running next to M3's
+				// cycles: a directory of its own, which no cycle writes into or removes.
+				cctx.Dir, err = filepath.Abs(filepath.Join(config.GlobalConfig.StoragePath, "yc-api-"+timestamp))
+				createDir = true
 			}
 
-			{
-				if !config.GlobalConfig.M3 {
-					err = os.Mkdir(captureDir, 0777)
-					if err != nil {
-						return
-					}
+			if err != nil {
+				return
+			}
+
+			if createDir {
+				err = os.Mkdir(cctx.Dir, 0777)
+				if err != nil {
+					return
 				}
 				// Cleanup capture dir
 				if config.GlobalConfig.DeferDelete {
 					defer func() {
-						err := RemoveDirWithRetry(captureDir)
+						err := RemoveDirWithRetry(cctx.Dir)
 						if err != nil {
 							logger.Log("WARNING: Can not remove the current directory: %s", err)
 							return
@@ -259,38 +297,17 @@ func FullCapture(pid int, appName string, hd bool, tags string, tsParam string, 
 				}
 			}
 
-			{
-				// Store current dir for later
-				dir, err := os.Getwd()
-				if err != nil {
-					return
-				}
-
-				// Chdir to the capture dir (yc-$timestamp)
-				if !config.GlobalConfig.M3 {
-					err = os.Chdir(captureDir)
-					if err != nil {
-						return
-					}
-				}
-
+			// Registered after the removal, so the directory is packed before it is removed.
+			if packDir {
 				defer func() {
-					// Chdir to the original dir
-					err := os.Chdir(dir)
+					name, err := CompressFolder(captureDir)
 					if err != nil {
-						logger.Log("WARNING: Can not chdir: %s", err)
+						logger.Log("WARNING: Can not compress the folder into a zst file: %s", err)
 						return
 					}
-					if config.GlobalConfig.OnlyCapture {
-						name, err := CompressFolder(captureDir)
-						if err != nil {
-							logger.Log("WARNING: Can not compress the folder into a zst file: %s", err)
-							return
-						}
-						logger.StdLog("All dumps can be found in %s", name)
-						if logger.Log2File {
-							logger.Log("All dumps can be found in %s", name)
-						}
+					logger.StdLog("All dumps can be found in %s", name)
+					if logger.Log2File {
+						logger.Log("All dumps can be found in %s", name)
 					}
 				}()
 			}
@@ -354,7 +371,7 @@ Ignored errors: %v
 
 	if pidPassed {
 		// Ungated, this would run the customer's gc/td/hdCaptureCmd against pid 0.
-		UpdatePaths(pid, &gcPath, &tdPath, &hdPath)
+		UpdatePaths(pid, cctx.Dir, &gcPath, &tdPath, &hdPath)
 	}
 
 	var dockerID string
@@ -398,7 +415,7 @@ Ignored errors: %v
 		boomi := config.GlobalConfig.Boomi
 		if boomi {
 			now, _ := common.GetAgentCurrentTime()
-			timestamp := now.Format("2006-01-02T15-04-05")
+			timestamp := now.Format(common.TimestampLayout)
 			logger.Log("CAPTURING BOOMI DETAILS..%s->", config.GlobalConfig.BoomiUrl)
 			capture.CaptureBoomiDetails(cctx, endpoint, timestamp, pid)
 		}
@@ -457,7 +474,7 @@ Ignored errors: %v
 			// ------------------------------------------------------------------------------
 			logger.Log("Executing Node.js runtime captures for PID %d...", pid)
 
-			nodeCtx := capture.ResolveNodeCapture(pid)
+			nodeSession := capture.ResolveNodeCapture(pid)
 
 			if capture.NodeHasTraceGCFlag(pid) {
 				if stdoutPath, err := capture.ResolveNodeGCStdoutPath(pid); err == nil && stdoutPath != "" {
@@ -467,28 +484,28 @@ Ignored errors: %v
 
 			// GC log (continuous split, or on-demand dumpGC fallback).
 			gc = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeGC{
-				Pid: pid,
-				Ctx: nodeCtx,
+				Pid:     pid,
+				Session: nodeSession,
 			}))
 
 			// Process overview.
 			nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"PROCESS OVERVIEW", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeProcessOverview{
-				Pid: pid,
-				Ctx: nodeCtx,
+				Pid:     pid,
+				Session: nodeSession,
 			}))})
 
 			// Heap summary (heap substitute).
 			hdsubLog = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapSummary{
-				Pid: pid,
-				Ctx: nodeCtx,
+				Pid:     pid,
+				Session: nodeSession,
 			}))
 
 			// CPU profile (hook-only). On by default. -nodejsCPUProfile=false or
 			// -minimalTouch skips it.
 			if config.NodeCPUProfileEnabled() {
 				nodeCPUProfile = goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeCPUProfile{
-					Pid: pid,
-					Ctx: nodeCtx,
+					Pid:     pid,
+					Session: nodeSession,
 				}))
 			} else if config.GlobalConfig.MinimalTouch {
 				logger.Log("CPU Profile skipped for PID %d: -minimalTouch is set", pid)
@@ -503,8 +520,8 @@ Ignored errors: %v
 			// -minimalTouch skips them even when the flag is set.
 			if config.NodeWorkerCPUProfileEnabled() {
 				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"WORKER CPU PROFILES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeWorkerCPUProfiles{
-					Pid: pid,
-					Ctx: nodeCtx,
+					Pid:     pid,
+					Session: nodeSession,
 				}))})
 			} else if config.GlobalConfig.MinimalTouch {
 				logger.Log("Worker CPU Profiles skipped for PID %d: -minimalTouch is set", pid)
@@ -519,8 +536,8 @@ Ignored errors: %v
 			// pause grows with the live heap. See capture.NodeHeapProfile.
 			if config.NodeMemoryProfileEnabled() {
 				nodeExtraCaptures = append(nodeExtraCaptures, nodeNamedCapture{"MEMORY PROFILE", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHeapProfile{
-					Pid: pid,
-					Ctx: nodeCtx,
+					Pid:     pid,
+					Session: nodeSession,
 				}))})
 			} else if config.GlobalConfig.MinimalTouch {
 				logger.Log("Memory Profile skipped for PID %d: -minimalTouch is set", pid)
@@ -530,11 +547,11 @@ Ignored errors: %v
 
 			// Diagnostic Report page artifacts (hook-only).
 			nodeExtraCaptures = append(nodeExtraCaptures,
-				nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeEventLoopLag{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeUnhandledRejections{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeModuleInventory{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHandleGrowth{Pid: pid, Ctx: nodeCtx}))},
-				nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodePendingPromises{Pid: pid, Ctx: nodeCtx}))},
+				nodeNamedCapture{"EVENT LOOP LAG", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeEventLoopLag{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"UNHANDLED REJECTIONS", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeUnhandledRejections{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"MODULE INVENTORY", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeModuleInventory{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"HANDLE GROWTH", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodeHandleGrowth{Pid: pid, Session: nodeSession}))},
+				nodeNamedCapture{"PENDING PROMISES", goCapture(endpoint, capture.WrapRun(cctx, &capture.NodePendingPromises{Pid: pid, Session: nodeSession}))},
 			)
 		default:
 			// ------------------------------------------------------------------------------
@@ -665,9 +682,13 @@ Ignored errors: %v
 	// No pid relationship, like ping; a db: target with engine: postgres is the switch.
 	// Holds its window open for captureDuration, which is why a database-only run takes minutes.
 	var pgCapture chan capture.Result
-	skipPostgres := len(opts) > 0 && opts[0].SkipPostgres
-	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() && !skipPostgres {
-		pgCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.PostgresCapture{Target: pg, RunCtx: stopping}))
+	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() && !opt.SkipPostgres {
+		pgCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.PostgresCapture{
+			Target:    pg,
+			RunCtx:    stopping,
+			LastKnown: opt.PostgresLastKnown,
+			Incident:  opt.Incident,
+		}))
 	}
 
 	// ------------------------------------------------------------------------------
@@ -675,9 +696,13 @@ Ignored errors: %v
 	// ------------------------------------------------------------------------------
 	// The same switch for engine: mysql; a db: block names one engine.
 	var myCapture chan capture.Result
-	skipMySQL := len(opts) > 0 && opts[0].SkipMySQL
-	if my := config.GlobalConfig.MySQL; my.IsConfigured() && !skipMySQL {
-		myCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.MySQLCapture{Target: my, RunCtx: stopping}))
+	if my := config.GlobalConfig.MySQL; my.IsConfigured() && !opt.SkipMySQL {
+		myCapture = goCapture(endpoint, capture.WrapRun(cctx, &capture.MySQLCapture{
+			Target:    my,
+			RunCtx:    stopping,
+			LastKnown: opt.MySQLLastKnown,
+			Incident:  opt.Incident,
+		}))
 	}
 
 	useGlobalConfigAppLogs := false
@@ -1464,7 +1489,7 @@ func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (m
 	}
 
 	now, timezoneIANA := common.GetAgentCurrentTime()
-	timestamp := now.Format("2006-01-02T15-04-05")
+	timestamp := now.Format(common.TimestampLayout)
 	timezone, _ := now.Zone()
 	cpuCount := runtime.NumCPU()
 	allTags := mergeTags(tags, computeSystemTags(appRuntime, config.GlobalConfig.NodejsCaptureMode,
@@ -1478,62 +1503,60 @@ func writeMetaInfo(dir string, processId int, appName, endpoint, tags string) (m
 	return
 }
 
-func RunGCCaptureCmd(pid int) (path []byte, err error) {
-	cmd := config.GlobalConfig.GCCaptureCmd
+// RunGCCaptureCmd runs -gcCaptureCmd in dir and returns the path it printed, joined to dir
+// when relative.
+func RunGCCaptureCmd(pid int, dir string) (path []byte, err error) {
+	return runPathCommand(pid, config.GlobalConfig.GCCaptureCmd, dir)
+}
+
+// RunTDCaptureCmd runs -tdCaptureCmd as RunGCCaptureCmd runs -gcCaptureCmd.
+func RunTDCaptureCmd(pid int, dir string) (path []byte, err error) {
+	return runPathCommand(pid, config.GlobalConfig.TDCaptureCmd, dir)
+}
+
+// RunHDCaptureCmd runs -hdCaptureCmd as RunGCCaptureCmd runs -gcCaptureCmd.
+func RunHDCaptureCmd(pid int, dir string) (path []byte, err error) {
+	return runPathCommand(pid, config.GlobalConfig.HDCaptureCmd, dir)
+}
+
+// runPathCommand runs cmd, a command that prints the path of a file it found or wrote,
+// in dir. A relative path names a file in dir. A failed command's output is returned
+// as it is, with the error.
+func runPathCommand(pid int, cmd, dir string) (path []byte, err error) {
 	if len(cmd) < 1 {
 		return
 	}
-	path, err = executils.RunCaptureCmd(pid, cmd)
+	path, err = executils.RunCaptureCmd(pid, cmd, dir)
 	if err != nil {
 		return
 	}
 	path = bytes.TrimSpace(path)
+	// TODO: check on Windows: a path rooted without a drive (\dumps\gc.log) or with a drive
+	// and no root (D:gc.log) is not IsAbs, so it is joined to dir; absJavaHome (internal/cli) keeps both.
+	if len(path) > 0 && dir != "" && !filepath.IsAbs(string(path)) {
+		path = []byte(filepath.Join(dir, string(path)))
+	}
 	return
 }
 
-func RunTDCaptureCmd(pid int) (path []byte, err error) {
-	cmd := config.GlobalConfig.TDCaptureCmd
-	if len(cmd) < 1 {
-		return
-	}
-	path, err = executils.RunCaptureCmd(pid, cmd)
-	if err != nil {
-		return
-	}
-	path = bytes.TrimSpace(path)
-	return
-}
-
-func RunHDCaptureCmd(pid int) (path []byte, err error) {
-	cmd := config.GlobalConfig.HDCaptureCmd
-	if len(cmd) < 1 {
-		return
-	}
-	path, err = executils.RunCaptureCmd(pid, cmd)
-	if err != nil {
-		return
-	}
-	path = bytes.TrimSpace(path)
-	return
-}
-
-func UpdatePaths(pid int, gcPath, tdPath, hdPath *string) {
+// UpdatePaths fills each path still empty from its capture command, run in dir.
+func UpdatePaths(pid int, dir string, gcPath, tdPath, hdPath *string) {
 	var path []byte
 	if len(*gcPath) == 0 {
-		path, _ = RunGCCaptureCmd(pid)
+		path, _ = RunGCCaptureCmd(pid, dir)
 		if len(path) > 0 {
 			*gcPath = string(path)
 		}
 	}
 	if len(*tdPath) == 0 {
 		// Thread dump: Attempt 4: tdCaptureCmd argument (real step is 2 ), adjusting tdPath argument
-		path, _ = RunTDCaptureCmd(pid)
+		path, _ = RunTDCaptureCmd(pid, dir)
 		if len(path) > 0 {
 			*tdPath = string(path)
 		}
 	}
 	if len(*hdPath) == 0 {
-		path, _ = RunHDCaptureCmd(pid)
+		path, _ = RunHDCaptureCmd(pid, dir)
 		if len(path) > 0 {
 			*hdPath = string(path)
 		}
@@ -1545,24 +1568,9 @@ func RequestFin(endpoint string) (resp []byte, err error) {
 		err = errors.New("in only capture mode")
 		return
 	}
-	transport := http.DefaultTransport.(*http.Transport)
-	transport.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: !config.GlobalConfig.VerifySSL,
-	}
-	path := config.GlobalConfig.CACertPath
-	if len(path) > 0 {
-		pool := x509.NewCertPool()
-		var ca []byte
-		ca, err = os.ReadFile(path)
-		if err != nil {
-			return
-		}
-		pool.AppendCertsFromPEM(ca)
-		transport.TLSClientConfig.RootCAs = pool
-	}
-	httpClient := &http.Client{
-		Transport: transport,
-		Timeout:   config.GlobalConfig.HttpClientTimeout.Duration(),
+	httpClient, err := capture.NewServerClient(config.GlobalConfig.HttpClientTimeout.Duration())
+	if err != nil {
+		return
 	}
 	req, err := http.NewRequest("POST", endpoint, nil)
 	if err != nil {

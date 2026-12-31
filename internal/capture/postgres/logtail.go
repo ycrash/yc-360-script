@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,6 +113,15 @@ type logSettings struct {
 	// tails ignore it.
 	logLinePrefix string
 
+	// lcMessages is the language the server writes its messages in, which decides
+	// whether the full capture's message rules apply, and lcMessagesSource where it
+	// was set (pg_settings.source).
+	lcMessages       string
+	lcMessagesSource string
+
+	// logTimezone is the zone the server writes entries' times in.
+	logTimezone string
+
 	// serverAddr is host(inet_server_addr()); empty means a unix socket, which is
 	// itself proof the server is this host.
 	serverAddr string
@@ -126,6 +136,23 @@ type logSettings struct {
 	// read is false when the statement behind these failed, which is the
 	// difference between reason=unresolved and reason=settings_unread.
 	read bool
+}
+
+// collectorOff reports whether the settings read say the server writes no log file.
+func (s logSettings) collectorOff() bool {
+	return s.read && strings.EqualFold(s.loggingCollector, "off")
+}
+
+// english reports whether these settings say the server writes its messages in
+// English. Settings not read say nothing, so they count as another language.
+func (s logSettings) english() bool {
+	return s.read && englishLanguage(s.lcMessages, s.lcMessagesSource)
+}
+
+// sessionEnglish reports whether the session that read these settings gets its own
+// errors in English, wherever its lc_messages was set.
+func (s logSettings) sessionEnglish() bool {
+	return s.read && englishLocale(s.lcMessages)
 }
 
 // functionDenied is whether the function route's call would be refused: the form
@@ -148,6 +175,9 @@ const logSettingsSQL = `SELECT
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'logging_collector'),
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_destination'),
     (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_line_prefix'),
+    (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'lc_messages'),
+    (SELECT source FROM pg_catalog.pg_settings WHERE name = 'lc_messages'),
+    (SELECT setting FROM pg_catalog.pg_settings WHERE name = 'log_timezone'),
     host(inet_server_addr()),
     has_function_privilege('pg_catalog.pg_current_logfile()', 'EXECUTE'),
     has_function_privilege('pg_catalog.pg_current_logfile(text)', 'EXECUTE')`
@@ -161,13 +191,14 @@ func readLogSettings(ctx context.Context, q Querier) (logSettings, error) {
 	defer cancel()
 
 	var dataDirectory, logDirectory, logFilename, loggingCollector, logDestination,
-		logLinePrefix, serverAddr *string
+		logLinePrefix, lcMessages, lcMessagesSource, logTimezone, serverAddr *string
 
 	var currentLogfile, currentLogfileFormat *bool
 
 	err := q.QueryRow(ctx, logSettingsSQL).Scan(
 		&dataDirectory, &logDirectory, &logFilename, &loggingCollector, &logDestination,
-		&logLinePrefix, &serverAddr, &currentLogfile, &currentLogfileFormat)
+		&logLinePrefix, &lcMessages, &lcMessagesSource, &logTimezone, &serverAddr, &currentLogfile,
+		&currentLogfileFormat)
 	if err != nil {
 		return logSettings{}, err
 	}
@@ -179,6 +210,9 @@ func readLogSettings(ctx context.Context, q Querier) (logSettings, error) {
 		loggingCollector:           text(loggingCollector),
 		logDestination:             text(logDestination),
 		logLinePrefix:              text(logLinePrefix),
+		lcMessages:                 text(lcMessages),
+		lcMessagesSource:           text(lcMessagesSource),
+		logTimezone:                text(logTimezone),
 		serverAddr:                 text(serverAddr),
 		currentLogfileDenied:       isFalse(currentLogfile),
 		currentLogfileFormatDenied: isFalse(currentLogfileFormat),
@@ -200,6 +234,10 @@ type logSource struct {
 	format     logFormat
 	resolvedBy string
 
+	// route is the route that found a file taken from the M3 cycles; empty where
+	// resolvedBy names the route.
+	route string
+
 	// available is every destination the cluster writes, so a bundle says what
 	// it could have read as well as what it did.
 	available []logFormat
@@ -214,7 +252,17 @@ type logSource struct {
 	// functionSkipped: the function route was not called, since this role may not
 	// execute pg_current_logfile.
 	functionSkipped bool
+
+	// settingsHidden: no route found the log, and this role may not read data_directory
+	// or log_directory, which say where it is.
+	settingsHidden bool
+
+	// missing: the file named, which could not be read, does not exist on this machine.
+	missing bool
 }
+
+// rotationRoute is the route a rotation is checked through: the one that found the file.
+func (s logSource) rotationRoute() string { return cmp.Or(s.route, s.resolvedBy) }
 
 func (s logSource) formatNames() string {
 	names := make([]string, len(s.available))
@@ -261,11 +309,12 @@ func (t *logTail) matchedBy() string {
 
 // Three routes in order. pg_current_logfile() is denied to pg_monitor on PG14-16 (EXECUTE grant landed in 17); current_logfiles needs only data_directory.
 // Not redundant: a hardened deployment can expose log_directory but not data_directory, where only the function route finds the current file.
+// A nil q has no connection, so the function route is not taken.
 func resolveLogSource(ctx context.Context, q Querier, s logSettings, redact func(error) string) logSource {
 	var src logSource
 
 	// No route needed: collector off means there is no file.
-	if s.read && strings.EqualFold(s.loggingCollector, "off") {
+	if s.collectorOff() {
 		src.reason = reasonCollectorOff
 		return src
 	}
@@ -275,23 +324,26 @@ func resolveLogSource(ctx context.Context, q Querier, s logSettings, redact func
 		return finishLogSource(src, s)
 	}
 
-	src.functionSkipped = s.functionDenied()
+	// Without a connection there is no server to ask.
+	if q != nil {
+		src.functionSkipped = s.functionDenied()
 
-	raw, format, available, err, ok := resolveFromFunction(ctx, q, s)
-	if err != nil && redact != nil {
-		src.err = redact(err)
-	}
-	if ok {
-		src.raw, src.format, src.available, src.resolvedBy = raw, format, available, resolvedByFunction
-
-		// Relative path with no data_directory to resolve against: the route didn't
-		// conclude, but raw is kept as what the server said.
-		if resolved := finishLogSource(src, s); resolved.path != "" {
-			return resolved
+		raw, format, available, err, ok := resolveFromFunction(ctx, q, s)
+		if err != nil && redact != nil {
+			src.err = redact(err)
 		}
+		if ok {
+			src.raw, src.format, src.available, src.resolvedBy = raw, format, available, resolvedByFunction
 
-		src.resolvedBy = ""
-		src.format = ""
+			// Relative path with no data_directory to resolve against: the route didn't
+			// conclude, but raw is kept as what the server said.
+			if resolved := finishLogSource(src, s); resolved.path != "" {
+				return resolved
+			}
+
+			src.resolvedBy = ""
+			src.format = ""
+		}
 	}
 
 	if raw, format, available, ok := resolveFromGlob(s); ok {
@@ -305,6 +357,8 @@ func resolveLogSource(ctx context.Context, q Querier, s logSettings, redact func
 	if !s.read {
 		src.reason = reasonSettingsUnread
 	}
+
+	src.settingsHidden = s.read && (s.dataDirectory == "" || s.logDirectory == "")
 
 	return src
 }
@@ -321,6 +375,9 @@ func finishLogSource(src logSource, s logSettings) logSource {
 
 	if !isReadable(resolved) {
 		src.reason = reasonUnreadable
+
+		_, err := os.Stat(resolved)
+		src.missing = errors.Is(err, fs.ErrNotExist)
 	}
 
 	return src
@@ -603,6 +660,9 @@ type eventMatch struct {
 	// is run as its own tail runs it, so no entry is copied by both tails.
 	severity []string
 	exclude  []eventMatch
+
+	// every takes each entry, whatever its level, translated levels included.
+	every bool
 }
 
 // messageDecides is true when no code alone can match: every SQLSTATE the
@@ -632,6 +692,10 @@ func (m eventMatch) matches(sqlstate, message string) bool {
 
 // matchesRecord is the csvlog and jsonlog test, where a record carries its level and code.
 func (m eventMatch) matchesRecord(severity, sqlstate, message string) bool {
+	if m.every {
+		return true
+	}
+
 	if len(m.severity) == 0 {
 		return m.matches(sqlstate, message)
 	}
@@ -642,6 +706,10 @@ func (m eventMatch) matchesRecord(severity, sqlstate, message string) bool {
 
 // matchesStderr is the stderr test, where a line carries its level but no code.
 func (m eventMatch) matchesStderr(severity, message string) bool {
+	if m.every {
+		return true
+	}
+
 	if len(m.severity) == 0 {
 		return m.matchesMessage(message)
 	}
@@ -710,6 +778,13 @@ func keywordIndex(line string, keywords []string) int {
 	return at
 }
 
+// eventRedaction is what a log tail replaces in each matched event before writing it.
+type eventRedaction interface {
+	// endedEvent returns event, read in format and left by the tail as end says, with
+	// its values replaced, and how many it replaced.
+	endedEvent(event []byte, format logFormat, end eventEnd) ([]byte, int)
+}
+
 // logTail is stateful across samples: file handle, offset, and a partial event
 // held over from one Sample call to the next.
 type logTail struct {
@@ -721,7 +796,23 @@ type logTail struct {
 
 	// redaction is what is replaced in each event before it is written; nil copies
 	// events verbatim.
-	redaction *logRedaction
+	redaction eventRedaction
+
+	// firstLines writes a matched stderr entry's first line as soon as that line is
+	// whole, in place of the whole entry once the next one shows where it ended.
+	firstLines bool
+
+	// monitoringUser is the role whose csvlog and jsonlog records are left out before
+	// they are counted, and counted on their own; empty leaves out none.
+	monitoringUser string
+
+	// maxLines is the most events one read writes; the others are counted. 0 is no limit.
+	maxLines int
+
+	// rereadSettings reads the settings at every read that has a connection, in place
+	// of keeping the first ones read. A read that fails, or has no connection, keeps
+	// the last ones read.
+	rereadSettings bool
 
 	// noHeaders writes each block's body without its header line, so the file holds
 	// only the log's entries.
@@ -732,6 +823,19 @@ type logTail struct {
 
 	settings     logSettings
 	haveSettings bool
+
+	// knownSettings and knownFile are what the M3 cycles last read, used only by a tail
+	// without a connection: the settings until it has some, the file at its first open.
+	knownSettings logSettings
+	knownFile     logSource
+
+	// start, unless nil, is where pg_log_history.txt ended, at which the tail's first
+	// open of that file begins in place of the file's end.
+	start *logStart
+
+	// tried is whether the tail has tried to open its source before, so that a first
+	// open after that says the interval before it was never read.
+	tried bool
 
 	source logSource
 
@@ -775,9 +879,68 @@ func newLogTail(name string, match eventMatch) logTail {
 	return logTail{name: name, scope: "cluster", match: match}
 }
 
+// setLastKnown gives the tail the log settings and the file the M3 cycles last read.
+func (t *logTail) setLastKnown(k LastKnown) {
+	t.knownSettings, t.knownFile = k.logSettings, k.logFile
+}
+
+// readsWithoutConnection reports whether the tail has log settings to read the log by
+// without a connection.
+func (t *logTail) readsWithoutConnection() bool { return t.knownSettings.read }
+
+// openAt has the tail's first open of start's file begin where start says.
+func (t *logTail) openAt(start *logStart) { t.start = start }
+
+// logStart is where pg_log_history.txt ended in path, the file it read last, in format.
+// path is empty until the history has read.
+type logStart struct {
+	path   string
+	format logFormat
+	offset int64
+}
+
+// openAtHistory opens the file pg_log_history.txt read, where it ended, in place of
+// source's, which a rotation since may have replaced; the rotation check then moves on.
+func (t *logTail) openAtHistory(source logSource) (logSource, bool) {
+	if t.start == nil || t.start.path == "" || t.lostPath != "" || source.reason != "" {
+		return source, false
+	}
+
+	historyFile := source
+	historyFile.path, historyFile.format = t.start.path, t.start.format
+
+	if err := t.open(historyFile, openAtHistoryEnd); err != nil {
+		return source, false
+	}
+
+	return historyFile, true
+}
+
 // consumed excludes carried bytes, which belong to whichever block finally writes
 // them — keeping from_offset/to_offset free of gaps and double-counting.
 func (t *logTail) consumed() int64 { return t.offset - int64(len(t.pending)) }
+
+// newRead starts a read at the current position, with the tail's rules for writing
+// what it matches.
+func (t *logTail) newRead() *tailRead {
+	return &tailRead{
+		from:           t.consumed(),
+		redaction:      t.readRedaction(),
+		firstLines:     t.firstLines,
+		monitoringUser: t.monitoringUser,
+		maxLines:       t.maxLines,
+	}
+}
+
+// readRedaction is the tail's redaction for one read: the full capture's rules, in
+// the language the settings last read give.
+func (t *logTail) readRedaction() eventRedaction {
+	if rules, ok := t.redaction.(*logRedaction); ok {
+		return rules.inLanguage(t.settings)
+	}
+
+	return t.redaction
+}
 
 // tailRead is one sample's worth of reading, and every header key that is a
 // statement about it rather than about the source.
@@ -809,8 +972,21 @@ type tailRead struct {
 	// redaction is the tail's, applied to each event before the byte cap, so a long
 	// statement's replacement does not leave its tail cut short; redacted counts what it
 	// replaced.
-	redaction *logRedaction
+	redaction eventRedaction
 	redacted  int
+
+	// firstLines, monitoringUser and maxLines are the tail's. monitoringUserLines
+	// counts the monitoring user's records left out, written the events written, and
+	// dropped the matched events maxLines left out.
+	firstLines          bool
+	monitoringUser      string
+	maxLines            int
+	monitoringUserLines int
+	written             int
+	dropped             int
+
+	// maxEventLines cuts a stderr entry at that many lines; 0 is MaxEventLines.
+	maxEventLines int
 
 	// entry is where the stderr matcher stands, carried from one read to the next.
 	entry stderrPosition
@@ -818,10 +994,12 @@ type tailRead struct {
 
 func (r *tailRead) body() []byte { return bytes.Join(r.events, nil) }
 
+func (r *tailRead) eventLineLimit() int { return cmp.Or(r.maxEventLines, MaxEventLines) }
+
 // sample always writes exactly one block, even when there's nothing to read — a
 // missing sample= would be an unexplained gap in the sequence.
 func (t *logTail) sample(ctx context.Context, q Querier, w io.Writer, sc SampleContext) error {
-	read, ok := t.readSample(ctx, q, sc)
+	read, ok, _ := t.readSample(ctx, q, sc.ErrorText)
 	if !ok {
 		return t.writeReasonBlock(w, sc)
 	}
@@ -831,57 +1009,88 @@ func (t *logTail) sample(ctx context.Context, q Querier, w io.Writer, sc SampleC
 
 // readSample is one scheduled sample's reading without its block: resolve, read, follow a
 // rotation. A held event stays held for the next sample. False when there is no source
-// open to read, and t.source says why.
-func (t *logTail) readSample(ctx context.Context, q Querier, sc SampleContext) (*tailRead, bool) {
-	resolvedLate := t.resolveOnce(ctx, q, sc)
+// open to read, and t.source says why. q is nil where there is no connection to ask: the
+// settings last read then hold, and the routes that need the server are not taken. The
+// error is why the settings could not be read; errorText renders every error the
+// source records.
+func (t *logTail) readSample(ctx context.Context, q Querier, errorText func(error) string) (*tailRead, bool, error) {
+	resolvedLate, settingsErr := t.resolveOnce(ctx, q, errorText)
 
 	if t.file == nil {
-		return nil, false
+		return nil, false, settingsErr
 	}
 
-	read := &tailRead{from: t.consumed(), resolvedLate: resolvedLate, redaction: t.redaction}
+	read := t.newRead()
+	read.resolvedLate = resolvedLate
 
 	t.readOpenFile(read, time.Time{})
 	t.followRotation(ctx, q, read)
 
+	// With its collector off the server writes no file: what the open one held has
+	// been read, and the next read says why there is nothing more.
+	if t.rereadSettings && t.settings.collectorOff() {
+		t.flushPending(read)
+		t.closeFile()
+	}
+
 	read.to = t.consumed()
 
-	return read, true
+	return read, true, settingsErr
 }
 
 // resolveOnce resolves and opens the source the first time it can and is a no-op after;
 // a failure retries next call, so a log that becomes readable mid-window is still picked
-// up. It reports whether that first open landed after sample 1, which makes from_offset a
-// coverage start rather than a continuation.
-func (t *logTail) resolveOnce(ctx context.Context, q Querier, sc SampleContext) (resolvedLate bool) {
-	settingsErr := t.readSettings(ctx, q, sc)
+// up. It reports whether that first open landed after the tail's first try, which makes
+// from_offset a coverage start rather than a continuation, and why the settings could
+// not be read.
+func (t *logTail) resolveOnce(ctx context.Context, q Querier, errorText func(error) string) (
+	resolvedLate bool, settingsErr error,
+) {
+	settingsErr = t.readSettings(ctx, q)
 
 	if t.file != nil {
-		return false
+		return false, settingsErr
 	}
 
-	source := resolveLogSource(ctx, q, t.settings, sc.ErrorText)
+	tried := t.tried
+	t.tried = true
+
+	// Without a connection, the M3 cycles' file is tried once, where it can be read,
+	// before the routes.
+	source := t.knownFile
+	t.knownFile = logSource{}
+
+	if q != nil || source.path == "" || !isReadable(source.path) {
+		source = resolveLogSource(ctx, q, t.settings, errorText)
+	}
 
 	// Settings-read failure wins over a route's error: it's the root cause, and
 	// reporting a route's denial would misdirect the operator toward a grant issue.
-	if settingsErr != "" {
-		source.err = settingsErr
+	if settingsErr != nil {
+		source.err = errorText(settingsErr)
 	}
 
-	from := t.openFrom(source)
+	if opened, ok := t.openAtHistory(source); ok {
+		source = opened
+	} else if source.reason == "" {
+		from := t.openFrom(source)
 
-	if source.reason == "" {
 		if err := t.open(source, from); err != nil {
 			source.reason = reasonUnreadable
 		} else {
-			resolvedLate = from == openAtEOF && sc.Index > 1
+			resolvedLate = from == openAtEOF && tried
 		}
+	}
+
+	// The history's end is where the first file opened begins, never a later one.
+	if t.file != nil {
+		t.start = nil
 	}
 
 	t.source = source
 	t.announced = false
 
-	return resolvedLate
+	return resolvedLate, settingsErr
 }
 
 // openAtEnd resolves and opens the log at its current end, writing nothing: the setup
@@ -889,18 +1098,19 @@ func (t *logTail) resolveOnce(ctx context.Context, q Querier, sc SampleContext) 
 // whether a handle was obtained; when false, t.source carries the reason= and
 // log_access= the caller states instead of a count.
 func (t *logTail) openAtEnd(ctx context.Context, q Querier, sc SampleContext) bool {
-	t.resolveOnce(ctx, q, sc)
+	t.resolveOnce(ctx, q, sc.ErrorText)
 
 	return t.file != nil
 }
 
 // readEvents is sample()'s counterpart for a collector that attributes events rather than
 // transcribing them: the matched events come back one slice each, leaving rendering, caps
-// and counters to the caller. Final by construction - the pending bytes are flushed, so a held
-// event comes back with read.partial set. A nil q skips rotation-following, which is how
-// the closing pass reads: after cancellation there is no connection left to ask.
+// and counters to the caller. A pending event that ends at a line's end comes back with
+// read.partial set. What the read ended inside, a line or a csvlog record the server is
+// still writing, is kept for the next read, as sample() keeps it. A nil q skips
+// rotation-following: after cancellation there is no connection left to ask.
 func (t *logTail) readEvents(ctx context.Context, q Querier, deadline time.Time) ([][]byte, *tailRead) {
-	read := &tailRead{from: t.consumed(), redaction: t.redaction}
+	read := t.newRead()
 
 	if t.file == nil {
 		return nil, read
@@ -910,6 +1120,31 @@ func (t *logTail) readEvents(ctx context.Context, q Querier, deadline time.Time)
 
 	if q != nil {
 		t.followRotation(ctx, q, read)
+	}
+
+	// Flushing a line the server is still writing would return part of it, and the next
+	// read would skip the rest of it and lose the entry it starts.
+	if t.pendingIsEvent && bytes.HasSuffix(t.pending, []byte("\n")) {
+		t.flushPending(read)
+	}
+
+	read.to = t.consumed()
+
+	return read.events, read
+}
+
+// readLastEvents is readEvents for the tail's last read, and closes the file. A pending
+// event comes back with its whole lines, and a line the server was still writing is left
+// out with carry_dropped=true.
+func (t *logTail) readLastEvents(ctx context.Context, q Querier, deadline time.Time) ([][]byte, *tailRead) {
+	defer t.closeFile()
+
+	_, read := t.readEvents(ctx, q, deadline)
+
+	if t.pendingIsEvent {
+		whole := bytes.LastIndexByte(t.pending, '\n') + 1
+		read.carryDropped = whole < len(t.pending)
+		t.pending = t.pending[:whole]
 	}
 
 	t.flushPending(read)
@@ -925,8 +1160,8 @@ func (t *logTail) readEvents(ctx context.Context, q Querier, deadline time.Time)
 func (t *logTail) writeClosing(w io.Writer, sc SampleContext) error {
 	read, ok := t.readDrain()
 	if !ok {
-		// Never resolved. The connect-failure path lands here, and the artifact
-		// keeps its preamble-plus-closing-block shape.
+		// Never resolved, as with a refused connection and no log settings: the
+		// artifact keeps its preamble-plus-closing-block shape.
 		return nil
 	}
 
@@ -942,7 +1177,7 @@ func (t *logTail) readDrain() (*tailRead, bool) {
 
 	defer t.closeFile()
 
-	read := &tailRead{from: t.consumed(), redaction: t.redaction}
+	read := t.newRead()
 
 	t.readOpenFile(read, time.Now().Add(LogDrainBudget))
 	t.flushPending(read)
@@ -1007,6 +1242,8 @@ func (t *logTail) writeReasonBlock(w io.Writer, sc SampleContext) error {
 	t.summary.UnreadSamples++
 	t.summary.NotRead = source.reason
 	t.summary.NotReadPath = source.path
+	t.summary.SettingsHidden = source.settingsHidden
+	t.summary.unread = source.unreadState()
 
 	// bytes=0, not omitted: absent bytes= is the window's own preamble/closing-block
 	// signature.
@@ -1146,21 +1383,26 @@ func readStateFields(read *tailRead) []headerField {
 }
 
 // readSettings caches success only; a failure leaves settings.read false, which
-// separates reason=unresolved from reason=settings_unread.
-func (t *logTail) readSettings(ctx context.Context, q Querier, sc SampleContext) string {
-	if t.haveSettings {
-		return ""
+// separates reason=unresolved from reason=settings_unread. With no connection to read
+// them over, the settings last read are kept, or where none were, the M3 cycles' are used.
+func (t *logTail) readSettings(ctx context.Context, q Querier) error {
+	if q == nil && !t.haveSettings && t.knownSettings.read {
+		t.settings, t.haveSettings = t.knownSettings, true
+	}
+
+	if q == nil || (t.haveSettings && !t.rereadSettings) {
+		return nil
 	}
 
 	settings, err := readLogSettings(ctx, q)
 	if err != nil {
-		return sc.ErrorText(err)
+		return err
 	}
 
 	t.settings = settings
 	t.haveSettings = true
 
-	return ""
+	return nil
 }
 
 // openFrom is where a newly opened file is read from.
@@ -1178,6 +1420,10 @@ const (
 	// openAtResume is the same file the tail already had a handle on and lost,
 	// which continues where it left off: neither re-read nor skipped.
 	openAtResume
+
+	// openAtHistoryEnd: first open of the file pg_log_history.txt read last, where it
+	// ended, so that no entry is in neither file nor in both.
+	openAtHistoryEnd
 )
 
 func (t *logTail) openFrom(source logSource) openFrom {
@@ -1210,6 +1456,9 @@ func (t *logTail) open(source logSource, from openFrom) error {
 
 	case openAtResume:
 		t.offset = t.lostOffset
+
+	case openAtHistoryEnd:
+		t.offset = t.start.offset
 
 	default:
 		// Seeks to EOF: see openAtEOF.
@@ -1344,9 +1593,9 @@ func (t *logTail) followRotation(ctx context.Context, q Querier, read *tailRead)
 }
 
 // recheckLogSource asks one route - the one that answered - where the current
-// file is now.
+// file is now. With a nil q the function route cannot be asked.
 func recheckLogSource(ctx context.Context, q Querier, s logSettings, source logSource) (string, logFormat, bool) {
-	switch source.resolvedBy {
+	switch source.rotationRoute() {
 	case resolvedByCurrentLogfiles:
 		raw, format, _, ok := resolveFromCurrentLogfiles(s)
 		if !ok {
@@ -1358,6 +1607,10 @@ func recheckLogSource(ctx context.Context, q Querier, s logSettings, source logS
 		return path, format, ok
 
 	case resolvedByFunction:
+		if q == nil {
+			return "", "", false
+		}
+
 		raw, format, _, _, ok := resolveFromFunction(ctx, q, s)
 		if !ok {
 			return "", "", false
@@ -1388,6 +1641,8 @@ func (t *logTail) readOpenFile(read *tailRead, deadline time.Time) {
 	if t.file == nil {
 		return
 	}
+
+	defer t.writePendingFirstLine(read)
 
 	info, err := t.file.Stat()
 	if err != nil {
@@ -1464,6 +1719,8 @@ func (t *logTail) checkTruncation(read *tailRead, size int64) {
 // flushPending ends the pending run at a gap/close. A held event is written with partial_event=true ("end unproven", not "bytes missing").
 // A held incomplete unit is dropped: appending post-gap bytes would weld two unrelated pieces into one fake event.
 func (t *logTail) flushPending(read *tailRead) {
+	t.writePendingFirstLine(read)
+
 	if len(t.pending) == 0 {
 		t.pendingIsEvent = false
 		return
@@ -1476,9 +1733,15 @@ func (t *logTail) flushPending(read *tailRead) {
 			end = endCut
 		}
 
+		written := read.written
+
 		read.events = appendEvent(read.events, t.pending, t.source.format, read, end)
 		read.matched++
-		read.partial = true
+
+		// An event the read's line cap left out is not in the block to be marked.
+		if read.written > written {
+			read.partial = true
+		}
 	} else {
 		read.carryDropped = true
 	}
@@ -1553,6 +1816,10 @@ func matchEvents(data []byte, format logFormat, m eventMatch, read *tailRead) (
 		return matchJSONLog(data, m, read)
 	}
 
+	if read.firstLines {
+		return matchStderrFirstLines(data, m, read)
+	}
+
 	return matchStderr(data, m, read)
 }
 
@@ -1588,7 +1855,7 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 
 			eventLines++
 
-			if eventLines >= MaxEventLines || lineEnd-eventStart >= MaxEventBytes {
+			if eventLines >= read.eventLineLimit() || lineEnd-eventStart >= MaxEventBytes {
 				events = appendEvent(events, data[eventStart:lineEnd], logFormatStderr, read, endCut)
 				matched++
 				inEvent = false
@@ -1615,6 +1882,96 @@ func matchStderr(data []byte, m eventMatch, read *tailRead) (
 	}
 
 	return events, bytes.Clone(data[pos:]), false, matched
+}
+
+// matchStderrFirstLines is matchStderr writing a matched entry's first line as soon as the
+// next line shows whether the entry's message goes on past it: cut where it does. Every
+// entry is still followed to its end, so no line is read as an entry of its own. A
+// matched first line the data ends after is returned as the pending event, with what
+// follows it, for the next chunk or the end of the read (writePendingFirstLine) to decide.
+func matchStderrFirstLines(data []byte, m eventMatch, read *tailRead) (
+	events [][]byte, pending []byte, pendingIsEvent bool, matched int,
+) {
+	// firstLine is a matched first line waiting for the next line to say whether its
+	// message goes on, and firstLineStart where it starts in data.
+	var (
+		firstLine      []byte
+		firstLineStart int
+	)
+
+	pos := 0
+
+	for pos < len(data) {
+		next := bytes.IndexByte(data[pos:], '\n')
+		if next < 0 {
+			break
+		}
+
+		lineStart, lineEnd := pos, pos+next+1
+		line := string(data[lineStart : lineEnd-1])
+		pos = lineEnd
+
+		entry, opens := openStderrEntry(line, read.entry)
+
+		if firstLine != nil {
+			end := endWhole
+			if _, _, _, field := stderrFieldLine(line, read.entry.prefix); !opens && !field {
+				end = endCut
+			}
+
+			events = appendEvent(events, firstLine, logFormatStderr, read, end)
+			matched++
+			firstLine = nil
+		}
+
+		if !opens {
+			continue
+		}
+
+		read.entry = stderrPosition{prefix: entry.prefix, known: true}
+
+		if m.matchesStderr(entry.severity, entry.message) {
+			firstLine, firstLineStart = data[lineStart:lineEnd], lineStart
+		}
+	}
+
+	if firstLine != nil {
+		return events, bytes.Clone(data[firstLineStart:]), true, matched
+	}
+
+	rest := data[pos:]
+	entry, opens := openStderrEntry(string(rest), read.entry)
+
+	return events, bytes.Clone(rest), opens && m.matchesStderr(entry.severity, entry.message), matched
+}
+
+// writePendingFirstLine writes the matched first line the first-line matcher returned at
+// the end of what was read: cut where what follows it begins with a TAB, its end
+// unproven otherwise. What follows it, an unfinished line, stays pending.
+func (t *logTail) writePendingFirstLine(read *tailRead) {
+	if !t.firstLines || !t.pendingIsEvent {
+		return
+	}
+
+	end := bytes.IndexByte(t.pending, '\n')
+	if end < 0 {
+		return
+	}
+
+	line, rest := t.pending[:end+1], t.pending[end+1:]
+
+	lineEnd := endUnproven
+	if bytes.HasPrefix(rest, []byte("\t")) {
+		lineEnd = endCut
+	}
+
+	read.events = appendEvent(read.events, line, logFormatStderr, read, lineEnd)
+	read.matched++
+
+	entry, opens := openStderrEntry(string(rest), t.entry)
+
+	t.pending = bytes.Clone(rest)
+	t.pendingIsEvent = opens && t.match.matchesStderr(entry.severity, entry.message)
 }
 
 // stderrPosition is where a tail stands in a stderr log: the expanded log_line_prefix of
@@ -1747,6 +2104,9 @@ func stderrSeverity(line string) (at int, severity, message string) {
 // csvlog column indices, stable across PG 14-18 (26 columns; the two added in 14 are the last two).
 // FieldsPerRecord = -1 tolerates a version that appends more; a short record is treated as a corrupt tail, not a panic.
 const (
+	csvTimeIndex          = 0
+	csvUserIndex          = 1
+	csvDatabaseIndex      = 2
 	csvSeverityIndex      = 11
 	csvStateIndex         = 12
 	csvMessageIndex       = 13
@@ -1755,6 +2115,8 @@ const (
 	csvInternalQueryIndex = 16
 	csvContextIndex       = 18
 	csvStatementIndex     = 19
+	csvApplicationIndex   = 22
+	csvBackendTypeIndex   = 23
 
 	// csvQueryIDIndex is the 26th column, added in 14 with leader_pid before it.
 	csvQueryIDIndex = 25
@@ -1762,36 +2124,72 @@ const (
 
 // matchCSVLog reads records, not lines (a deadlock's quoted DETAIL field spans several physical lines with real newlines).
 // Matches are copied as original bytes via InputOffset, never re-encoded by encoding/csv, whose quoting rules aren't the server's.
+// matchCSVLog matches the csvlog records in data. Bytes that do not parse, such as the
+// rest of a record whose start was never read, are skipped with carry_dropped=true up to
+// the next line that starts a record; with none after them, they may be a record the
+// server is still writing, and are returned as pending.
 func matchCSVLog(data []byte, m eventMatch, read *tailRead) (
 	events [][]byte, pending []byte, pendingIsEvent bool, matched int,
 ) {
-	complete, tail := splitAtLastLine(data)
+	complete := completeLines(data)
 
-	reader := csv.NewReader(bytes.NewReader(complete))
+	match := func(record []string, raw []byte) {
+		if len(record) <= csvMessageIndex ||
+			!m.matchesRecord(record[csvSeverityIndex], record[csvStateIndex], record[csvMessageIndex]) {
+			return
+		}
+
+		if read.isMonitoringUser(record[csvUserIndex]) {
+			read.monitoringUserLines++
+			return
+		}
+
+		events = appendEvent(events, raw, logFormatCSV, read, endWhole)
+		matched++
+	}
+
+	for from := 0; ; {
+		unparsed := eachCSVRecord(complete, from, match)
+		if unparsed < 0 {
+			return events, bytes.Clone(data[len(complete):]), false, matched
+		}
+
+		next := nextRecordStart(data, unparsed)
+		if next < 0 {
+			return events, bytes.Clone(data[unparsed:]), false, matched
+		}
+
+		read.carryDropped = true
+
+		if next >= len(complete) {
+			return events, bytes.Clone(data[next:]), false, matched
+		}
+
+		from = next
+	}
+}
+
+// eachCSVRecord calls f with each record of complete from offset from and the bytes it was
+// read from, up to the first that does not parse, whose offset it returns; -1 where every
+// one does. The record is reused, so f must not keep it.
+func eachCSVRecord(complete []byte, from int, f func(record []string, raw []byte)) int {
+	reader := csv.NewReader(bytes.NewReader(complete[from:]))
 	reader.FieldsPerRecord = -1
 	reader.ReuseRecord = true
 
 	for {
-		start := reader.InputOffset()
+		start := from + int(reader.InputOffset())
 
 		record, err := reader.Read()
 		if errors.Is(err, io.EOF) {
-			return events, bytes.Clone(tail), false, matched
+			return -1
 		}
 
 		if err != nil {
-			// ErrQuote here means a quoted field (e.g. DETAIL) was cut mid-newline at
-			// a flush boundary — held from the record's start regardless of match.
-			return events, bytes.Clone(data[start:]), false, matched
+			return start
 		}
 
-		end := reader.InputOffset()
-
-		if len(record) > csvMessageIndex &&
-			m.matchesRecord(record[csvSeverityIndex], record[csvStateIndex], record[csvMessageIndex]) {
-			events = appendEvent(events, complete[start:end], logFormatCSV, read, endWhole)
-			matched++
-		}
+		f(record, complete[start:from+int(reader.InputOffset())])
 	}
 }
 
@@ -1808,6 +2206,9 @@ type jsonEntry struct {
 	// QueryID is a JSON number in the file; zero is what the server writes when none
 	// was computed.
 	QueryID int64 `json:"query_id"`
+
+	// User is absent from a record no session's role wrote.
+	User string `json:"user"`
 }
 
 func matchJSONLog(data []byte, m eventMatch, read *tailRead) (
@@ -1839,6 +2240,11 @@ func matchJSONLog(data []byte, m eventMatch, read *tailRead) (
 		}
 
 		if m.matchesRecord(entry.ErrorSeverity, entry.StateCode, entry.Message) {
+			if read.isMonitoringUser(entry.User) {
+				read.monitoringUserLines++
+				continue
+			}
+
 			events = appendEvent(events, data[lineStart:lineEnd], logFormatJSON, read, endWhole)
 			matched++
 		}
@@ -1847,22 +2253,32 @@ func matchJSONLog(data []byte, m eventMatch, read *tailRead) (
 	return events, bytes.Clone(data[pos:]), false, matched
 }
 
-// splitAtLastLine keeps a record-oriented matcher from parsing bytes the server
-// has not finished writing.
-func splitAtLastLine(data []byte) (complete, tail []byte) {
-	at := bytes.LastIndexByte(data, '\n')
-	if at < 0 {
-		return nil, data
-	}
+// isMonitoringUser reports whether a record of user is the monitoring user's, which the
+// read leaves out and counts on its own.
+func (r *tailRead) isMonitoringUser(user string) bool {
+	return r.monitoringUser != "" && user == r.monitoringUser
+}
 
-	return data[:at+1], data[at+1:]
+// completeLines is data up to its last line break, which keeps a record-oriented matcher
+// from parsing bytes the server has not finished writing.
+func completeLines(data []byte) []byte {
+	return data[:bytes.LastIndexByte(data, '\n')+1]
 }
 
 // appendEvent redacts, then truncates in bytes, never runes: SQL_ASCII log bytes must pass through unencoded.
 // Trailing newline is for readability/grep only — bytes= is the actual parsing contract.
 // The event is copied, never aliased: readEvents' caller keeps it past the read.
 // cut says the tail ended the event at a cap, so its last field has no end.
+// An event past the read's maxLines is counted as dropped and not written.
 func appendEvent(events [][]byte, event []byte, format logFormat, read *tailRead, end eventEnd) [][]byte {
+	if read.maxLines > 0 && read.written >= read.maxLines {
+		read.dropped++
+
+		return events
+	}
+
+	read.written++
+
 	if read.redaction != nil {
 		var redacted int
 

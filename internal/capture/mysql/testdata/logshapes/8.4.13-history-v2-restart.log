@@ -1,0 +1,132 @@
+TRANSACTION 1883, ACTIVE 5 sec starting index read
+mysql tables in use 1, locked 1
+LOCK WAIT 3 lock struct(s), heap size 1128, 2 row lock(s), undo log entries 1
+MySQL thread id 31, OS thread handle 281472566484736, query id 81 192.168.65.1 root updating
+UPDATE histdb.acct SET v = 222222 WHERE id = 2
+RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `histdb`.`acct` trx id 1883 lock_mode X locks rec but not gap
+Record lock, heap no 2 PHYSICAL RECORD: n_fields 5; compact format; info bits 0
+ 0: len 4; hex 80000001; asc     ;;
+ 1: len 6; hex 00000000075b; asc      [;;
+ 2: len 7; hex 010000012a0151; asc     * Q;;
+ 3: len 9; hex 686973742d646c2d61; asc hist-dl-a;;
+ 4: len 8; hex 800000000001b207; asc         ;;
+
+RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `histdb`.`acct` trx id 1883 lock_mode X locks rec but not gap waiting
+Record lock, heap no 4 PHYSICAL RECORD: n_fields 5; compact format; info bits 0
+ 0: len 4; hex 80000002; asc     ;;
+ 1: len 6; hex 00000000075e; asc      ^;;
+ 2: len 7; hex 010000012b0151; asc     + Q;;
+ 3: len 9; hex 686973742d646c2d62; asc hist-dl-b;;
+ 4: len 8; hex 8000000000051615; asc         ;;
+
+TRANSACTION 1886, ACTIVE 4 sec starting index read
+mysql tables in use 1, locked 1
+LOCK WAIT 3 lock struct(s), heap size 1128, 2 row lock(s), undo log entries 1
+MySQL thread id 32, OS thread handle 281472567602944, query id 82 192.168.65.1 root updating
+UPDATE histdb.acct SET v = 444444 WHERE id = 1
+RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `histdb`.`acct` trx id 1886 lock_mode X locks rec but not gap
+Record lock, heap no 4 PHYSICAL RECORD: n_fields 5; compact format; info bits 0
+ 0: len 4; hex 80000002; asc     ;;
+ 1: len 6; hex 00000000075e; asc      ^;;
+ 2: len 7; hex 010000012b0151; asc     + Q;;
+ 3: len 9; hex 686973742d646c2d62; asc hist-dl-b;;
+ 4: len 8; hex 8000000000051615; asc         ;;
+
+RECORD LOCKS space id 2 page no 4 n bits 72 index PRIMARY of table `histdb`.`acct` trx id 1886 lock_mode X locks rec but not gap waiting
+Record lock, heap no 2 PHYSICAL RECORD: n_fields 5; compact format; info bits 0
+ 0: len 4; hex 80000001; asc     ;;
+ 1: len 6; hex 00000000075b; asc      [;;
+ 2: len 7; hex 010000012a0151; asc     * Q;;
+ 3: len 9; hex 686973742d646c2d61; asc hist-dl-a;;
+ 4: len 8; hex 800000000001b207; asc         ;;
+
+2026-12-12T11:38:52Z UTC - mysqld got signal 11 ;
+Signal SIGSEGV (unknown siginfo_t::si_code) at address 0xf4
+Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware.
+BuildID[sha1]=4726643f057e357f9eda31e095cfbde7273e4825
+Thread pointer: 0xffff18035630
+Attempting backtrace. You can use the following information to find out
+where mysqld died. If you see no messages after this, something went
+terribly wrong...
+stack_bottom = ffff7067e560 thread_stack 0x100000
+ #0 0x1649b07 <unknown>
+ #1 0xffff893db7cf <unknown>
+ #2 0xffff88027c2c <unknown>
+ #3 0xffff8802a7b7 <unknown>
+ #4 0x11e037f <unknown>
+ #5 0x11df9c7 <unknown>
+ #6 0xc3d1a3 <unknown>
+ #7 0xc3cf2b <unknown>
+ #8 0xc3cc37 <unknown>
+ #9 0xc16ddf <unknown>
+ #10 0xc2ea37 <unknown>
+ #11 0xb9a447 <unknown>
+ #12 0xa7eb8b <unknown>
+ #13 0xc0fe27 <unknown>
+ #14 0xc0c3a3 <unknown>
+ #15 0xc07e3f <unknown>
+ #16 0xbf137f <unknown>
+ #17 0xe441cf <unknown>
+ #18 0xffff8802b027 <unknown>
+ #19 0xffff8809581b <unknown>
+ #20 0xffffffffffffffff <unknown>
+
+Trying to get some variables.
+Some pointers may be invalid and cause the dump to abort.
+Query (ffff18b6bda0): SELECT SLEEP(40),   'hist-crash-quoted' AS a, 4532015112830366 AS card_no,   778899 AS pin FROM DUAL WHERE 20261211 = 20261211
+Connection ID (thread ID): 33
+Status: NOT_KILLED
+
+The manual page at http://dev.mysql.com/doc/mysql/en/crashing.html contains
+information that should help you find out what is causing the crash.
+2026-12-12T11:38:52.000000Z 0 [System] [MY-013951] [Server] 2026-12-12T11:38:52Z UTC - mysqld got signal 11 ;
+2026-12-12T11:38:52.000001Z 0 [System] [MY-013951] [Server] Signal SIGSEGV (unknown siginfo_t::si_code) at address 0xf4
+2026-12-12T11:38:52.000002Z 0 [System] [MY-013951] [Server] Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware.
+2026-12-12T11:38:52.000003Z 0 [System] [MY-013951] [Server] BuildID[sha1]=4726643f057e357f9eda31e095cfbde7273e4825
+2026-12-12T11:38:52.000004Z 0 [System] [MY-013951] [Server] Thread pointer: 0xffff18035630
+2026-12-12T11:38:52.000005Z 0 [System] [MY-013951] [Server] Attempting backtrace. You can use the following information to find out
+2026-12-12T11:38:52.000006Z 0 [System] [MY-013951] [Server] where mysqld died. If you see no messages after this, something went
+2026-12-12T11:38:52.000007Z 0 [System] [MY-013951] [Server] terribly wrong...
+2026-12-12T11:38:52.000008Z 0 [System] [MY-013951] [Server] stack_bottom = ffff7067e560 thread_stack 0x100000
+2026-12-12T11:38:52.000009Z 0 [System] [MY-013951] [Server]  #0 0x1649b07 <unknown>
+2026-12-12T11:38:52.000010Z 0 [System] [MY-013951] [Server]  #1 0xffff893db7cf <unknown>
+2026-12-12T11:38:52.000011Z 0 [System] [MY-013951] [Server]  #2 0xffff88027c2c <unknown>
+2026-12-12T11:38:52.000012Z 0 [System] [MY-013951] [Server]  #3 0xffff8802a7b7 <unknown>
+2026-12-12T11:38:52.000013Z 0 [System] [MY-013951] [Server]  #4 0x11e037f <unknown>
+2026-12-12T11:38:52.000014Z 0 [System] [MY-013951] [Server]  #5 0x11df9c7 <unknown>
+2026-12-12T11:38:52.000015Z 0 [System] [MY-013951] [Server]  #6 0xc3d1a3 <unknown>
+2026-12-12T11:38:52.000016Z 0 [System] [MY-013951] [Server]  #7 0xc3cf2b <unknown>
+2026-12-12T11:38:52.000017Z 0 [System] [MY-013951] [Server]  #8 0xc3cc37 <unknown>
+2026-12-12T11:38:52.000018Z 0 [System] [MY-013951] [Server]  #9 0xc16ddf <unknown>
+2026-12-12T11:38:52.000019Z 0 [System] [MY-013951] [Server]  #10 0xc2ea37 <unknown>
+2026-12-12T11:38:52.000020Z 0 [System] [MY-013951] [Server]  #11 0xb9a447 <unknown>
+2026-12-12T11:38:52.000021Z 0 [System] [MY-013951] [Server]  #12 0xa7eb8b <unknown>
+2026-12-12T11:38:52.000022Z 0 [System] [MY-013951] [Server]  #13 0xc0fe27 <unknown>
+2026-12-12T11:38:52.000023Z 0 [System] [MY-013951] [Server]  #14 0xc0c3a3 <unknown>
+2026-12-12T11:38:52.000024Z 0 [System] [MY-013951] [Server]  #15 0xc07e3f <unknown>
+2026-12-12T11:38:52.000025Z 0 [System] [MY-013951] [Server]  #16 0xbf137f <unknown>
+2026-12-12T11:38:52.000026Z 0 [System] [MY-013951] [Server]  #17 0xe441cf <unknown>
+2026-12-12T11:38:52.000027Z 0 [System] [MY-013951] [Server]  #18 0xffff8802b027 <unknown>
+2026-12-12T11:38:52.000028Z 0 [System] [MY-013951] [Server]  #19 0xffff8809581b <unknown>
+2026-12-12T11:38:52.000029Z 0 [System] [MY-013951] [Server]  #20 0xffffffffffffffff <unknown>
+2026-12-12T11:38:52.000030Z 0 [System] [MY-013951] [Server] Trying to get some variables.
+2026-12-12T11:38:52.000031Z 0 [System] [MY-013951] [Server] Some pointers may be invalid and cause the dump to abort.
+2026-12-12T11:38:52.000032Z 0 [System] [MY-013951] [Server] Query (ffff18b6bda0): SELECT SLEEP(40),   'hist-crash-quoted' AS a, 4532015112830366 AS card_no,   778899 AS pin FROM DUAL WHERE 20261211 = 20261211
+2026-12-12T11:38:52.000033Z 0 [System] [MY-013951] [Server] Connection ID (thread ID): 33
+2026-12-12T11:38:52.000034Z 0 [System] [MY-013951] [Server] Status: NOT_KILLED
+2026-12-12T11:38:52.000035Z 0 [System] [MY-013951] [Server] The manual page at http://dev.mysql.com/doc/mysql/en/crashing.html contains
+2026-12-12T11:38:52.000036Z 0 [System] [MY-013951] [Server] information that should help you find out what is causing the crash.
+2026-12-12T11:39:01.153006Z 0 [System] [MY-015015] [Server] MySQL Server - start.
+2026-12-12T11:39:01.290459Z 0 [Warning] [MY-011070] [Server] 'binlog_format' is deprecated and will be removed in a future release.
+2026-12-12T11:39:01.290921Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.4.13) starting as process 1
+2026-12-12T11:39:01.290923Z 0 [System] [MY-015150] [Server] Server version with update: '8.4.13.0'
+2026-12-12T11:39:01.292041Z 0 [System] [MY-013951] [Server] A backtrace was processed and added to the main error-log in the appropriate format.
+2026-12-12T11:39:01.293393Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-12T11:39:01.520356Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-12T11:39:01.563803Z 0 [System] [MY-010229] [Server] Starting XA crash recovery...
+2026-12-12T11:39:01.567390Z 0 [System] [MY-010232] [Server] XA crash recovery finished.
+2026-12-12T11:39:01.632266Z 0 [Warning] [MY-010068] [Server] CA certificate ca.pem is self signed.
+2026-12-12T11:39:01.632278Z 0 [System] [MY-013602] [Server] Channel mysql_main configured to support TLS. Encrypted connections are now supported for this channel.
+2026-12-12T11:39:01.633496Z 0 [Warning] [MY-011810] [Server] Insecure configuration for --pid-file: Location '/var/run/mysqld' in the path is accessible to all OS users. Consider choosing a different directory.
+2026-12-12T11:39:01.639929Z 0 [System] [MY-011323] [Server] X Plugin ready for connections. Bind-address: '::' port: 33060, socket: /var/run/mysqld/mysqlx.sock
+2026-12-12T11:39:01.639965Z 0 [System] [MY-010931] [Server] /usr/sbin/mysqld: ready for connections. Version: '8.4.13'  socket: '/var/run/mysqld/mysqld.sock'  port: 3306  MySQL Community Server - GPL.

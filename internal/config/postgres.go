@@ -81,6 +81,16 @@ func (p *Postgres) Validate() (warnings []string, err error) {
 // ValidateFor normalizes the block in place; onlyCapture raises the captureDuration
 // ceiling to MaxOnlyCaptureDuration. Not idempotent (destructive defaults, one-shot warnings).
 func (p *Postgres) ValidateFor(onlyCapture bool) (warnings []string, err error) {
+	return p.validate(onlyCapture, false)
+}
+
+// ValidateForMonitoring is ValidateFor for a run under -m3, where captureDuration and frequency
+// apply only to the full capture the yCrash server asks for, and -onlyCapture is dropped.
+func (p *Postgres) ValidateForMonitoring() (warnings []string, err error) {
+	return p.validate(false, true)
+}
+
+func (p *Postgres) validate(onlyCapture, monitoring bool) (warnings []string, err error) {
 	if p == nil {
 		return nil, nil
 	}
@@ -110,7 +120,7 @@ func (p *Postgres) ValidateFor(onlyCapture bool) (warnings []string, err error) 
 		))
 	}
 
-	windowWarnings, windowErrs := p.validateWindow(dbKey, "pg_sessions.txt", onlyCapture)
+	windowWarnings, windowErrs := p.validateWindow(dbKey, "pg_sessions.txt", onlyCapture, monitoring)
 	warnings = append(warnings, windowWarnings...)
 	errs = append(errs, windowErrs...)
 

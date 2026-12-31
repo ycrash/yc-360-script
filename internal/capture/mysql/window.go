@@ -48,7 +48,8 @@ const (
 	VariantMariaDB = "mariadb"
 )
 
-// Facts is what identify reads once per connection; every version gate uses it.
+// Facts is what identify reads, once per window connection and once per M3 cycle.
+// Every version gate uses it.
 type Facts struct {
 	Version Version
 	Variant string
@@ -132,8 +133,12 @@ func NewWindow(t Target, duration time.Duration, collectors []Collector, capture
 	}
 }
 
-// engine is the window's MySQL specifics; tests pass dial in place of Connect.
-func engine(t Target, dial func(ctx context.Context) (Querier, dbcore.Closer, error)) dbcore.Engine[Querier, Facts] {
+// dialFunc opens a connection: Connect, or a test's fake.
+type dialFunc func(ctx context.Context) (Querier, dbcore.Closer, error)
+
+// engine is the MySQL specifics of the full capture's window and of M3's monitor; tests
+// pass dial in place of Connect.
+func engine(t Target, dial dialFunc) dbcore.Engine[Querier, Facts] {
 	if dial == nil {
 		dial = func(ctx context.Context) (Querier, dbcore.Closer, error) {
 			conn, err := Connect(ctx, t)
@@ -153,6 +158,7 @@ func engine(t Target, dial func(ctx context.Context) (Querier, dbcore.Closer, er
 
 		ErrorText:        func(err error) string { return errorText(err, t.Password) },
 		ConnectErrorText: func(err error) string { return ConnectErrorText(err, t) },
+		ConnectDetail:    func(err error) string { return ConnectDetailText(err, t) },
 		SlotRefused:      func(err error) bool { return errors.Is(err, ErrTooManyConnections) },
 		ReadStatus:       readStatus,
 
@@ -165,7 +171,7 @@ func engine(t Target, dial func(ctx context.Context) (Querier, dbcore.Closer, er
 	}
 }
 
-// identify fills SampleContext once per connection.
+// identify fills SampleContext once per window connection, and once per M3 cycle.
 func identify(ctx context.Context, q Querier, sampleCtx SampleContext) SampleContext {
 	stmtCtx, cancel := statementContext(ctx)
 	defer cancel()

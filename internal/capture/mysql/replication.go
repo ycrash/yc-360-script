@@ -41,6 +41,22 @@ func galeraLoaded(rows [][]string) bool {
 	return false
 }
 
+// replicaStatusSQL is SHOW REPLICA STATUS, which 8.0.22 added, or on an older server
+// SHOW SLAVE STATUS. An unread version takes the newer statement.
+func replicaStatusSQL(v Version) string {
+	if usesShowSlaveStatus(v) {
+		return "SHOW SLAVE STATUS"
+	}
+
+	return "SHOW REPLICA STATUS"
+}
+
+// usesShowSlaveStatus reports whether the server is older than 8.0.22, whose
+// replica status has only the older statement and column names.
+func usesShowSlaveStatus(v Version) bool {
+	return v.known() && !v.AtLeast(8, 0, 22)
+}
+
 // Replication is my_replication.txt: the first of replica status, Group Replication
 // or Galera that applies (spec order), then binary log position and retention.
 type Replication struct {
@@ -59,18 +75,12 @@ func (r *Replication) Sample(ctx context.Context, q Querier, w io.Writer, s Samp
 
 	var buf bytes.Buffer
 
-	// SHOW REPLICA STATUS is 8.0.22; older servers know only SHOW SLAVE STATUS.
-	replicaStatus := "SHOW REPLICA STATUS"
-	if version.known() && !version.AtLeast(8, 0, 22) {
-		replicaStatus = "SHOW SLAVE STATUS"
-	}
-
 	mechanism := mechanismNone
 	unread := false
 
 	outcome, err := r.write(ctx, q, &buf, artifact, s, block{
 		source:         "replica_status",
-		query:          replicaStatus,
+		query:          replicaStatusSQL(version),
 		messageColumns: replicaErrorColumns,
 	})
 	if err != nil {

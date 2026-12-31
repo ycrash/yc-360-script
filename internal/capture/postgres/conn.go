@@ -545,29 +545,83 @@ func ConnectErrorText(err error, t Target) string {
 	}
 }
 
-// hasSQLState walks err's tree for a *pgconn.PgError with the given SQLSTATE.
+// ConnectDetailText renders a Connect failure for the console: the error as the file
+// would write it, without the token that classifies it.
+func ConnectDetailText(err error, t Target) string {
+	if errors.Is(err, ErrTooManyConnections) {
+		err = errors.New(strings.TrimPrefix(err.Error(), ErrTooManyConnections.Error()+": "))
+	}
+
+	return errorText(err, t.Password)
+}
+
+// ConnectMessageText returns connect_message=: the server's own message beside
+// too_many_connections, with its SQLSTATE, since the bare word cannot say whether the
+// server, the role or the database ran out. Empty for any other refusal.
+func ConnectMessageText(err error, t Target) string {
+	pgErr := findSQLState(err, tooManyConnections)
+	if pgErr == nil {
+		return ""
+	}
+
+	return errorText(pgErr, t.Password)
+}
+
+// hasSQLState reports whether err's tree holds a *pgconn.PgError with the given
+// SQLSTATE.
+func hasSQLState(err error, sqlState string) bool {
+	return findSQLState(err, sqlState) != nil
+}
+
+// findSQLState returns the first *pgconn.PgError in err's tree with the given
+// SQLSTATE, or nil.
 // Not errors.As: pgx joins one error per resolved address, and errors.As stops
 // at the first PgError - on a host with both an A and AAAA record, an
 // unrelated rejection from the first would mask a 53300 from the second.
-func hasSQLState(err error, sqlState string) bool {
+func findSQLState(err error, sqlState string) *pgconn.PgError {
 	if err == nil {
-		return false
+		return nil
 	}
 
 	if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code == sqlState {
-		return true
+		return pgErr
 	}
 
 	switch unwrapper := err.(type) {
 	case interface{ Unwrap() error }:
-		return hasSQLState(unwrapper.Unwrap(), sqlState)
+		return findSQLState(unwrapper.Unwrap(), sqlState)
 	case interface{ Unwrap() []error }:
 		for _, joined := range unwrapper.Unwrap() {
-			if hasSQLState(joined, sqlState) {
-				return true
+			if pgErr := findSQLState(joined, sqlState); pgErr != nil {
+				return pgErr
 			}
 		}
 	}
 
-	return false
+	return nil
+}
+
+// sqlState returns the first SQLSTATE in err's tree, or "" when the failure never
+// reached the server. It walks the tree as findSQLState does.
+func sqlState(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	if pgErr, ok := err.(*pgconn.PgError); ok {
+		return pgErr.Code
+	}
+
+	switch unwrapper := err.(type) {
+	case interface{ Unwrap() error }:
+		return sqlState(unwrapper.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, joined := range unwrapper.Unwrap() {
+			if code := sqlState(joined); code != "" {
+				return code
+			}
+		}
+	}
+
+	return ""
 }

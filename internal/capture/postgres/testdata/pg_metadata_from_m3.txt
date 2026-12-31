@@ -1,0 +1,40 @@
+# engine=postgres source=pg_metadata v=1 format=csv scope=cluster db=orders_db dbid= status=started window=120s schedule=once interval= samples_expected=1 ts=2026-08-04T09:12:49.201Z
+# engine=postgres source=pg_metadata_target v=1 format=csv scope=cluster db=orders_db dbid= ts=2026-08-04T09:12:49.202Z
+key,value
+agent_ts,2026-08-04T09:12:49.201Z
+yc360_version,3.6.1
+target_id,orders-primary
+target_host,db-prod-01.internal
+target_port,5432
+target_database,orders_db
+target_username,ycrash_monitor
+target_sslmode,require
+target_tls_enabled,true
+target_tls_verify,false
+target_tls_ca_file,
+target_tls_server_name,
+explain_mode,all
+explain_literals,redacted
+# engine=postgres source=pg_metadata_agent v=1 format=csv scope=cluster db=orders_db dbid= ts=2026-08-04T09:12:54.214Z
+key,value
+log_access,direct
+log_access_reason,
+logging_collector,on
+log_destination,stderr
+log_directory,log
+log_filename,postgresql-%Y-%m-%d_%H%M%S.log
+log_line_prefix,%m [%p] 
+log_timezone,UTC
+lc_messages,en_US.UTF-8
+data_directory,/var/lib/postgresql/17/main
+current_logfile,log/postgresql-2026-08-15_100224.log
+current_logfile_resolved,/var/lib/postgresql/17/main/log/postgresql-2026-08-15_100224.log
+log_resolved_by,m3
+log_formats,stderr
+agent_on_db_host,yes
+agent_on_db_host_by,carried
+agent_on_db_host_evidence,
+agent_on_db_host_reason,
+host_artifacts,captured
+host_metrics_available,true
+# engine=postgres source=pg_metadata v=1 format=csv scope=cluster db=orders_db dbid= status=connect_failed samples_expected=1 samples_written=0 samples_skipped=0 connect_error=too_many_connections ts=2026-08-04T09:12:54.215Z

@@ -67,6 +67,7 @@ func fullSettings() map[string]string {
 		"log_rotation_age":          "1440",
 		"log_rotation_size":         "10240",
 		"log_timezone":              "Etc/UTC",
+		"lc_messages":               "en_US.UTF-8",
 		"log_min_messages":          "warning",
 		"log_error_verbosity":       "default",
 		"log_min_error_statement":   "error",
@@ -319,6 +320,7 @@ func TestServerFactsSendsTheSettingsCatalogue(t *testing.T) {
 		"log_rotation_age",
 		"log_rotation_size",
 		"log_timezone",
+		"lc_messages",
 		"log_min_messages",
 		"log_error_verbosity",
 		"log_min_error_statement",
@@ -602,7 +604,7 @@ func TestSettingsNoneVisible(t *testing.T) {
 	m := collect(t, q)
 
 	assert.Equal(t, "max_connections,logging_collector,log_destination,log_checkpoints,log_directory,log_filename,"+
-		"log_line_prefix,log_rotation_age,log_rotation_size,log_timezone,log_min_messages,"+
+		"log_line_prefix,log_rotation_age,log_rotation_size,log_timezone,lc_messages,log_min_messages,"+
 		"log_error_verbosity,log_min_error_statement,log_file_mode,"+
 		"log_min_duration_statement,log_parameter_max_length,"+
 		"track_activity_query_size,track_io_timing,pg_stat_statements.max,"+

@@ -15,4 +15,20 @@ target_tls_ca_file,
 target_tls_server_name,
 explain_mode,all
 explain_literals,redacted
+# engine=mysql source=my_metadata_agent v=1 format=csv scope=cluster db= ts=2026-10-30T09:00:00.000Z
+key,value
+datadir,
+log_error,
+log_error_services,
+log_error_resolved,
+log_access,unknown
+log_access_reason,settings_unread
+log_open_error,
+has_mysql_error_log_access,false
+agent_on_db_host,unknown
+agent_on_db_host_by,
+agent_on_db_host_evidence,
+agent_on_db_host_reason,no_connection
+host_artifacts,skipped
+host_metrics_available,false
 # engine=mysql source=my_metadata v=1 format=csv scope=cluster db= status=connect_failed samples_expected=1 samples_written=0 samples_skipped=0 connect_error=too_many_connections ts=2026-10-30T09:00:00.000Z

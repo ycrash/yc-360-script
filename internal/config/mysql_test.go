@@ -48,7 +48,7 @@ func TestMySQLWindowCeilingFollowsOnlyCapture(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, MaxCaptureDuration, m.CaptureDuration.Duration(), "an uploading run keeps the shorter ceiling")
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "db.captureDuration 16h0m0s exceeds the 2h0m0s maximum")
+	assert.Contains(t, warnings[0], "db.captureDuration 16h exceeds the 2h maximum")
 
 	m = validMySQL()
 	m.CaptureDuration = newDuration(16 * time.Hour)
@@ -100,7 +100,7 @@ func TestMySQLMessagesNameTheirOwnBlock(t *testing.T) {
 		"db.host is required",
 		"db.username is required",
 		"db.port 70000 is out of range",
-		"db.tls.caFile and tls.serverName have no effect",
+		"db.tls.caFile has no effect",
 	} {
 		assert.ErrorContains(t, err, want)
 	}
@@ -129,6 +129,12 @@ func TestDBEngineIsTheConfiguredTargets(t *testing.T) {
 
 	assert.False(t, (&Options{}).DBTargetConfigured())
 	assert.Empty(t, (&Options{}).DBEngine())
+}
+
+func TestDBTargetIDIsTheConfiguredBlocksID(t *testing.T) {
+	assert.Equal(t, "orders-primary", (&Options{Postgres: &Postgres{DBTarget: DBTarget{ID: "orders-primary"}}}).DBTargetID())
+	assert.Equal(t, "orders-mysql", (&Options{MySQL: &MySQL{DBTarget: DBTarget{ID: "orders-mysql"}}}).DBTargetID())
+	assert.Empty(t, (&Options{}).DBTargetID(), "an application capture has no target id")
 }
 
 func TestMySQLNeverPrintsItsPassword(t *testing.T) {
@@ -174,7 +180,7 @@ func TestMySQLReadsTheCAFileAtStartup(t *testing.T) {
 		return m
 	}
 
-	t.Run("a relative path is resolved before the capture leaves this directory", func(t *testing.T) {
+	t.Run("a relative path is resolved against the directory the agent starts in", func(t *testing.T) {
 		dir := t.TempDir()
 		writeTestCA(t, dir)
 		t.Chdir(dir)

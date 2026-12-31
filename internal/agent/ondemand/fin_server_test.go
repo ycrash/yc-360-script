@@ -43,8 +43,8 @@ func TestRequestFinReadsTheReportURL(t *testing.T) {
 // RequestFin returns the body of any reply, so a failed yc-fin that carries a
 // JSON body reads like a successful one.
 func TestRequestFinIgnoresTheStatusCode(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Fin: {Status: http.StatusInternalServerError, Body: new(`{"dashboardReportURL":"https://report.example/1"}`)},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Fin: {{Status: http.StatusInternalServerError, Body: new(`{"dashboardReportURL":"https://report.example/1"}`)}},
 	}})
 	useFakeServer(t, srv)
 
@@ -79,8 +79,8 @@ func TestRequestFinReadsARefusedKeyAsAnEmptyReply(t *testing.T) {
 }
 
 func TestRequestFinOnADroppedConnectionIsAnError(t *testing.T) {
-	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint]fakeserver.Reply{
-		fakeserver.Fin: {Drop: true},
+	srv := fakeserver.Start(t, fakeserver.Options{Replies: map[fakeserver.Endpoint][]fakeserver.Reply{
+		fakeserver.Fin: {{Drop: true}},
 	}})
 	useFakeServer(t, srv)
 
@@ -126,4 +126,16 @@ func TestRequestFinOverTLS(t *testing.T) {
 			assert.Equal(t, srv.URL()+"/report", reportURL)
 		})
 	}
+}
+
+func TestRequestFinStaysOnHTTP1WhereTheServerOffersHTTP2(t *testing.T) {
+	srv := fakeserver.Start(t, fakeserver.Options{TLS: true, HTTP2: true})
+	useFakeServer(t, srv)
+
+	_, err := RequestFin(srv.URLFor(fakeserver.Fin))
+	require.NoError(t, err)
+
+	requests := srv.Requests()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "HTTP/1.1", requests[0].Proto)
 }

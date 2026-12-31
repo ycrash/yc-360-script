@@ -367,3 +367,32 @@ func TestExtendedData_Run_RelativePath(t *testing.T) {
 		t.Errorf("Expected output file not created: %v", err)
 	}
 }
+
+func TestExtendedData_Run_RelativeDataFolderIsInTheCaptureDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the script is a shell script")
+	}
+
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	script := filepath.Join(t.TempDir(), "ed.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nmkdir -p out\necho data > out/data.txt\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ed := &ExtendedData{Script: script, DataFolder: "out", Timeout: scriptRunTimeout}
+
+	srv := edReceiver(t)
+	ed.SetEndpoint(srv.URLFor(fakeserver.Receiver))
+
+	dir := t.TempDir()
+	result, err := ed.Run(CaptureContext{Dir: dir})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	assert.True(t, result.Ok, result.Msg)
+	assert.FileExists(t, filepath.Join(dir, "ed-data.txt"), "the file the script wrote in the capture's directory")
+	assert.NoDirExists(t, filepath.Join(cwd, "out"), "a folder in the agent's working directory")
+}

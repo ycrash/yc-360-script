@@ -10,7 +10,7 @@ the end.
 This file is step 1 of `mysql-capture-plan.md`'s order of work: what the spec's
 queries do on real servers, recorded so the code that depends on them does not
 rest on belief. Measured 2026-10-27 on the two 8.0 servers, and 2026-10-30 on
-all five.
+all five of that time. `my26` joined on 2026-12-11; see *MySQL 26.10*.
 
 ## What was run
 
@@ -19,10 +19,11 @@ all five.
 | `my80` | `mysql:8.0` | 8.0.46 |
 | `my80old` | `mysql:8.0.27` (amd64, emulated on Apple Silicon) | 8.0.27 |
 | `my84` | `mysql:8.4` | 8.4.13 |
-| `my9` | `mysql:9` | 9.7.4 |
+| `my9` | `mysql:9.7` | 9.7.4 |
+| `my26` | `mysql:26` | 26.10.0 |
 | `percona84` | `percona/percona-server:8.4` | 8.4.11-11 |
 
-`go test -tags mysqlintegration` passes on all five, every role:
+`go test -tags mysqlintegration` passes on all six, every role:
 `TestMatrixWindow` (every file, all three roles), `TestMatrixScenarios` (the
 staged cases below), `TestMatrixPlaintextLoginNeverRequestsTheServersKey`, and
 `TestMatrixVerifiedTLS` on `my84`. A finding marked *8.0 only* was probed by
@@ -71,7 +72,7 @@ sections below.
   the setup script's, which names `127.0.0.1` and `localhost`, and verifies.
   A `serverName` the certificate does not carry is refused.
 - **The public key guard on every version.** After `FLUSH PRIVILEGES`, a
-  plaintext login is refused before the key request on all five servers.
+  plaintext login is refused before the key request on all six servers.
 - **MariaDB lacks the tables the spec relies on.** Confirmed on 10.11.6, with
   `performance_schema` on: `data_lock_waits`, `variables_info` and
   `events_errors_summary_global_by_error` do not exist (1146), and
@@ -113,11 +114,11 @@ sections below.
 Asserted by `TestMatrixWindow` for the two roles that may read
 `performance_schema`.
 
-| Flag | `my80` | `my80old` | `my84` | `my9` | `percona84` |
-|---|---|---|---|---|---|
-| `has_cpu_time_instrument_enabled` | false, `consumers_off` | false, `version_before_8.0.28` | true | true | false, `consumers_off` |
-| `has_statement_memory_tracking` | true | false | true | true | true |
-| `has_memory_instruments_enabled` | false (`memory/%=OFF`) | true | true | true | true |
+| Flag | `my80` | `my80old` | `my84` | `my9` | `my26` | `percona84` |
+|---|---|---|---|---|---|---|
+| `has_cpu_time_instrument_enabled` | false, `consumers_off` | false, `version_before_8.0.28` | true | true | false, `consumers_off` | false, `consumers_off` |
+| `has_statement_memory_tracking` | true | false | true | true | true | true |
+| `has_memory_instruments_enabled` | false (`memory/%=OFF`) | true | true | true | true | true |
 
 - `--performance-schema-instrument=memory/%=OFF` leaves the 76
   `memory/performance_schema/%` instruments on: they cannot be switched off.
@@ -170,9 +171,9 @@ Asserted by `TestMatrixWindow` for the two roles that may read
    every table. `my_metadata.txt` records the value.
 5. **Replication statements by version.** `SHOW REPLICA STATUS` from 8.0.22,
    `SHOW SLAVE STATUS` before; `SHOW BINARY LOG STATUS` from 8.2, `SHOW MASTER
-   STATUS` before. On 8.0.46 `SHOW MASTER STATUS` still works; on 8.4.13, 9.7.4
-   and Percona 8.4.11 it is a syntax error (1064), and `SHOW BINARY LOG STATUS`
-   answers.
+   STATUS` before. On 8.0.46 `SHOW MASTER STATUS` still works; on 8.4.13, 9.7.4,
+   26.10.0 and Percona 8.4.11 it is a syntax error (1064), and `SHOW BINARY LOG
+   STATUS` answers.
 6. **`my_nondefault_settings.txt`.** The joined query is written:
    `variables_info` LEFT JOIN `global_variables`, so a session-only variable
    keeps an empty value.
@@ -183,7 +184,7 @@ Asserted by `TestMatrixWindow` for the two roles that may read
    verdict is `no reason=no_server_process`, which is right. The yes path is
    unit-tested only.
 
-## Staged cases (`TestMatrixScenarios`, all five)
+## Staged cases (`TestMatrixScenarios`, all six)
 
 Before the window, the scenario truncates the digest and index-usage summaries
 (test setup only: the agent never writes to the server) and runs a slow
@@ -274,6 +275,18 @@ and caught up.
   (`agent_on_db_host_by=thread_start_time`), read from `/proc/<pid>/task`.
   After a restart the entrypoint is quick (0.5s), and the process start alone
   answers. Without the shared process table: `unknown`, `reason=container`.
+- **The server's start is the server's own.** The test once took the agent's
+  clock after the uptime read and three more reads, less `Uptime`, so a slow
+  read moved the start it compared. Both the full capture and M3's cycle now
+  read the server's clock (`UNIX_TIMESTAMP()`) and `Uptime` in one statement.
+  Both are taken when the server begins the statement: on all six servers and
+  on MariaDB 10.11.6 (`information_schema.GLOBAL_STATUS`), a `SLEEP(2.5)`
+  before the `Uptime` subquery left the start where a fast statement put it,
+  and two `Uptime` subqueries on either side of it read the same value. A slow
+  statement does not move the start.
+  Beside the server, `TestPermsBesideTheServer` also runs one M3 cycle: `yes`
+  sharing the process table, `unknown` with `container` without it, as the
+  full capture says.
 
 ## Galera (`galera` and `pxc` profiles)
 
@@ -373,6 +386,44 @@ root, and removed.
   `status=complete`. `replication_group_members` is one of them, so a server
   that is no replica reads `mechanism=unknown`.
 
+## MySQL 26.10 (`my26`)
+
+`mysql:26` is 26.10.0 today. It names the newest 26.x innovation release, and
+each replaces the one before, so the tag moves with them; what follows was
+measured on 26.10.0. `my26` runs it with the server's defaults but for
+`innodb_print_all_deadlocks`. The matrix passes on it with no change to the
+capture: every file as all three roles, and the staged cases. What differs from
+9.7.4, measured on 2026-12-11 by comparing `my26`'s catalogs with `my9`'s:
+
+- `VERSION()` is `26.10.0`. `parseVersion` reads major 26, so every version
+  check answers as on 9.7.
+- `performance_schema`, `information_schema` and `sys` differ in six columns,
+  and the capture reads none of them: `replication_applier_configuration`
+  gained `APPLIER_VERSION`, `APPLIER_WORKER_COUNT` and
+  `APPLIER_EVENT_MEMORY_LIMIT`, the two `JSON_DUALITY_VIEW_*` tables gained
+  `ALLOW_CHECK`, and `sys.version`'s `mysql_version` is `varchar(7)` for
+  `varchar(5)`.
+- Fourteen global variables are new and none is gone: `tls_kex`, `force_pqc`
+  and `use_pqc_sign`, each also under an `admin_`, `mysqlx_` and `replication_`
+  prefix, `innodb_autoinc_preallocate` and `rpl_dump_thread_account_affinity`.
+  `global_status` gained `Mysqlx_tls_kex`, `Mysqlx_force_pqc` and
+  `Mysqlx_use_pqc_sign`, and lost nothing.
+- `INNODB_METRICS` lost `undo_truncate_start_logging_count` and
+  `undo_truncate_done_logging_count`, which the capture does not read.
+- `setup_instruments` has 1,220 names for 1,277. 120 `memory/innodb/%` names
+  are gone and 13 are new, so `my_memory.txt`'s `innodb_memory` block has
+  fewer rows; `memory/innodb/buf_buf_pool` and the two
+  `memory/sql/Prepared_statement::%` names the capture reads by name are there.
+  The rest: one `wait/io` name gone, and 5 `memory/csa`, 30 `stage/csa` and 16
+  `wait/synch` names new. No instrument both servers have changed its default.
+- `setup_consumers` has the same rows. `events_statements_cpu`, which `my9`
+  turns on, is off by default, so `has_cpu_time_instrument_enabled` is false
+  with `consumers_off`.
+- The error log's lines have the same form, and `my_deadlocks.txt` reads the
+  forced deadlock's report as on 9.7.4.
+- `EXPLAIN`'s default format is `TREE` and `explain_json_format_version` is 2,
+  on both.
+
 ## Other findings
 
 - **`EXPLAIN` of an `UPDATE` or `DELETE` fails in a read-only session**: error
@@ -420,6 +471,36 @@ root, and removed.
   later: each of their files skipped one tick and closed `status=partial`. The
   driver logs the read's own error and returns `invalid connection`, so the
   cause is not in the file beyond the duration.
+- **A killed connection sends no error.** `KILL CONNECTION` on M3's held
+  connection, between two cycles, made the next cycle's first statement fail
+  with `invalid connection: unexpected EOF` on all six servers
+  (`TestMatrixMonitorHoldsOneConnectionForARun`), and the cycle closed
+  `connection_lost` with that as `connection_error=`. PostgreSQL sends its
+  reason (SQLSTATE 57P01); MySQL closes the socket.
+- **`DATABASE()` can differ from the configured name in case.** On a throwaway
+  8.4.13 started with `lower_case_table_names=1` (the Windows default; macOS's
+  is 2), a connection opened with `Orders` or `ORDERS` read `DATABASE()` as
+  `orders`. M3 writes `DATABASE()` as `db=` in a connected cycle and the
+  configured name in a cycle without a connection, so on such a server `db=`
+  changes case between the two. With the Linux default, 0, a name in another
+  case is a different schema, and the two never differ.
+- **A user with no grants reads `Uptime` from
+  `performance_schema.global_status`.** As `yc_restricted` (`USAGE` only), the
+  same-host statement returned the server's clock, `Uptime` and the four paths
+  on all six servers. The monitoring user's statement, which counts the user's
+  sessions in `performance_schema.threads`, was refused with error 1142 on
+  all six servers and on MariaDB 10.11.6, and answered `yc_monitor`'s with one
+  session and a limit of 0, none set. M3 sends it once a run where it is
+  refused, and writes `reason=permission_denied` in each cycle of the run
+  (`TestMatrixSamplerSendsARefusedMonitoringUserStatementOnceARun`).
+- **The server's clock less `Uptime` against the agent's.** After a read of a
+  few milliseconds, the agent's clock less `Uptime` was later than the
+  server's clock less `Uptime` by less than a second on all six servers: 0.87s
+  to 0.89s in one run, 0.01s to 0.05s in another
+  (`TestMatrixServersStartFromItsOwnClockMatchesTheAgentsAfterAFastRead`). The
+  server's clock is read in whole seconds, and the difference is the fraction
+  it drops. The test skips a server whose clock is more than 0.5s off the
+  agent's, as Docker Desktop's can be after the Mac sleeps.
 - **A window function is counted before the `LIMIT`.** `COUNT(*) OVER ()` on
   `my_storage.txt`'s statement with `LIMIT 2` returned 124, every table, on
   8.0.46 and 8.4.13, and the same held for the digests and the index-usage
@@ -432,6 +513,77 @@ root, and removed.
 - The two compose files shared one project name, the directory's, so each
   file's `up` and `down` saw the other's containers as orphans.
   `compose.mysql.yaml` now names its project `yc-mysql-matrix`.
+
+## Measured logs (`logshapes/`)
+
+Error logs as a server wrote them, read by the log tail's tests byte for byte
+(`.gitattributes` keeps their line endings). Every value in them was invented
+for the run that made them.
+
+- `8.0.27-deadlock-then-crash.log` - what a throwaway `mysql:8.0.27` at the
+  default verbosity, with `innodb_print_all_deadlocks=ON`, appended to its log
+  for a deadlock and then a crash during a query (`SIGSEGV` to the query's
+  thread), up to the restarted server's first lines. Measured on 2026-12-11.
+  Up to 8.0.30 the crash report opens with a time and no date
+  (`12:53:47 UTC - mysqld got signal 11 ;`), and none of its lines has the
+  error log's time form, so a deadlock report still open took the whole crash
+  report, its `Query (` line and the statement's values included.
+  `TestDeadlocksEndTheReportInARecordedLogAtTheCrashReport` reads it in one
+  read, in the closing read, and in two reads split at the crash report. From
+  8.0.31 the first line has a date
+  (`2026-12-11T12:35:02Z UTC - mysqld got signal 11 ;`, measured on 8.0.46,
+  8.4.13 and 9.7.4); MySQL's source writes `exception 0x<code>` for the signal
+  on Windows. Every version writes the statement on the `Query (` line alone,
+  each line break as a space (measured on 8.0.27, 8.0.46, 8.4.13 and 9.7.4).
+- `8.0.27-crash.log`, `8.0.46-crash.log`, `8.4.13-crash.log` and
+  `9.7.4-crash.log` - each version's log from its first start to the end of a
+  crash report: a `SIGSEGV` to a session running `SELECT SLEEP(40)` with
+  planted values in the statement. 8.0.27's report opens with a time and no
+  date, the others' with the error log's date and `Z`. The M3 log block's
+  `TestLogBlockWritesACrashReportWithEachVersionsFirstLine` reads each.
+- `8.4.13-event-errors-then-crash.log` - an event failing with `SIGNAL` five
+  times, its text with no quotes (`[MY-010045]`, each followed by a
+  `[MY-010046]` note), then a crash during a statement holding line breaks and
+  a `-- ` comment, which the `Query (` line writes on one line, each line break
+  as a space.
+- `8.4.13-corrupt-page-crash.log` - from the first `[ERROR]` about a corrupt
+  page to the crash report InnoDB's assertion ends in: two page dumps, lines
+  of 49,175 bytes with no time, and the assertion's `InnoDB:` lines before the
+  crash report.
+
+- `8.4.13-crash-statement-split.log` - a crash during a statement of 12.6 MB
+  while an event failed every second: the server writes the statement a byte at
+  a time, so two of the event's `[ERROR]` entries land inside the `Query (`
+  line, each followed by a line break, and the rest of the statement runs on in
+  two lines of its own that start with its numbers. Each of the three lines is
+  shortened here to at most its first and last 300 bytes, joined after a `, `
+  of the statement's list; nothing else is changed.
+
+- `8.4.13-history-v3.log`, `8.0.27-history-v2.log` and
+  `8.4.13-history-replica.log` - what the log history reads: a server at
+  verbosity 3 (8.4.13) and at the default 2 (8.0.27) logging failed and refused
+  logins, an aborted connection, an unsafe statement under
+  `binlog_format=STATEMENT`, two failing events, an InnoDB monitor report
+  (`innodb_status_output` on for 20s), a deadlock, a crash during a statement
+  and the restart after it, and a page corruption; and a replica at verbosity 3
+  whose applier fails on a duplicate key. Each is one or two stretches of its
+  source log's lines, joined; nothing within them is changed. At verbosity 2 a
+  deadlock dump with no time can follow a monitor report's closing rule
+  directly (`8.0.27-history-v2.log`). The planted values are
+  `hist-*` strings and 4532015112830366, 778899 and 20261211;
+  `TestLogHistoryLeavesNoValueFromTheMeasuredLogs` checks none is written,
+  as text or as hex, but an event's `SIGNAL` text.
+- `8.4.13-history-v2-restart.log` - the same events on 8.4.13 at verbosity 2,
+  from a deadlock dump (no note before it, and none after: it ends with an
+  empty line) to the restart after the crash that follows it. On a restart the
+  server writes the report the crash left into the log again, one `[System]
+  [MY-013951]` entry per line under the crash's time, the `Query (` line with
+  its values included, and then, after its first line, a note that ends `added
+  to the main error-log in the appropriate format.` Seen in the runs of 8.0.46,
+  8.4.13 and 9.7.4 at verbosity 2 and of 9.7.4 at 3; never on 8.0.27.
+
+The last eleven were measured in throwaway containers, the first six on
+2026-12-11, the rest on 2026-12-12.
 
 ## Goldens
 
@@ -451,6 +603,109 @@ order - and compares each file with its golden. No server is needed.
   replay of each.
 - `my_metadata_connect_failure.txt`, `my_sessions_connect_failure.txt` - a run
   refused a connection slot; every other file's failure is the same envelope.
+  In place of the server block, `my_metadata.txt` has a `my_metadata_agent`
+  block: the server block's error-log and same-host rows, in its order, here
+  `log_access=unknown` with `settings_unread` and `unknown` with
+  `no_connection`.
+- `my_metadata_from_m3.txt` and `my_deadlocks_from_m3.txt` - a full capture an
+  M3 run started, every connection refused, given what the run's cycle read on
+  the database's host: its settings, which name a test log written as
+  `/var/lib/mysql/error.log`, and its measured yes. `my_metadata_agent` has the
+  log's settings, `log_access=direct` and the yes as `agent_on_db_host_by=carried`
+  with no evidence; `my_deadlocks.txt` reads the log at each sample, the
+  server's `innodb_print_all_deadlocks=` and `log_error_verbosity=` empty, and
+  closes `connect_failed` with the samples it wrote. Not replayed from a
+  recording: `lastknown_test.go` writes them from a refused dial.
+- `my_log_history_planted.txt` - the log history over a log written by
+  `loghistory_test.go`, with a value planted in each place one is logged: an
+  entry before the window, `Access denied`, an unsafe statement, the temporary
+  root password, an event's `SIGNAL` text (written as read), a monitor report
+  (left out), a deadlock report at verbosity 3, a crash report without a date
+  with its `Query (` line, the report a restart writes again as `[MY-013951]`
+  entries, a page dump, and a line the server is still writing (left to the
+  deadlock tail). The log's path is written as `/var/lib/mysql/error.log`.
+- `my_m3_connect_failed.txt` - an M3 sample, one file per cycle, from a cycle
+  refused a connection slot (error 1040). The opening line has
+  `schedule=periodic`, the cycle's period as `interval=` and
+  `samples_expected=1`, and its `ts=` is the cycle's scheduled start; neither
+  line has `window=` or `samples_skipped=`. `db=` is the configured database
+  where no connection says which schema it reached. The closing line says how
+  the cycle ended: `samples_written=` is 1 when a read of the database
+  succeeded, and `cycles_skipped=` is always written, `0` included. Beside
+  `connect_error=too_many_connections`, `connect_message=` carries the server's
+  error with its number, which tells the server's limit (1040) from the
+  account's (1203, 1226). A refused cycle leaves its reads of the database out
+  and still writes the blocks that need no connection: the target as
+  configured (`my_metadata_target`, twelve rows, without the full capture's
+  `explain_mode` and `explain_literals`), the `agent` block, here `unknown`
+  with `no_connection`, and the health check's refused attempt. Not
+  replayed from a recording: `m3sample_test.go` writes it from a refused dial,
+  and the matrix's `TestMatrixMonitorRefusedAtTheAccountsLimit` measured
+  1226's message on all six servers.
+- `my_m3_on_host.txt` - a complete connected cycle on the database's host,
+  every block in read order, its values those of the requirements' MySQL
+  example (an 8.4.13 primary with binary logging on, the `setup_actors` row
+  in place, every consumer on): `agent` says `yes` by `process_start_time`,
+  nine rows; `my_metadata_server`'s fourteen keys from its three statements;
+  each read under the requirements' column names and order,
+  `threads_by_application` and the digest list with `rows_total=`; the
+  health check's attempt, with the monitoring user's sessions and limit
+  on its sample line, after the session counts; `replica_status` with no row
+  and `replication_covered=async`; and
+  `host_volumes`' data directory, cleaned of its last `/`, and the binary
+  log's directory, both from `my_metadata_server`. A query block writes the
+  columns it names, taken from the result by name, and only those: the digest
+  list reads each text and whether it was cut, and writes neither. The texts
+  follow, in `events_statements_summary_by_digest_text`, with no times since
+  it sends no statement: in a run's first cycle every listed digest's, here
+  both, the example's sample 42 having one left, redacted by the full
+  capture's statement rule and counted as `redacted=`; a text the read cut
+  would end with `...` and be counted as `text_cut=`. A cycle with no text to
+  send has no such block. `agent_instrumented` is `NO` here, so there is no
+  `agent_statement_digests` block.
+- `my_m3_off_host.txt` - the same cycle on another machine: `no`,
+  `no_server_process`, the runner's `runner_load1` and `agent_cpu_pct` in place
+  of host data, eleven rows, and no `host_volumes`.
+- `my_m3_outage_on_host.txt` - the cycle after `my_m3_on_host.txt`'s, refused
+  a connection: `agent` carries the last answer (`agent_on_db_host_by=carried`)
+  and `host_volumes` measures the directories `my_metadata_server` last named.
+- `my_m3_performance_schema_off.txt` - the cycle with `performance_schema`
+  off: the six blocks that read a table its instruments fill say `status=OK
+  rows=0 reason=performance_schema_off` with no times and no read, and so
+  do the text block and `agent_statement_digests`;
+  `agent_instrumented`, the four consumers and the monitoring user's session
+  count are empty, their statements not sent; `global_status`,
+  `innodb_metrics` and `replica_status` are read.
+- `my_m3_least_privilege.txt` and `my_m3_least_privilege_later.txt` - two
+  cycles of one run as a user with no grants, refused as MySQL refuses one
+  (1142, or 1227 for `PROCESS` and the replica's status). In the first, each
+  refused read says `status=OK rows=0 reason=permission_denied` with the
+  statement's times and `error=`, and the text block the digest list's
+  reason, with neither; `my_metadata_server` writes its variables
+  and `reason=permission_denied` with the first refusal's `error=`, its two
+  refused keys empty. `agent_instrumented` is empty, which counts as `YES`, so
+  `agent_statement_digests` reads the digest of each statement a cycle sends,
+  under the connection's schema; the fake's digest is the statement's SHA-256.
+  In the later cycle the refused statements are not sent:
+  the same blocks have no times and no `error=`, the variables and
+  `global_status` are read again, and `agent_statement_digests` writes the
+  list the run read, with no times. Both cycles close `complete`.
+
+Every M3 sample has a `log_error_lines` block right after `my_metadata_server`,
+with no times since it runs no statement. In the goldens above it says why it
+read nothing: `reason=unreadable log_open_error=not_found` for the example's
+`/srv/mysql/log/error.log`, which no test machine has, also in the outage's
+cycle, which reads on in the file last named; and `reason=settings_unread
+log_access=unknown` in `my_m3_connect_failed.txt`, whose run never read the
+variables.
+
+- `my_m3_log_lines.txt` - the second cycle of a run whose log is a test file,
+  its directory written as `/srv/mysql/log`: the block's keys after a read
+  (`log_path`, `log_access`, the offsets, `matched`, `lines_dropped`,
+  `redacted`, `bytes`) and its text, an `[ERROR]` entry and a crash report with
+  no date, from its first line to the restarted server's first line, its
+  `Query (` statement redacted. The note before them and the restarted
+  server's line are not written; the crash report counts as one entry.
 
 Both recordings were re-made on 2026-10-31, when the digest read gained spec
 5.28's four columns (`quantile_95`, `quantile_99`, `max_timer_wait`,
@@ -458,6 +713,15 @@ Both recordings were re-made on 2026-10-31, when the digest read gained spec
 in-place edits are therefore gone, every statement now as the run sent it. A statement whose text changes
 later may be edited in place again, so a golden's diff is the change alone;
 list each such edit here.
+
+- 2026-12-12: the uptime read became the same-host statement
+  (`samehost.go`'s `sameHostFactsSQL`), which also reads the server's clock and
+  the paths that support a yes. In both recordings its answer replaces `SHOW
+  GLOBAL STATUS WHERE Variable_name = 'Uptime'`'s, built from the recording's
+  own values: the recorded `Uptime` (14, 28), the server's clock from the same
+  run's `server_utc` to the second, and the recorded `datadir`, `pid_file`,
+  `socket` and `log_error`. The column names are the ones 8.4.13 returned for
+  the statement. No golden changed.
 
 Two values in a recording are replaced as it is written, so a replay reads the
 same on every machine: the client address the server saw (`192.0.2.10`, a

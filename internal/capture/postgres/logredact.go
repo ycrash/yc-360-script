@@ -3,6 +3,7 @@ package postgres
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,6 +24,49 @@ type logRedaction struct {
 	// plans reads the message as an auto_explain entry: its first line, then a plan,
 	// whose constants the plan rules replace.
 	plans bool
+
+	// translated replaces every field but the SQL and a logged plan whole, since the
+	// rules that find values in a message know English only.
+	translated bool
+
+	// allLevels also reads the shapes entries below ERROR carry values in: logged SQL,
+	// a prepared statement's parameters and text, a plan, a changed setting, and a
+	// replication conflict's rows.
+	allLevels bool
+}
+
+// inLanguage returns a copy of the rules for a log whose settings are s.
+func (r *logRedaction) inLanguage(s logSettings) *logRedaction {
+	rules := *r
+	rules.translated = !s.english()
+
+	return &rules
+}
+
+// englishLanguage reports whether lc_messages, set at source, says the server writes
+// its log in English. Only a value set for the whole server says that: one set for
+// roles, a database or a session says nothing of what the other sessions write.
+func englishLanguage(lcMessages, source string) bool {
+	return englishLocale(lcMessages) && slices.Contains(serverSources, source)
+}
+
+// serverSources are the pg_settings sources of a value set for the whole server.
+var serverSources = []string{"default", "configuration file", "command line"}
+
+// englishLocale reports whether lc_messages names a locale whose messages are
+// PostgreSQL's own English: C, POSIX or an English locale, such as en_US.UTF-8 or
+// Windows' English_United States.1252. An empty one leaves the language to the
+// server's environment.
+func englishLocale(lcMessages string) bool {
+	name := strings.ToLower(lcMessages)
+
+	for _, base := range []string{"c", "posix", "en"} {
+		if rest, found := strings.CutPrefix(name, base); found && (rest == "" || strings.ContainsRune("._-@", rune(rest[0]))) {
+			return true
+		}
+	}
+
+	return strings.HasPrefix(name, "english")
 }
 
 // logField is the part of an entry a text belongs to, which decides what is replaced.
@@ -36,7 +80,12 @@ const (
 	fieldContext
 	fieldStatement
 	fieldLocation
+	fieldBacktrace
 )
+
+// backtraceKeyword opens the stack a server built with backtrace_functions writes in
+// stderr: function names and addresses, kept as written.
+const backtraceKeyword = "BACKTRACE"
 
 // field redacts one field's text. Lines within it are separated by "\n", whatever the
 // format writes between them. sqlstate is the entry's code where the format carries
@@ -56,15 +105,28 @@ func (r *logRedaction) redactField(sqlstate string, kind logField, text string, 
 		return text, 0
 	}
 
-	switch kind {
-	case fieldStatement, fieldInternalQuery:
+	switch {
+	case kind == fieldBacktrace:
+		return text, 0
+
+	case kind == fieldStatement || kind == fieldInternalQuery:
 		return redactLiterals(text)
 
-	case fieldMessage:
-		if r.plans {
-			return redactPlanEntry(text)
-		}
+	case kind == fieldMessage && r.plans:
+		return redactPlanEntry(text)
 
+	case r.translated:
+		return wholeField(sqlstate, kind, text)
+	}
+
+	if r.allLevels {
+		if redacted, n, ok := redactLoggedField(kind, text); ok {
+			return redacted, n
+		}
+	}
+
+	switch kind {
+	case fieldMessage:
 		return redactMessage(text, cut)
 
 	case fieldContext:
@@ -79,6 +141,16 @@ func (r *logRedaction) redactField(sqlstate string, kind logField, text string, 
 	}
 
 	return text, 0
+}
+
+// wholeField replaces a field whole. A message keeps the code a verbose stderr log
+// writes before it.
+func wholeField(sqlstate string, kind logField, text string) (string, int) {
+	if code := sqlstate + ": "; kind == fieldMessage && sqlstate != "" && strings.HasPrefix(text, code) {
+		return code + redactedValue, 1
+	}
+
+	return redactedValue, 1
 }
 
 // redactOpenValue replaces a cut field from where its value opens, at a quote or a
@@ -224,11 +296,26 @@ var (
 )
 
 // pgErrorText is a server error as the driver renders it: level, message and code.
-var pgErrorText = regexp.MustCompile(`^([A-Z]+: )(.*?)( \(SQLSTATE [0-9A-Z]{5}\))?$`)
+// translatedErrorText is one at a level word in any language, told from a client
+// error by its code.
+var (
+	pgErrorText         = regexp.MustCompile(`^([A-Z]+: )(.*?)( \(SQLSTATE [0-9A-Z]{5}\))?$`)
+	translatedErrorText = regexp.MustCompile(`(?s)^([^:]+: )(.*)( \(SQLSTATE [0-9A-Z]{5}\))$`)
+)
 
 // redactErrorText is redactMessage for an error the agent's own statement got, as an
-// error= header carries it.
-func redactErrorText(text string) (string, int) {
+// error= header carries it. Where the server's messages are not English, a server
+// error's message is replaced whole.
+func redactErrorText(text string, english bool) (string, int) {
+	if !english {
+		match := translatedErrorText.FindStringSubmatch(text)
+		if match == nil {
+			return text, 0
+		}
+
+		return match[1] + redactedValue + match[3], 1
+	}
+
 	match := pgErrorText.FindStringSubmatch(text)
 	if match == nil {
 		return text, 0
@@ -281,6 +368,12 @@ var detailTail = []*regexp.Regexp{regexp.MustCompile(`(?s)^.*?: "(.*)"\.?$`)}
 const strictParameters = "parameters: "
 
 func redactDetail(sqlstate, text string, cut bool) (string, int) {
+	if conflictDetail.MatchString(text) {
+		if redacted, n := redactRows(text, cut); n > 0 {
+			return redacted, n
+		}
+	}
+
 	if redacted, n := redactShapes(detailValues, text); n > 0 {
 		return redacted, n
 	}
@@ -307,6 +400,202 @@ func redactDetail(sqlstate, text string, cut bool) (string, int) {
 	}
 
 	return redacted, quoted + key
+}
+
+// loggedSQL is a message with SQL after its opening: a logged statement, a prepared one's
+// parse, bind or execute (a name runs to its first ": "), or a pg_cron job's command.
+var loggedSQL = regexp.MustCompile(`(?s)^(?:duration: \S+ ms +)?` +
+	`(?:statement|cron job \d+ starting|(?:execute|parse|bind) (.*?)): (.*)$`)
+
+// pgaudit's message: after its opening, csv fields that name the statement's class and
+// object, then the statement and its parameters, and from some versions a row count.
+const (
+	auditOpening         = "AUDIT: "
+	auditStatementIndex  = 7
+	auditParametersIndex = 8
+)
+
+// auditMarkers are what pgaudit writes in place of a parameter list.
+var auditMarkers = []string{"<none>", "<not logged>", "<previously logged>", "<long param suppressed>"}
+
+// planMessage opens auto_explain's message, whose plan follows on the next line.
+var planMessage = regexp.MustCompile(`^duration: \S+ ms +plan:\n`)
+
+// settingValues are the messages a reload writes with a setting's new value, and with
+// the token a configuration file could not be read at.
+var settingValues = []*regexp.Regexp{
+	regexp.MustCompile(`(?s)^parameter "[^"]*" changed to "(.*)"$`),
+	regexp.MustCompile(`(?s)^syntax error in file "[^"]*" line \d+, near token "(.*)"$`),
+}
+
+// conflictDetail opens the DETAIL of a logical replication conflict, and conflictValues
+// the first key or row it names. A row's values are written unquoted and can hold any
+// text, so they run to the DETAIL's last parenthesis.
+var (
+	conflictDetail = regexp.MustCompile(`^(?:Could not (?:apply remote change|find the row to be (?:updated|deleted))|` +
+		`(?:Updating|Deleting) the row that was modified|The row to be updated was deleted|Key already exists in unique index )`)
+	conflictValues = regexp.MustCompile(`(?i)(?:key|local row|remote row|replica identity(?: full)?) \(`)
+)
+
+// Prepared statements' DETAILs: the bind values, "Parameters:" from 17, and the text a
+// prepared statement was made from, after an EXECUTE sent as SQL.
+const (
+	parameterList         = "Parameters: "
+	preparedStatementText = "prepare: "
+)
+
+// redactLoggedField applies the rules for the shapes entries below ERROR carry values
+// in, and reports whether text is in one of them.
+func redactLoggedField(kind logField, text string) (string, int, bool) {
+	switch kind {
+	case fieldMessage:
+		if redacted, n, ok := redactLoggedMessage(text); ok {
+			return redacted, n, true
+		}
+
+		// A verbose stderr log writes the code before the message; pgaudit's opening has
+		// the same shape, so the message is read as written first.
+		if code := verbosePrefix.FindString(text); code != "" {
+			redacted, n, ok := redactLoggedMessage(text[len(code):])
+
+			return code + redacted, n, ok
+		}
+
+	case fieldDetail:
+		if deadlockWait.MatchString(firstLine(text)) {
+			redacted, n := redactDeadlockReport(text)
+
+			return redacted, n, true
+		}
+
+		for _, opening := range []string{parameterList, strictParameters} {
+			if list, found := strings.CutPrefix(text, opening); found {
+				values, n := redactAssigned(variableName, list)
+
+				return opening + values, n, true
+			}
+		}
+
+		if sql, found := strings.CutPrefix(text, preparedStatementText); found {
+			redacted, n := redactLiterals(sql)
+
+			return preparedStatementText + redacted, n, true
+		}
+	}
+
+	return text, 0, false
+}
+
+// redactLoggedMessage is redactLoggedField for a message, after its code.
+func redactLoggedMessage(text string) (string, int, bool) {
+	if fields, found := strings.CutPrefix(text, auditOpening); found {
+		redacted, n := redactAuditFields(fields)
+
+		return auditOpening + redacted, n, true
+	}
+
+	if planMessage.MatchString(text) {
+		redacted, n := redactPlanEntry(text)
+
+		return redacted, n, true
+	}
+
+	if at := loggedSQL.FindStringSubmatchIndex(text); at != nil {
+		named, head, sql := at[2] >= 0, text[:at[4]], text[at[4]:]
+
+		// A quote in a statement's name can pair with a value's, so SQL that ends open
+		// after a name is replaced whole.
+		if named && endsOpen(sql) {
+			return head + redactedValue, 1, true
+		}
+
+		redacted, n := redactLiterals(sql)
+
+		return head + redacted, n, true
+	}
+
+	if redacted, n := redactShapes(settingValues, text); n > 0 {
+		return redacted, n, true
+	}
+
+	return text, 0, false
+}
+
+// redactAuditFields redacts a pgaudit entry's statement by the SQL rules and its parameter
+// list whole; where the fields cannot be read, only those before the statement are kept.
+func redactAuditFields(fields string) (string, int) {
+	spans, ok := csvFieldSpans([]byte(fields))
+	if !ok || len(spans) <= auditParametersIndex {
+		return auditHead(fields) + redactedValue, 1
+	}
+
+	statement, parameters := spans[auditStatementIndex], spans[auditParametersIndex]
+
+	sql, redacted := redactLiterals(csvValue([]byte(fields), statement))
+	if fields[statement[0]] == '"' {
+		sql = `"` + strings.ReplaceAll(sql, `"`, `""`) + `"`
+	}
+
+	list := fields[parameters[0]:parameters[1]]
+	if !slices.Contains(auditMarkers, list) {
+		list = redactedValue
+		redacted++
+	}
+
+	return fields[:statement[0]] + sql + "," + list + fields[parameters[1]:], redacted
+}
+
+// auditHead is an audit entry's fields before its statement, with the comma after
+// them, or nothing where one of them is quoted or they are fewer.
+func auditHead(fields string) string {
+	end := 0
+
+	for range auditStatementIndex {
+		at := strings.IndexByte(fields[end:], ',')
+		if at < 0 {
+			return ""
+		}
+
+		end += at + 1
+	}
+
+	if strings.Contains(fields[:end], `"`) {
+		return ""
+	}
+
+	return fields[:end]
+}
+
+// firstLine is text up to its first line break.
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+
+	return line
+}
+
+// redactRows replaces a conflict's keys and rows, from the first one's values to the last
+// parenthesis, or to the end where there is none after them or the text was cut.
+func redactRows(text string, cut bool) (string, int) {
+	at := conflictValues.FindStringIndex(text)
+	if at == nil {
+		return text, 0
+	}
+
+	start := at[1]
+
+	// A key's and a replica identity's column names are kept, as the key rule keeps them.
+	if first := strings.ToLower(text[at[0]:start]); first == "key (" || first == "replica identity (" {
+		if values := strings.Index(text[start:], ")=("); values >= 0 {
+			start += values + len(")=(")
+		}
+	}
+
+	end := strings.LastIndexByte(text, ')')
+	if cut || end < start {
+		return text[:start] + redactedValue, 1
+	}
+
+	return text[:start] + redactedValue + text[end:], 1
 }
 
 // redactKey replaces a key's values: from the first ")=(" to the last ")", or to the end
@@ -678,12 +967,14 @@ var stderrFieldKinds = map[string]logField{
 
 // stderrField is one field of a stderr entry as read: head is its first line up to the
 // text, raw its lines with their terminators, text their text without the TAB the
-// server puts before each line after the first.
+// server puts before each line after the first. otherEntryLine is the first line
+// without that TAB, which belongs to another entry, or 0.
 type stderrField struct {
-	kind logField
-	head string
-	raw  []string
-	text []string
+	kind           logField
+	head           string
+	raw            []string
+	text           []string
+	otherEntryLine int
 }
 
 // stderrEvent splits the entry into its fields the way the matcher bounds it: a TAB
@@ -721,13 +1012,17 @@ func (r *logRedaction) stderrEvent(event []byte, end eventEnd) ([]byte, int) {
 	for _, line := range lines[1:] {
 		body, _ := cutTerminator(line)
 
-		if kind, head, text, ok := stderrFieldLine(body, prefix); ok {
+		if kind, head, text, ok := ownFieldLine(body, prefix); ok {
 			redacted += r.writeStderrField(&out, sqlstate, field, false)
 
 			field = stderrField{kind: kind, head: head}
 			field.raw, field.text = []string{line}, []string{text}
 
 			continue
+		}
+
+		if field.otherEntryLine == 0 && !strings.HasPrefix(body, "\t") {
+			field.otherEntryLine = len(field.text)
 		}
 
 		field.raw = append(field.raw, line)
@@ -748,7 +1043,7 @@ func (r *logRedaction) stderrEvent(event []byte, end eventEnd) ([]byte, int) {
 }
 
 func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f stderrField, cut bool) int {
-	text, redacted := r.redactField(sqlstate, f.kind, strings.Join(f.text, "\n"), cut)
+	text, redacted := r.redactStderrField(sqlstate, f, cut)
 	if redacted == 0 {
 		for _, line := range f.raw {
 			out.WriteString(line)
@@ -769,6 +1064,36 @@ func (r *logRedaction) writeStderrField(out *bytes.Buffer, sqlstate string, f st
 	out.WriteString(last)
 
 	return redacted
+}
+
+// redactStderrField redacts one field of a stderr entry. Its lines from the first without
+// the server's TAB are another entry's and become one value, where the field is not whole.
+func (r *logRedaction) redactStderrField(sqlstate string, f stderrField, cut bool) (string, int) {
+	sqlOrPlan := f.kind == fieldStatement || f.kind == fieldInternalQuery || (f.kind == fieldMessage && r.plans)
+	otherLines := f.otherEntryLine > 0 && (sqlOrPlan || !r.translated)
+
+	if !otherLines {
+		return r.redactField(sqlstate, f.kind, strings.Join(f.text, "\n"), cut)
+	}
+
+	own, redacted := r.redactField(sqlstate, f.kind, strings.Join(f.text[:f.otherEntryLine], "\n"), false)
+
+	return own + "\n" + redactedValue, redacted + 1
+}
+
+// ownFieldLine is stderrFieldLine for an entry's own lines, and its backtrace: a line
+// without the entry's prefix opens no field, as it is another entry's.
+func ownFieldLine(body, prefix string) (logField, string, string, bool) {
+	at := prefixLength(body, prefix)
+	if at < 0 {
+		return 0, "", "", false
+	}
+
+	if rest, found := keywordAt(body[at:], []string{backtraceKeyword}); found {
+		return fieldBacktrace, body[:len(body)-len(rest)], rest, true
+	}
+
+	return stderrFieldLine(body, prefix)
 }
 
 // stderrFieldLine reports whether a line opens a secondary field, as openStderrEntry

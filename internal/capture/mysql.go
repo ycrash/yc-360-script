@@ -21,6 +21,13 @@ import (
 // -onlyCapture or -d=false.
 const MySQLMetadataFileName = "my_metadata.txt"
 
+// MySQLLogHistoryFileName is the error log before an incident, written only in a capture
+// an M3 server asks for.
+const MySQLLogHistoryFileName = "my_log_history.txt"
+
+// MySQLM3DataType is dt= on the upload of the M3 sample, mysql.M3FileName.
+const MySQLM3DataType = "myM3"
+
 // mySampledDataType returns "" for an artifact with no dt; the caller skips its upload.
 func mySampledDataType(artifact mysql.Artifact) string {
 	switch artifact.Name {
@@ -56,6 +63,8 @@ func mySampledDataType(artifact mysql.Artifact) string {
 		return "myStorage"
 	case "my_nondefault_settings":
 		return "mySettings"
+	case "my_log_history":
+		return "myLogHistory"
 	}
 
 	return ""
@@ -69,6 +78,14 @@ type MySQLCapture struct {
 
 	// RunCtx ends the window early, like Kill but also before Run starts. nil never ends.
 	RunCtx context.Context
+
+	// LastKnown is what the M3 cycles that started the capture last read of the
+	// database, used where the capture cannot read it itself; zero for any other capture.
+	LastKnown mysql.LastKnown
+
+	// Incident is when the server dated the incident a capture-db asked about; the
+	// capture then writes the log from 15 minutes before it. Zero writes none.
+	Incident time.Time
 
 	// mu guards cancel, set by Run and read by Kill from another goroutine.
 	mu     sync.Mutex
@@ -111,33 +128,53 @@ func (c *MySQLCapture) Run(cctx CaptureContext) (Result, error) {
 
 	hostStarted := false
 
+	// Set once the connections are dialled, before the host decision reads it.
+	nothingListening := false
+
 	metadata.AfterCollect(func(m mysql.Metadata) {
 		warnMariaDB(m)
 
 		hostStarted = true
-		hostCollectors = c.startHostCapture(ctx, cctx, m, duration)
+		hostCollectors = c.startHostCapture(ctx, cctx, m, duration, nothingListening)
 	})
 
 	window := mysql.NewWindow(target, duration,
 		mysql.Collectors(metadata, c.Target.Explain, fast, normal, expensive), "")
 	window.Dir = cctx.Dir
 
-	results := window.Run(ctx)
+	// Logged once dialled, before a host capture a refused my_metadata may start.
+	window.AfterDial = func(results []mysql.ArtifactResult) {
+		nothingListening = logConnectFailures("MySQL", results, c.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
+			return mysql.DescribeConnectFailure(err, target)
+		}, func(err error) string {
+			return mysql.ConnectDetailText(err, target)
+		})
+	}
 
-	logConnectFailures("MySQL", results, func(err error) dbcore.ConnectFailure {
-		return mysql.DescribeConnectFailure(err, target)
-	})
+	if !c.Incident.IsZero() {
+		window.Collectors = mysql.WithLogHistory(window.Collectors, c.Incident)
+	}
+
+	mysql.SetLastKnown(window.Collectors, c.LastKnown)
+
+	results := window.Run(ctx)
 
 	collected := metadata.ResolveHostDecision()
 
-	// Never reached the server: only the operator's declaration allows host capture.
+	logState, sampled := mysql.ErrorLogState(window.Collectors)
+	logUnreadServerLog("MySQL error log", c.logLacks(), collected.AgentOnDBHost, logState, sampled)
+
+	// Not started in the window: the decision skips host capture, logged here after any
+	// refused connection, or the run stopped before deciding.
 	if !hostStarted {
-		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration)
+		hostCollectors = c.startHostCapture(ctx, cctx, collected, duration, nothingListening)
 	}
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
 
-	result, err := c.uploadArtifacts(results, collected)
+	notes := map[string]string{MySQLLogHistoryFileName: mysql.LogHistorySummary(window.Collectors).String()}
+
+	result, err := c.uploadArtifacts(results, collected, notes)
 	if err != nil {
 		return result, err
 	}
@@ -151,8 +188,8 @@ func warnMariaDB(m mysql.Metadata) {
 		return
 	}
 
-	logger.Warn().Msgf("The db: target is MariaDB %s, which the MySQL capture does not support: "+
-		"my_metadata.txt records the server, and the other my_* files what it refused or lacks.", m.Version)
+	logger.Warn().Msgf("The db: target is MariaDB (server version %s), which this capture does not support. "+
+		"The capture goes on, but many my_*.txt files will be empty or record what the server refused.", m.Version)
 }
 
 // Kill overrides Capture.Kill, which ignores a nil Cmd.
@@ -175,6 +212,17 @@ func (c *MySQLCapture) setCancel(cancel context.CancelFunc) {
 	c.cancel = cancel
 }
 
+// logLacks is what the capture lacks where the error log was not read: every deadlock but
+// the latest, which InnoDB keeps in its status.
+func (c *MySQLCapture) logLacks() string {
+	lacks := "This capture has only the latest deadlock, which InnoDB keeps in its status"
+	if !c.Incident.IsZero() {
+		lacks += ", and none of the log from before the incident"
+	}
+
+	return lacks
+}
+
 func (c *MySQLCapture) captureDuration() time.Duration {
 	if c.Target.CaptureDuration == nil {
 		return unvalidatedCaptureDuration
@@ -191,28 +239,28 @@ func (c *MySQLCapture) frequency() time.Duration {
 	return c.Target.Frequency.Duration()
 }
 
-// startHostCapture runs host collectors on the database's machine, else records the skip.
-func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m mysql.Metadata, window time.Duration) []hostCollector {
-	if m.DeclarationContradicted {
-		logger.Warn().Msgf("mysql agentOnDbHost is set, but this run measured that the database "+
-			"is on another machine (%s); host capture stays off - the measurement wins.",
-			m.AgentOnDBHostReason)
+// startHostCapture runs host collectors on the database's machine, else logs the skip;
+// nothingListening says every connection was refused because nothing accepts them.
+func (c *MySQLCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m mysql.Metadata, window time.Duration,
+	nothingListening bool,
+) []hostCollector {
+	answer := dbcore.SameHostAnswer{
+		OnDBHost: m.AgentOnDBHost, By: m.AgentOnDBHostBy, Reason: m.AgentOnDBHostReason,
 	}
+	logHostDecision(answer, m.DeclarationContradicted, nothingListening, window, mysql.HostReasonWords)
 
 	if m.HostArtifacts != dbcore.HostArtifactsCaptured {
-		logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
-			"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
-
 		return nil
 	}
 
-	logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
-		m.AgentOnDBHostBy, window)
-
-	return runHostCollectors(ctx, cctx, c.Endpoint(), window)
+	return startHostCollectors(ctx, cctx, c.Endpoint(), window)
 }
 
-func (c *MySQLCapture) uploadArtifacts(artifacts []mysql.ArtifactResult, collected mysql.Metadata) (Result, error) {
+// uploadArtifacts uploads each artifact and sums up how each fared; notes adds what a
+// file's own summary cannot say, by file name.
+func (c *MySQLCapture) uploadArtifacts(
+	artifacts []mysql.ArtifactResult, collected mysql.Metadata, notes map[string]string,
+) (Result, error) {
 	defer func() {
 		for _, artifact := range artifacts {
 			if artifact.File != nil {
@@ -237,9 +285,13 @@ func (c *MySQLCapture) uploadArtifacts(artifacts []mysql.ArtifactResult, collect
 
 		summary := mysqlArtifactSummary(artifact, collected)
 
+		if note := notes[artifact.Artifact.FileName]; note != "" {
+			summary += "; " + note
+		}
+
 		dt := mySampledDataType(artifact.Artifact)
 		if dt == "" {
-			messages = append(messages, summary+"; not uploaded: dt value not yet assigned")
+			messages = append(messages, summary+"; not uploaded: the yCrash server has no name for this file yet")
 			ok = false
 
 			continue
@@ -267,16 +319,11 @@ func mysqlArtifactSummary(artifact mysql.ArtifactResult, collected mysql.Metadat
 	}
 
 	if artifact.Status == mysql.StatusConnectFailed {
-		return fmt.Sprintf("%s written; mysql connect failed: %s", MySQLMetadataFileName, artifact.Err)
+		return MySQLMetadataFileName + " written; the connection failed (see the error above)"
 	}
 
 	parts := []string{fmt.Sprintf("%s written (mysql_variant=%s, log_access=%s, agent_on_db_host=%s)",
 		MySQLMetadataFileName, collected.MySQLVariant, collected.LogAccess, collected.AgentOnDBHost)}
-
-	// MariaDB lacks performance_schema tables the other files read; say so.
-	if collected.MySQLVariant == mysql.VariantMariaDB {
-		parts = append(parts, "MariaDB is not supported by the MySQL capture; the other my_* files record refusals")
-	}
 
 	for _, probe := range []struct{ name, err string }{
 		{"server facts query failed", collected.ServerFactsError},
@@ -303,13 +350,13 @@ func mysqlArtifactMessage(artifact mysql.ArtifactResult) string {
 
 	switch artifact.Status {
 	case mysql.StatusConnectFailed:
-		return summary + "; mysql connect failed: " + artifact.Err
+		return summary + "; the connection failed (see the error above)"
 
 	case mysql.StatusCancelled:
-		return summary + "; window cancelled"
+		return summary + "; stopped early: the agent was stopped before the capture window ended"
 
 	case mysql.StatusDeadlineExceeded:
-		return summary + "; window deadline exceeded"
+		return summary + "; cut off at the end of the capture window: a read was still running past it"
 
 	case mysql.StatusPartial:
 		if artifact.Err == "" {

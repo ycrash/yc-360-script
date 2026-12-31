@@ -11,7 +11,7 @@
 # server's auto-generated certificate carries a fixed common name and no SAN.
 set -eu
 
-for server in my80 my80old my84 my9 percona84 my84-replica my84-perms; do
+for server in my80 my80old my84 my9 my26 percona84 my84-replica my84-perms; do
 	mkdir -p "/tmp/yc-mylogs/$server"
 	chmod 777 "/tmp/yc-mylogs/$server"
 done

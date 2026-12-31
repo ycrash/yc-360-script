@@ -1,14 +1,9 @@
 package postgres
 
-import (
-	"context"
-	"io"
-)
-
 // Deadlocks copies every deadlock report the server logged during the window, with the
 // values in its statements replaced: the processes, locks, transactions and SQL are kept.
 type Deadlocks struct {
-	tail logTail
+	tailCollector
 }
 
 // NewDeadlocks constructs the collector.
@@ -16,7 +11,7 @@ func NewDeadlocks() *Deadlocks {
 	tail := newLogTail("pg_deadlocks", deadlockMatch)
 	tail.redaction = &logRedaction{deadlockReport: true}
 
-	return &Deadlocks{tail: tail}
+	return &Deadlocks{tailCollector{tail: tail}}
 }
 
 func (*Deadlocks) Artifact() Artifact {
@@ -33,14 +28,6 @@ func (*Deadlocks) Artifact() Artifact {
 		// Unused by Every-scheduled collectors; kept so the deadline is explicit here too.
 		SampleBudget: LogDrainBudget,
 	}
-}
-
-func (d *Deadlocks) Sample(ctx context.Context, q RowQuerier, w io.Writer, s SampleContext) error {
-	return d.tail.sample(ctx, q, w, s)
-}
-
-func (d *Deadlocks) WriteClosing(w io.Writer, s SampleContext) error {
-	return d.tail.writeClosing(w, s)
 }
 
 // 40P01 (deadlock_detected) is unique, so csvlog/jsonlog match locale-independently on SQLSTATE.

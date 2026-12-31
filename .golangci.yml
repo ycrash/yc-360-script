@@ -1,5 +1,10 @@
 version: "2"
 
+run:
+  # The end-to-end tests under test/e2e build only with this tag.
+  build-tags:
+    - e2e
+
 linters:
   default: standard
   disable:

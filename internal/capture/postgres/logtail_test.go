@@ -82,7 +82,8 @@ func (f *fakeLogQuerier) QueryRow(ctx context.Context, sql string, args ...any) 
 		return fakeRow{values: []any{
 			nullable(s.dataDirectory), nullable(s.logDirectory), nullable(s.logFilename),
 			nullable(s.loggingCollector), nullable(s.logDestination), nullable(s.logLinePrefix),
-			nullable(s.serverAddr), ptr(!s.currentLogfileDenied), ptr(!s.currentLogfileFormatDenied),
+			nullable(s.lcMessages), nullable(s.lcMessagesSource), nullable(s.logTimezone), nullable(s.serverAddr),
+			ptr(!s.currentLogfileDenied), ptr(!s.currentLogfileFormatDenied),
 		}}
 
 	case logLocationSQL:
@@ -142,12 +143,7 @@ func (h *tailHarness) sampleContext() SampleContext {
 func (h *tailHarness) next() textBlock {
 	h.t.Helper()
 
-	h.index++
-
-	var buf bytes.Buffer
-	require.NoError(h.t, h.collector.Sample(context.Background(), h.q, &buf, h.sampleContext()))
-
-	blocks := parseTextArtifact(h.t, buf.String())
+	blocks := parseTextArtifact(h.t, h.nextText())
 	require.Len(h.t, blocks, 1, "one sample writes exactly one block")
 
 	return blocks[0]
@@ -159,8 +155,14 @@ func (h *tailHarness) nextText() string {
 
 	h.index++
 
+	// Set only when given, so that no h.q is a nil RowQuerier, not one holding a nil pointer.
+	var q RowQuerier
+	if h.q != nil {
+		q = h.q
+	}
+
 	var buf bytes.Buffer
-	require.NoError(h.t, h.collector.Sample(context.Background(), h.q, &buf, h.sampleContext()))
+	require.NoError(h.t, h.collector.Sample(context.Background(), q, &buf, h.sampleContext()))
 
 	return buf.String()
 }
@@ -329,6 +331,24 @@ func newLogDir(t *testing.T) *logDir {
 	return d
 }
 
+// newLogDirAs is newLogDir with its one file in format, as current_logfiles names it.
+func newLogDirAs(t *testing.T, format logFormat) *logDir {
+	t.Helper()
+
+	d := newLogDir(t)
+
+	// Only one file may exist, or currentLogPath cannot tell which one the tail reads.
+	require.NoError(t, os.Remove(d.path))
+
+	d.format = format
+	d.path = filepath.Join(d.logDirectory, "postgresql-2026-08-15_100224"+formatExtension(format))
+
+	require.NoError(t, os.WriteFile(d.path, nil, 0o644))
+	d.writeCurrentLogfiles(string(format) + " log/" + filepath.Base(d.path))
+
+	return d
+}
+
 // testLogLinePrefix is the server's default log_line_prefix, which every stderr fixture
 // here is written under; it carries no query identifier.
 const testLogLinePrefix = "%m [%p] "
@@ -341,6 +361,9 @@ func (d *logDir) settings() logSettings {
 		loggingCollector: "on",
 		logDestination:   string(d.format),
 		logLinePrefix:    testLogLinePrefix,
+		lcMessages:       "en_US.UTF-8",
+		lcMessagesSource: "configuration file",
+		logTimezone:      "UTC",
 		read:             true,
 	}
 }
@@ -423,6 +446,15 @@ func runLogGoldenWindow(t *testing.T, collector Collector, format logFormat,
 	seed string, writes []string, duration time.Duration, clock *scriptedClock,
 ) []ArtifactResult {
 	t.Helper()
+
+	return runLogGoldenWindowIn(t, "en_US.UTF-8", collector, format, seed, writes, duration, clock)
+}
+
+// runLogGoldenWindowIn is runLogGoldenWindow against a server whose lc_messages is lcMessages.
+func runLogGoldenWindowIn(t *testing.T, lcMessages string, collector Collector, format logFormat,
+	seed string, writes []string, duration time.Duration, clock *scriptedClock,
+) []ArtifactResult {
+	t.Helper()
 	t.Chdir(t.TempDir())
 
 	require.NoError(t, os.Mkdir("log", 0o755))
@@ -440,6 +472,8 @@ func runLogGoldenWindow(t *testing.T, collector Collector, format logFormat,
 		logFilename:      "postgresql-%Y-%m-%d_%H%M%S.log",
 		loggingCollector: "on",
 		logDestination:   string(format),
+		lcMessages:       lcMessages,
+		lcMessagesSource: "configuration file",
 		read:             true,
 	}
 
@@ -601,6 +635,17 @@ func TestResolveLogSourceRoutes(t *testing.T) {
 		assert.Equal(t, reasonUnresolved, source.reason)
 		assert.Equal(t, LogAccessNone, source.logAccess())
 		assert.Empty(t, source.path)
+		assert.True(t, source.settingsHidden, "the role is not told where the log is")
+	})
+
+	t.Run("settings that point at no file are not hidden ones", func(t *testing.T) {
+		dir := newLogDir(t)
+		require.NoError(t, os.Remove(dir.path))
+
+		source := resolveLogSource(context.Background(), deniedQuerier(dir.settings()), dir.settings(), nil)
+
+		assert.Equal(t, reasonUnresolved, source.reason)
+		assert.False(t, source.settingsHidden)
 	})
 
 	t.Run("logging_collector off is a cause of its own", func(t *testing.T) {
@@ -631,6 +676,18 @@ func TestResolveLogSourceRoutes(t *testing.T) {
 			"the default outcome of a correct-looking Mode H deployment: log files are 0600")
 		assert.Equal(t, dir.path, source.path, "and the path is named, so an operator knows what to chmod")
 		assert.Equal(t, LogAccessNone, source.logAccess())
+		assert.False(t, source.missing, "the file is there")
+	})
+
+	t.Run("a file the server names that is not on this machine", func(t *testing.T) {
+		dir := newLogDir(t)
+		dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
+		require.NoError(t, os.Remove(dir.path))
+
+		source := resolveLogSource(context.Background(), deniedQuerier(dir.settings()), dir.settings(), nil)
+
+		assert.Equal(t, reasonUnreadable, source.reason)
+		assert.True(t, source.missing)
 	})
 
 	t.Run("a failed settings read is a different cause from an empty answer", func(t *testing.T) {
@@ -719,7 +776,8 @@ func TestReadLogSettingsReadsTheFunctionPrivileges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			row := fakeRow{values: []any{
 				ptr("/var/lib/postgresql/data"), ptr("log"), ptr("postgresql.log"), ptr("on"),
-				ptr("stderr"), ptr("%m [%p] "), ptr("10.0.4.7"), tc.plain, tc.format,
+				ptr("stderr"), ptr("%m [%p] "), ptr("de_DE.UTF-8"), ptr("configuration file"), ptr("Europe/Berlin"),
+				ptr("10.0.4.7"), tc.plain, tc.format,
 			}}
 
 			settings, err := readLogSettings(context.Background(), fixedRowQuerier{row: row})
@@ -727,6 +785,9 @@ func TestReadLogSettingsReadsTheFunctionPrivileges(t *testing.T) {
 
 			assert.Equal(t, tc.wantPlain, settings.currentLogfileDenied)
 			assert.Equal(t, tc.wantFmted, settings.currentLogfileFormatDenied)
+			assert.Equal(t, "de_DE.UTF-8", settings.lcMessages)
+			assert.Equal(t, "configuration file", settings.lcMessagesSource)
+			assert.Equal(t, "Europe/Berlin", settings.logTimezone)
 		})
 	}
 }
@@ -1525,7 +1586,7 @@ func TestTailReadEventsReturnsThemSeparately(t *testing.T) {
 		"the joined form is still exactly what a transcribing artifact would have written")
 }
 
-func TestTailReadEventsFlushesAHeldEventBecauseNoFurtherCallIsComing(t *testing.T) {
+func TestTailReadEventsReturnsAPendingEventThatEndsAtALineEnd(t *testing.T) {
 	dir := newLogDir(t)
 	dir.writeCurrentLogfiles("stderr log/postgresql-2026-08-15_100224.log")
 
@@ -1583,6 +1644,111 @@ func TestTailReadEventsStopsAtItsDeadline(t *testing.T) {
 
 	events, _ = tail.readEvents(context.Background(), q, time.Time{})
 	assert.Len(t, events, 2)
+}
+
+func TestTailReadEventsKeepsAnUnfinishedLineForTheNextRead(t *testing.T) {
+	csvFirst, csvSecond := csvEntry(stderrMessage(measuredPlan)), csvEntry(stderrMessage(measuredPlanSecond))
+	jsonFirst, jsonSecond := jsonEntryLine(t, stderrMessage(measuredPlan)), jsonEntryLine(t, stderrMessage(measuredPlanSecond))
+
+	for _, tc := range []struct {
+		name          string
+		format        logFormat
+		first, second string
+		cut           int
+	}{
+		{"stderr, inside the next entry's first line", logFormatStderr, measuredPlan, measuredPlanSecond, 20},
+		{"stderr, inside a later line of the next entry", logFormatStderr, measuredPlan, measuredPlanSecond, 90},
+		{"csvlog, inside the next record's first line", logFormatCSV, csvFirst, csvSecond, 20},
+		{"csvlog, at a line break inside the next record", logFormatCSV, csvFirst, csvSecond, strings.Index(csvSecond, "\n") + 1},
+		{"csvlog, inside a later line of the next record", logFormatCSV, csvFirst, csvSecond, len(csvSecond) - 20},
+		{"jsonlog, inside the next record", logFormatJSON, jsonFirst, jsonSecond, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newLogDirAs(t, tc.format)
+			q := deniedQuerier(dir.settings())
+
+			tail := newLogTail("pg_explain", explainMatch)
+			require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+			defer tail.closeFile()
+
+			dir.append(tc.first + tc.second[:tc.cut])
+
+			events, read := tail.readEvents(context.Background(), q, time.Time{})
+
+			assert.Equal(t, int64(len(bytes.Join(events, nil))), read.to-read.from,
+				"the bytes kept for the next read are not counted as read")
+
+			dir.append(tc.second[tc.cut:])
+
+			more, _ := tail.readEvents(context.Background(), q, time.Time{})
+
+			var got []string
+			for _, event := range append(events, more...) {
+				got = append(got, string(event))
+			}
+
+			assert.Equal(t, []string{tc.first, tc.second}, got,
+				"both entries whole, the second read finishing the one the first read ended inside")
+		})
+	}
+}
+
+func TestTailReadLastEventsReturnsTheWholeLinesOfAPendingEventAndClosesTheFile(t *testing.T) {
+	csvFirst, csvSecond := csvEntry(stderrMessage(measuredPlan)), csvEntry(stderrMessage(measuredPlanSecond))
+	jsonFirst, jsonSecond := jsonEntryLine(t, stderrMessage(measuredPlan)), jsonEntryLine(t, stderrMessage(measuredPlanSecond))
+
+	for _, tc := range []struct {
+		format        logFormat
+		first, second string
+		partial       bool
+	}{
+		{logFormatStderr, measuredPlan, measuredPlanSecond, true},
+		{logFormatCSV, csvFirst, csvSecond, false},
+		{logFormatJSON, jsonFirst, jsonSecond, false},
+	} {
+		t.Run(string(tc.format), func(t *testing.T) {
+			dir := newLogDirAs(t, tc.format)
+			q := deniedQuerier(dir.settings())
+
+			tail := newLogTail("pg_explain", explainMatch)
+			require.True(t, tail.openAtEnd(context.Background(), q, planSampleContext()))
+
+			dir.append(tc.first + tc.second[:20])
+
+			events, read := tail.readLastEvents(context.Background(), nil, time.Now().Add(LogDrainBudget))
+
+			require.Len(t, events, 1, "the entry before the line the server was still writing")
+			assert.Equal(t, tc.first, string(events[0]))
+			assert.Equal(t, tc.partial, read.partial,
+				"in stderr only the next entry's first line would have proved where it ended")
+			assert.True(t, read.carryDropped, "the unfinished line is left out, and the block says so")
+			assert.Equal(t, int64(len(tc.first)+20), read.to-read.from)
+			assert.Nil(t, tail.file, "the last read closes the file")
+		})
+	}
+}
+
+func TestMatchCSVLogSkipsBytesThatDoNotParseToTheNextRecord(t *testing.T) {
+	// The end of a record whose start was never read: the last line of its message.
+	rest := "\tQuery Identifier: -5783124330642699735\",,,,,,,,,\"psql\",\"client backend\",,0\n"
+	first, second := csvEntry(stderrMessage(measuredPlan)), csvEntry(stderrMessage(measuredPlanSecond))
+
+	read := &tailRead{}
+	events, pending, _, matched := matchEvents([]byte(rest+first+second), logFormatCSV, explainMatch, read)
+
+	require.Equal(t, 2, matched)
+	assert.Equal(t, first, string(events[0]))
+	assert.Equal(t, second, string(events[1]))
+	assert.Empty(t, pending)
+	assert.True(t, read.carryDropped, "the skipped bytes are reported as dropped")
+
+	read = &tailRead{}
+	events, pending, _, _ = matchEvents([]byte(rest), logFormatCSV, explainMatch, read)
+
+	assert.Empty(t, events)
+	assert.Equal(t, rest, string(pending), "with no record after it, it may be one the server is still writing")
+	assert.False(t, read.carryDropped)
 }
 
 // A line longer than one read is cut where the read ended; what is left of it is the

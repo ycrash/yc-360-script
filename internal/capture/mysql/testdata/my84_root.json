@@ -326,15 +326,23 @@
    ]
   },
   {
-   "query": "SHOW GLOBAL STATUS WHERE Variable_name = 'Uptime'",
+   "query": "SELECT UNIX_TIMESTAMP(),\n       (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'),\n       @@datadir, @@pid_file, @@socket, @@log_error",
    "columns": [
-    "Variable_name",
-    "Value"
+    "UNIX_TIMESTAMP()",
+    "(SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime')",
+    "@@datadir",
+    "@@pid_file",
+    "@@socket",
+    "@@log_error"
    ],
    "rows": [
     [
-     "Uptime",
-     "14"
+     "1793441395",
+     "14",
+     "/var/lib/mysql/",
+     "/var/run/mysqld/mysqld.pid",
+     "/var/run/mysqld/mysqld.sock",
+     "/yc-recording/logs/my84/error.log"
     ]
    ]
   },

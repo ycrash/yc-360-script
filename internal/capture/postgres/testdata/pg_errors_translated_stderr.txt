@@ -1,0 +1,3 @@
+2026-12-05 13:19:03.035 UTC [439] FATAL:  <redacted>
+2026-12-05 13:19:03.035 UTC [439] DETAIL:  <redacted>
+2026-12-05 13:19:05.111 UTC [452] DETAIL:  <redacted>

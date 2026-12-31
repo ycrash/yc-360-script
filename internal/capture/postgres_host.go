@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"yc-agent/internal/capture/dbcore"
 	"yc-agent/internal/capture/postgres"
 	"yc-agent/internal/logger"
 )
@@ -33,27 +34,24 @@ func hostSpan(window time.Duration) time.Duration {
 // startHostCapture runs the host collectors when the run established this machine
 // is the database's, and records the skip otherwise: host files describe whichever
 // machine ran the agent. The caller must drain what it returns.
-// connected says some connection opened, which only the skip's hint reads.
+// nothingListening says every connection was refused because nothing accepts them.
 func (p *PostgresCapture) startHostCapture(ctx context.Context, cctx CaptureContext, m postgres.Metadata, window time.Duration,
-	connected bool,
+	nothingListening bool,
 ) []hostCollector {
-	if m.DeclarationContradicted {
-		logger.Warn().Msgf("postgres agentOnDbHost is set, but this run measured that the database "+
-			"is on another machine (%s); host capture stays off - the measurement wins.",
-			m.AgentOnDBHostReason)
+	answer := dbcore.SameHostAnswer{
+		OnDBHost: m.AgentOnDBHost, By: m.AgentOnDBHostBy, Reason: m.AgentOnDBHostReason,
 	}
+	logHostDecision(answer, m.DeclarationContradicted, nothingListening, window, postgres.HostReasonWords)
 
 	if m.HostArtifacts != postgres.HostArtifactsCaptured {
-		p.logHostCaptureSkipped(m, connected)
-
 		return nil
 	}
 
-	logger.Log("Confirmed this machine runs the database (%s); capturing host data over the %s window.",
-		m.AgentOnDBHostBy, window)
-
-	return runHostCollectors(ctx, cctx, p.Endpoint(), window)
+	return startHostCollectors(ctx, cctx, p.Endpoint(), window)
 }
+
+// startHostCollectors starts a database capture's host collectors; replaced in tests.
+var startHostCollectors = runHostCollectors
 
 // runHostCollectors starts the host collectors over the window. The caller must
 // drain what it returns.
@@ -81,19 +79,26 @@ func runHostCollectors(ctx context.Context, cctx CaptureContext, endpoint string
 	}
 }
 
-// logHostCaptureSkipped states the skip and, where one exists, the deployment
-// change that would lift it. Informational, not a warning: nothing failed.
-func (p *PostgresCapture) logHostCaptureSkipped(m postgres.Metadata, connected bool) {
-	logger.Log("Host capture skipped: this run could not establish that this machine runs the "+
-		"database (agent_on_db_host=%s, reason=%s).", m.AgentOnDBHost, m.AgentOnDBHostReason)
-
-	hint := postgres.HostCaptureHint(m.AgentOnDBHostReason)
-	if connected {
-		hint = postgres.HostCaptureHintSomeConnected(m.AgentOnDBHostReason)
+// logHostDecision logs what the run decided about host data, in one line where it
+// has something to say.
+func logHostDecision(answer dbcore.SameHostAnswer, contradicted, nothingListening bool, window time.Duration,
+	reasons func(string) dbcore.HostReason,
+) {
+	wording := dbcore.HostWording{
+		Data:          "host data",
+		Sent:          "captured over the " + dbcore.ShortDuration(window) + " window",
+		NotSent:       "not captured",
+		CouldNotCheck: "The agent could not check during this capture which machine runs the database.",
+		LastFound:     "The monitoring cycles last found",
 	}
 
-	if hint != "" {
-		logger.Log("Host capture: %s", hint)
+	line, warn, ok := wording.HostLine(answer, contradicted, nothingListening, reasons)
+	switch {
+	case !ok:
+	case warn:
+		logger.Warn().Msg(line)
+	default:
+		logger.Log("%s", line)
 	}
 }
 

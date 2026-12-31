@@ -17,6 +17,28 @@ type ConnectFailure struct {
 
 	// Fix is what to check; may be empty.
 	Fix string
+
+	// NothingListening is set where the address answered that nothing accepts
+	// connections there, as a database that is down does.
+	NothingListening bool
+
+	// TryAgainLater is set where the refusal passes by itself, as a database
+	// starting up or shutting down does.
+	TryAgainLater bool
+
+	// Stopped is set where the dial ended because the run was stopped.
+	Stopped bool
+}
+
+// Summary returns the start of every console message for a refused connection:
+// "<engine> connection failed: <cause>. <fix>."
+func (f ConnectFailure) Summary(engine string) string {
+	text := engine + " connection failed: " + f.Cause + "."
+	if f.Fix != "" {
+		text += " " + f.Fix + "."
+	}
+
+	return text
 }
 
 // CheckSettings renders "Check <keys> in the <block>: block".
@@ -50,12 +72,13 @@ func NetworkFailure(err error, block, address string, timeout time.Duration) (fa
 
 	case errors.Is(err, refusedErrno):
 		return ConnectFailure{
-			Cause: "nothing is accepting connections at " + address,
-			Fix:   CheckSettings(block, "port", "host") + ", and that the database is running",
+			Cause:            "nothing is accepting connections at " + address,
+			Fix:              CheckSettings(block, "port", "host") + ", and that the database is running",
+			NothingListening: true,
 		}, true
 
 	case errors.Is(err, context.Canceled):
-		return ConnectFailure{Cause: "the run was stopped before the connection opened"}, true
+		return ConnectFailure{Cause: "the run was stopped before the connection opened", Stopped: true}, true
 
 	case timedOut(err):
 		return ConnectFailure{

@@ -97,6 +97,13 @@ const PostgresErrorsFileName = "pg_errors.txt"
 
 const pgDTErrors = "pgErrors"
 
+// PostgresM3DataType is dt= on the upload of the M3 sample, postgres.M3FileName.
+const PostgresM3DataType = "pgM3"
+
+const PostgresLogHistoryFileName = "pg_log_history.txt"
+
+const pgDTLogHistory = "pgLogHistory"
+
 // pgSampledDataType returns "" for an artifact with no dt at all: an invented
 // value would upload and drop silently, so the caller writes the artifact but
 // skips the upload with an explicit reason instead. No shipped artifact takes
@@ -157,6 +164,9 @@ func pgSampledDataType(artifact postgres.Artifact) string {
 
 	case "pg_errors":
 		return pgDTErrors
+
+	case "pg_log_history":
+		return pgDTLogHistory
 	}
 
 	return ""
@@ -171,6 +181,14 @@ type PostgresCapture struct {
 
 	// RunCtx ends the window early, like Kill but also before Run starts. nil never ends.
 	RunCtx context.Context
+
+	// LastKnown is what the M3 cycles that started the capture last read of the
+	// database, used where the run cannot read it itself; zero otherwise.
+	LastKnown postgres.LastKnown
+
+	// Incident is when the server dated the incident a capture-db asked about; the
+	// capture then writes the log from 15 minutes before it. Zero writes none.
+	Incident time.Time
 
 	// mu guards cancel, set by Run and read by Kill from another goroutine.
 	mu     sync.Mutex
@@ -219,12 +237,14 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 	var hostCollectors []hostCollector
 	hostStarted := false
 
-	// Host capture starts from inside the window, at the moment the probe's answer
-	// is known, so its readings cover the same span as the database artifacts
-	// rather than a burst before them.
+	// Set once the connections are dialled, before the host decision reads it.
+	nothingListening := false
+
+	// Host capture starts inside the window, once the same-host answer is known, so its
+	// readings cover the same span as the database artifacts.
 	metadata.AfterCollect(func(m postgres.Metadata) {
 		hostStarted = true
-		hostCollectors = p.startHostCapture(ctx, cctx, m, duration, true)
+		hostCollectors = p.startHostCapture(ctx, cctx, m, duration, nothingListening)
 	})
 
 	// Shared, not two collectors: Explain walks the read this one offers each sample,
@@ -242,6 +262,15 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 		Target:   target,
 		Duration: duration,
 		Dir:      cctx.Dir,
+
+		// Logged once dialled, before a host capture a refused pg_metadata may start.
+		AfterDial: func(results []postgres.ArtifactResult) {
+			nothingListening = logConnectFailures("PostgreSQL", results, p.LastKnown.LogReadable(), func(err error) dbcore.ConnectFailure {
+				return postgres.DescribeConnectFailure(err, target)
+			}, func(err error) string {
+				return postgres.ConnectDetailText(err, target)
+			})
+		},
 
 		// Each artifact names its connection, the one for its speed, and the three
 		// connections' timelines run at the same time. Within one, registration
@@ -281,30 +310,52 @@ func (p *PostgresCapture) Run(cctx CaptureContext) (Result, error) {
 		},
 	}
 
-	results := window.Run(ctx)
+	if !p.Incident.IsZero() {
+		window.Collectors = postgres.WithLogHistory(window.Collectors, p.Incident)
+	}
 
-	logConnectFailures("PostgreSQL", results, func(err error) dbcore.ConnectFailure {
-		return postgres.DescribeConnectFailure(err, target)
-	})
+	postgres.SetLastKnown(window.Collectors, p.LastKnown)
+
+	results := window.Run(ctx)
 
 	collected := metadata.ResolveHostDecision()
 
-	// The window never reached the server, so the probe never ran and the operator's
-	// declaration is the only thing that can authorise host capture. That is the
-	// case it exists for: a database that is down cannot be asked which machine it
-	// runs on, and it is down exactly when the host readings matter most.
+	logState, sampled := errorsLog.Summary().LogState()
+	logUnreadServerLog("PostgreSQL server log", p.logLacks(), collected.AgentOnDBHost, logState, sampled)
+
+	// Host capture did not start in the window: the decision skips it, which is
+	// logged here, after any refused connection, or the run stopped before deciding.
 	if !hostStarted {
-		hostCollectors = p.startHostCapture(ctx, cctx, collected, duration, anyConnected(results))
+		hostCollectors = p.startHostCapture(ctx, cctx, collected, duration, nothingListening)
 	}
 
 	hostMessages, hostOK := waitForHostCapture(hostCollectors)
 
-	result, err := p.uploadArtifacts(results, collected, errorsLog.Summary())
+	notes := map[string]string{
+		PostgresErrorsFileName:     errorsLog.Summary().String(),
+		PostgresLogHistoryFileName: postgres.LogHistorySummary(window.Collectors).String(),
+	}
+
+	if mode := p.explainMode(); mode != postgres.ExplainModeLogged && mode != postgres.ExplainModeAll {
+		notes[PostgresExplainFileName] = explainOffNote
+	}
+
+	result, err := p.uploadArtifacts(results, collected, notes)
 	if err != nil {
 		return result, err
 	}
 
 	return withHostCapture(result, hostMessages, hostOK), nil
+}
+
+// logLacks is what the capture lacks where the server log was not read.
+func (p *PostgresCapture) logLacks() string {
+	lacks := "This capture has none of the log's errors, deadlocks, lock timeouts or checkpoints"
+	if !p.Incident.IsZero() {
+		lacks += ", nor its entries from before the incident"
+	}
+
+	return lacks
 }
 
 // Kill overrides Capture.Kill, which returns nil when Cmd is nil and would
@@ -362,8 +413,13 @@ func (p *PostgresCapture) explainMode() string {
 	return p.Target.Explain
 }
 
+// explainOffNote tells a reader of the summary why pg_explain.txt holds no plans.
+const explainOffNote = "explain is off, so it holds no plans (set explain: logged or explain: all in the db: block to capture them)"
+
+// uploadArtifacts uploads each artifact and sums up how each fared; notes adds what a
+// file's own summary cannot say, by file name.
 func (p *PostgresCapture) uploadArtifacts(
-	artifacts []postgres.ArtifactResult, collected postgres.Metadata, errorsLog postgres.TailSummary,
+	artifacts []postgres.ArtifactResult, collected postgres.Metadata, notes map[string]string,
 ) (Result, error) {
 	defer func() {
 		for _, artifact := range artifacts {
@@ -388,15 +444,13 @@ func (p *PostgresCapture) uploadArtifacts(
 
 		summary := postgresArtifactSummary(artifact, collected)
 
-		if artifact.Artifact.FileName == PostgresErrorsFileName {
-			if text := errorsLog.String(); text != "" {
-				summary += "; " + text
-			}
+		if note := notes[artifact.Artifact.FileName]; note != "" {
+			summary += "; " + note
 		}
 
 		dt := pgSampledDataType(artifact.Artifact)
 		if dt == "" {
-			messages = append(messages, summary+"; not uploaded: dt value not yet assigned")
+			messages = append(messages, summary+"; not uploaded: the yCrash server has no name for this file yet")
 			ok = false
 
 			continue
@@ -457,13 +511,13 @@ func postgresArtifactMessage(artifact postgres.ArtifactResult) string {
 
 	switch artifact.Status {
 	case postgres.StatusConnectFailed:
-		return summary + "; postgres connect failed: " + artifact.Err
+		return summary + "; the connection failed (see the error above)"
 
 	case postgres.StatusCancelled:
-		return summary + "; window cancelled"
+		return summary + "; stopped early: the agent was stopped before the capture window ended"
 
 	case postgres.StatusDeadlineExceeded:
-		return summary + "; window deadline exceeded"
+		return summary + "; cut off at the end of the capture window: a read was still running past it"
 
 	case postgres.StatusPartial:
 		// Skipped ticks alone make a file partial with no error to report.
@@ -512,8 +566,7 @@ func postgresTLS(pg *config.Postgres) postgres.TLS {
 // postgresResultMessage interpolates only values already stripped of the password.
 func postgresResultMessage(metadata postgres.Metadata) string {
 	if metadata.ConnectError != "" {
-		return fmt.Sprintf("%s written; postgres connect failed: %s",
-			PostgresMetadataFileName, metadata.ConnectError)
+		return PostgresMetadataFileName + " written; the connection failed (see the error above)"
 	}
 
 	// The two together: log_access is a permission, agent_on_db_host a location, and

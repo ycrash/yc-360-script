@@ -61,9 +61,13 @@ const (
 	colSlotInvalidationReason
 	colSlotSynced
 	colSlotTwoPhaseAt
+	colSlotSlotsyncSkipReason
 )
 
-const pg18OptionalColumns = "conflicting,failover,inactive_since,invalidation_reason,synced,two_phase_at"
+const (
+	pg18OptionalColumns = "conflicting,failover,inactive_since,invalidation_reason,synced,two_phase_at"
+	pg19OptionalColumns = "conflicting,failover,inactive_since,invalidation_reason,slotsync_skip_reason,synced,two_phase_at"
+)
 
 var testSlotInactiveSince = time.Date(2026, 8, 7, 11, 2, 41, 330*int(time.Millisecond), time.UTC)
 
@@ -129,14 +133,14 @@ func ordersSlots(restartLSN, logicalRetained, physicalRetained string, safeWALSi
 			ptr(testSlotConfirmedFlushLSN), ptr(logicalRetained), ptr(testSlotConfirmedFlushLSN),
 			ptr("extended"), ptr(safeWALSize), ptr(true),
 			present(ptr(false)), present(ptr(false)), present(inactiveSince), nil,
-			present(ptr(false)), nil,
+			present(ptr(false)), nil, nil,
 			probe,
 		},
 		{
 			"replica_01_slot", nil, ptr("physical"), nil, nil,
 			ptr(false), ptr(true), ptr(int32(4021)), nil, nil,
 			ptr(restartLSN), ptr(physicalRetained), nil, ptr("reserved"), ptr(int64(3221225472)), ptr(false),
-			nil, present(ptr(false)), nil, nil, present(ptr(false)), nil,
+			nil, present(ptr(false)), nil, nil, present(ptr(false)), nil, nil,
 			probe,
 		},
 	}
@@ -307,7 +311,8 @@ func TestReplicationColumnOrder(t *testing.T) {
 		"invalidation_reason",
 		"synced",
 		"two_phase_at",
-	}, slotColumns, "the union of all five versions, identical on every one of them")
+		"slotsync_skip_reason",
+	}, slotColumns, "the union of every supported version's columns, identical on every one of them")
 
 	assert.Equal(t, "slot_name", slotColumns[0],
 		"the join key leads here too, and it is a better one than pid: slot names are unique "+
@@ -344,9 +349,9 @@ func TestReplicationOptionalColumnsAreOneDeclaration(t *testing.T) {
 			"%s is selected but absent from the column header", column.name)
 	}
 
-	assert.Len(t, optionalSlotColumns, 6,
+	assert.Len(t, optionalSlotColumns, 7,
 		"conflicting at 16; failover, inactive_since, invalidation_reason and synced at 17; "+
-			"two_phase_at at 18 - measured on all five servers on 2026-08-09")
+			"two_phase_at at 18; slotsync_skip_reason at 19")
 
 	assert.Contains(t, slotsSQL, "AND attname = ANY($1::text[])",
 		"the presence set is read from pg_attribute in the same statement, not from a second "+
@@ -360,7 +365,7 @@ func TestReplicationOptionalColumnsHeaderKey(t *testing.T) {
 		want  string
 	}{
 		{
-			name:  "PostgreSQL 18 has all six, and the header says so",
+			name:  "PostgreSQL 18 has six of them, and the header says so",
 			slots: ordersSlotsPG18("2A/B3FF0000", "318763520", "70144", 1073741824),
 			want:  "optional_columns=" + pg18OptionalColumns,
 		},
@@ -396,7 +401,7 @@ func TestReplicationOptionalColumnsHeaderKey(t *testing.T) {
 		for i := colSlotConflicting; i < len(slotColumns); i++ {
 			assert.Empty(t, rows[0][i],
 				"%s: the extraction yields NULL on a server without the column rather than "+
-					"raising, which is what makes one statement cover all five versions",
+					"raising, which is what makes one statement cover every version",
 				slotColumns[i])
 		}
 	})
@@ -412,6 +417,29 @@ func TestReplicationOptionalColumnsHeaderKey(t *testing.T) {
 				"rows there are no empty cells to disambiguate, so the key is absent exactly "+
 				"when it would have nothing to say")
 	})
+}
+
+func TestReplicationSlotSyncedToAStandbySaysWhyItsLastSyncWasSkipped(t *testing.T) {
+	slots := ordersSlots("2A/B3FF0000", "318763520", "70144", 1073741824, &testSlotInactiveSince, pg19OptionalColumns)
+	slots[0][colSlotSynced] = ptr(true)
+	slots[0][colSlotSlotsyncSkipReason] = ptr("wal_not_flushed")
+
+	conn := newFakeReplicationConn()
+	conn.slots = repeat(rowsResult(slots))
+
+	block := capacityBlocks(t, takeReplicationSample(t, conn))["pg_replication_slots"]
+
+	rows := block.rows(t, slotColumns)
+	require.Len(t, rows, 2)
+
+	assert.Equal(t, "true", rows[0][colSlotSynced])
+	assert.Equal(t, "wal_not_flushed", rows[0][colSlotSlotsyncSkipReason], "the server's reason, as read")
+	assert.Empty(t, rows[1][colSlotSlotsyncSkipReason],
+		"empty where no sync was skipped, as for a slot never synced to a standby")
+	assert.Contains(t, block.header, "optional_columns="+pg19OptionalColumns,
+		"and the header says the server has the column, so the empty cell is no reason rather than no column")
+	assert.Contains(t, slotsSQL, "\n       to_jsonb(s) ->> 'slotsync_skip_reason',\n",
+		"read as the text the view holds, with no cast")
 }
 
 func TestReplicationInactiveSinceRendersInTheArtifactsTimestampForm(t *testing.T) {
@@ -715,10 +743,21 @@ func TestReplicationRetainedBytesEmptyWithoutRestartLSNAndZeroIsAReading(t *test
 }
 
 func TestReplicationRetainedBytesSurvivesAStandby(t *testing.T) {
-	assert.Contains(t, slotsSQL, "CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn()")
-	assert.Contains(t, slotsSQL, "ELSE pg_current_wal_lsn() END")
-	assert.NotContains(t, slotsSQL, "pg_wal_lsn_diff(pg_current_wal_lsn()",
-		"pg_current_wal_lsn() raises during recovery, which would cost a standby its whole slots block")
+	assert.Contains(t, walPositionSQL, "CASE WHEN pg_is_in_recovery()")
+	assert.Contains(t, walPositionSQL, "THEN greatest(",
+		"a standby measures from the greater of the WAL received and replayed")
+	assert.Contains(t, walPositionSQL, "pg_last_wal_receive_lsn()")
+	assert.Contains(t, walPositionSQL, "pg_last_wal_replay_lsn()")
+	assert.Contains(t, walPositionSQL, "ELSE pg_current_wal_lsn() END",
+		"pg_current_wal_lsn() raises during recovery, so a primary alone calls it")
+
+	for name, sql := range map[string]string{
+		"slotsSQL": slotsSQL, "m3SlotsSQL": m3SlotsSQL, "m3SendersSQL": m3SendersSQL,
+	} {
+		assert.Contains(t, sql, "pg_wal_lsn_diff("+walPositionSQL+",", "%s measures from the same WAL position", name)
+		assert.Equal(t, 1, strings.Count(sql, "pg_current_wal_lsn()"),
+			"%s: pg_current_wal_lsn() only inside the position's primary branch", name)
+	}
 }
 
 func TestReplicationStatementsAreOrderedOnAKeyAndUncapped(t *testing.T) {
@@ -795,7 +834,7 @@ func TestReplicationGoldenPre16(t *testing.T) {
 	results := runReplicationWindow(t, replicationGoldenClock(t), connectTo(conn))
 
 	require.Equal(t, StatusComplete, results[0].Status,
-		"one statement covers 14 through 18: the extraction returns NULL rather than raising")
+		"one statement covers 14 through 19: the extraction returns NULL rather than raising")
 	assert.Equal(t, bloatGolden(t, "pg_replication_pre16.txt"), artifactText(t, results[0]))
 }
 

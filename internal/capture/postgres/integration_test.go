@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,11 +21,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 type matrixServer struct {
@@ -38,6 +42,7 @@ var matrixServers = []matrixServer{
 	{major: 16, port: 15416},
 	{major: 17, port: 15417},
 	{major: 18, port: 15418},
+	{major: 19, port: 15419},
 }
 
 type matrixRole struct {
@@ -360,6 +365,241 @@ func TestMatrixARefusedConnectionFailsOnlyItsOwnArtifacts(t *testing.T) {
 			matrixArtifactText(t, sessions)
 		})
 	}
+}
+
+func TestMatrixMonitorHoldsOneConnectionForARun(t *testing.T) {
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			ctx := context.Background()
+
+			monitor := NewMonitor(matrixTarget(server, matrixRestricted(t)))
+			t.Cleanup(monitor.Close)
+
+			backendPID := func(cycle MonitorCycle) int32 {
+				var pid int32
+
+				require.NoError(t, cycle.Querier.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+
+				return pid
+			}
+
+			first := monitor.Begin(ctx, time.Now(), 0, nil)
+			require.True(t, first.Connected(), "%v", first.ConnectErr)
+			firstPID := backendPID(first)
+			assert.Equal(t, StatusComplete, monitor.End(first, true).Status)
+
+			second := monitor.Begin(ctx, time.Now(), 0, nil)
+			require.True(t, second.Connected())
+			assert.Equal(t, first.Sample.CaptureID, second.Sample.CaptureID)
+			assert.Equal(t, 2, second.Sample.Index)
+			assert.Equal(t, firstPID, backendPID(second), "the same backend: the connection is held")
+			assert.True(t, strings.HasPrefix(second.Sample.EngineVersion, strconv.Itoa(server.major)),
+				"engine_version=%s, read by a LOGIN-only role", second.Sample.EngineVersion)
+			assert.NotEmpty(t, second.Sample.Engine.DBID)
+			monitor.End(second, true)
+
+			killed, err := matrixTerminateCaptureSessionsWhere(matrixTarget(server, matrixSuperuser(t)), "true")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, killed, "the held connection is the agent's one session")
+
+			lost := monitor.Begin(ctx, time.Now(), 0, nil)
+			require.True(t, lost.Connected(), "the cycle does not know yet")
+
+			result := monitor.End(lost, false)
+			assert.Equal(t, StatusConnectionLost, result.Status)
+			assert.Contains(t, result.ConnectionError, "SQLSTATE 57P01", "the server's own message")
+			assert.NotContains(t, result.ConnectionError, "deallocate")
+
+			t.Logf("pg%d: connection_error=%q", server.major, result.ConnectionError)
+
+			next := monitor.Begin(ctx, time.Now(), 0, nil)
+			require.True(t, next.Connected(), "%v", next.ConnectErr)
+			assert.NotEqual(t, first.Sample.CaptureID, next.Sample.CaptureID, "a new connection, a new run")
+			assert.Equal(t, 1, next.Sample.Index)
+			assert.NotEqual(t, firstPID, backendPID(next))
+			assert.Equal(t, StatusComplete, monitor.End(next, true).Status)
+		})
+	}
+}
+
+func TestMatrixMonitorRefusedAtARolesLimit(t *testing.T) {
+	const limited = "yc_360_matrix_no_slots"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			matrixDDL(t, server, "postgres",
+				"DROP ROLE IF EXISTS "+limited,
+				"CREATE ROLE "+limited+" LOGIN CONNECTION LIMIT 0 PASSWORD 'yc-no-slots-pw'")
+
+			t.Cleanup(func() { matrixDDL(t, server, "postgres", "DROP ROLE IF EXISTS "+limited) })
+
+			monitor := NewMonitor(matrixTarget(server, matrixRole{user: limited, password: "yc-no-slots-pw"}))
+			t.Cleanup(monitor.Close)
+
+			cycle := monitor.Begin(context.Background(), time.Now(), 0, nil)
+			require.False(t, cycle.Connected())
+
+			result := monitor.End(cycle, false)
+			assert.Equal(t, StatusConnectFailed, result.Status)
+			assert.Equal(t, "too_many_connections", result.ConnectError)
+			assert.Equal(t, `FATAL: too many connections for role "`+limited+`" (SQLSTATE 53300)`, result.ConnectMessage)
+			require.NotNil(t, cycle.Report)
+
+			again := monitor.Begin(context.Background(), time.Now(), 0, nil)
+			assert.Nil(t, again.Report, "the console says it once")
+			assert.NotEqual(t, cycle.Sample.CaptureID, again.Sample.CaptureID, "each refused cycle is a run of its own")
+		})
+	}
+}
+
+func TestMatrixSamplerHealthCheckRefusedAtTheRolesLimit(t *testing.T) {
+	const limited = "yc_360_matrix_one_slot"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			matrixDDL(t, server, "postgres",
+				"DROP ROLE IF EXISTS "+limited,
+				"CREATE ROLE "+limited+" LOGIN CONNECTION LIMIT 1 PASSWORD 'yc-one-slot-pw'")
+
+			t.Cleanup(func() { matrixDDL(t, server, "postgres", "DROP ROLE IF EXISTS "+limited) })
+
+			sampler := NewSampler(matrixTarget(server, matrixRole{user: limited, password: "yc-one-slot-pw"}),
+				SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner"})
+			t.Cleanup(sampler.Monitor.Close)
+
+			var file bytes.Buffer
+
+			result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
+			require.NoError(t, err)
+
+			t.Logf("pg%d:\n%s", server.major, file.String())
+
+			assert.Equal(t, StatusComplete, result.Status,
+				"the held connection connects first and takes the free slot, so the reads go on")
+
+			_, blocks := matrixM3Blocks(t, file.String())
+			health := blocks["health_check"]
+
+			assert.Equal(t, statusOK, health.header["status"])
+			assert.Equal(t, "1", health.header["attempts_made"], "a refused attempt is not retried")
+			assert.Equal(t, "0", health.header["attempts_not_made"])
+			assert.Equal(t, "1", health.header["monitoring_user_sessions"], "the held connection")
+			assert.Equal(t, "1", health.header["monitoring_user_limit"])
+			require.Len(t, health.rows, 1)
+
+			row := health.rows[0]
+			assert.Equal(t, "too_many_connections", health.cell(t, row, "connect_error"))
+			assert.Equal(t, `FATAL: too many connections for role "`+limited+`" (SQLSTATE 53300)`,
+				health.cell(t, row, "connect_message"))
+			assert.NotEmpty(t, health.cell(t, row, "connect_ms"), "a refusal is timed too")
+			assert.Empty(t, health.cell(t, row, "query_ms"))
+		})
+	}
+}
+
+func TestMatrixSamplerCancelledKeepsItsConnection(t *testing.T) {
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			sampler := NewSampler(matrixTarget(server, matrixRestricted(t)),
+				SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner"})
+			t.Cleanup(sampler.Close)
+
+			cancelled, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			var file bytes.Buffer
+
+			first, err := sampler.Sample(cancelled, time.Now(), 0, &file, nil)
+			require.NoError(t, err)
+
+			t.Logf("pg%d:\n%s", server.major, file.String())
+
+			assert.Equal(t, StatusCancelled, first.Status, "the dial and the connection's facts are read to their end")
+			assert.Equal(t, "pg_metadata_server", first.BlocksNotRead[0], "no read of the database starts")
+			assert.Contains(t, file.String(), " engine_version="+strconv.Itoa(server.major))
+
+			_, blocks := matrixM3Blocks(t, file.String())
+			assert.Equal(t, "0", blocks["health_check"].header["attempts_made"], "no attempt starts once cancelled")
+			assert.Equal(t, "0", blocks["health_check"].header["attempts_not_made"])
+
+			file.Reset()
+
+			second, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
+			require.NoError(t, err)
+
+			assert.Equal(t, StatusComplete, second.Status)
+			assert.Equal(t, first.CaptureID, second.CaptureID, "the connection was kept, so the run goes on")
+			assert.Contains(t, file.String(), "\n# sample_id=2 source=pg_metadata_server ")
+		})
+	}
+}
+
+func TestMatrixSamplerChecksSameHostOverTheHeldConnection(t *testing.T) {
+	for _, server := range matrixServers {
+		for _, role := range matrixRoles {
+			if role.superuser {
+				continue
+			}
+
+			t.Run(fmt.Sprintf("pg%d/%s", server.major, role.user), func(t *testing.T) {
+				sampler := NewSampler(matrixTarget(server, role),
+					SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner"})
+				t.Cleanup(sampler.Monitor.Close)
+
+				var file bytes.Buffer
+
+				result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
+				require.NoError(t, err)
+
+				t.Logf("pg%d/%s:\n%s", server.major, role.user, file.String())
+
+				assert.Equal(t, StatusComplete, result.Status)
+
+				blocks := matrixSampleHeaderBlocks(t, file.String())
+				require.GreaterOrEqual(t, len(blocks), 2)
+
+				target, agent := blocks[0], blocks[1]
+				assert.Contains(t, target.sample, " source=pg_metadata_target start_ts= end_ts= duration_ms= status=OK rows=12 ")
+
+				assert.Contains(t, agent.sample, " source=agent ")
+				assert.Contains(t, agent.sample, " status=OK ", "the facts statement needs only LOGIN")
+				assert.NotContains(t, agent.sample, " start_ts= ", "the statement is timed")
+
+				rows := matrixAgentRows(t, file.String())
+
+				assertSameHost(t, server, role, rows)
+				assert.NotContains(t, []string{hostReasonBackendPIDUnread, hostReasonNoConnection, hostReasonProbeTimeout},
+					rows["agent_on_db_host_reason"], "the backend's PID was read and looked for")
+				assert.Equal(t, rows["agent_on_db_host"] == OnDBHostYes, result.OnDBHost(),
+					"OnDBHost matches the block's answer")
+			})
+		}
+	}
+}
+
+// matrixAgentRows returns the key,value rows of an M3 sample's agent block.
+func matrixAgentRows(t *testing.T, sample string) map[string]string {
+	t.Helper()
+
+	for _, block := range matrixSampleHeaderBlocks(t, sample) {
+		if !strings.Contains(block.sample, " source=agent ") {
+			continue
+		}
+
+		require.NotEmpty(t, block.body, "the agent block has a column header")
+
+		rows := map[string]string{}
+		for _, line := range block.body[1:] {
+			key, value, _ := strings.Cut(line, ",")
+			rows[key] = value
+		}
+
+		return rows
+	}
+
+	require.Fail(t, "the sample has an agent block")
+
+	return nil
 }
 
 // matrixTerminateCaptureSessions is the DBA's kill, from another connection.
@@ -925,7 +1165,8 @@ func TestMatrixBloat(t *testing.T) {
 						"block %d: the fixture has more tables than one list holds", i)
 					assert.LessOrEqual(t, len(block.rows), 2*DefaultTopTables,
 						"block %d: two lists at most", i)
-					assert.Equal(t, "false", block.header["truncated"])
+					assert.Equal(t, "true", block.header["truncated"],
+						"block %d: tables_total counts tables the lists left out", i)
 
 					assert.NotContains(t, block.rawHead, "sizes=unavailable",
 						"block %d: pg_table_size/pg_indexes_size must need no grant", i)
@@ -1125,7 +1366,7 @@ func assertMatrixTopBoundsTheLists(t *testing.T, target Target) {
 	assert.Equal(t, strconv.Itoa(len(block.rows)), block.header["tables_written"])
 	assert.Equal(t, strconv.Itoa(matrixUserTables), block.header["tables_total"],
 		"the total is what the lists were chosen from, however short they are")
-	assert.Equal(t, "false", block.header["truncated"])
+	assert.Equal(t, "true", block.header["truncated"], "tables_total counts tables the lists left out")
 }
 
 // matrixUnusedIndex is created by TestMatrixIndexUsage and dropped after it: an
@@ -1219,7 +1460,8 @@ func TestMatrixIndexUsage(t *testing.T) {
 				for i, block := range blocks {
 					assert.Equal(t, block.header["indexes_total"], block.header["indexes_written"],
 						"block %d: the fixture's indexes all fit in the lists", i)
-					assert.Equal(t, "false", block.header["truncated"])
+					assert.Equal(t, "false", block.header["truncated"],
+						"block %d: the lists leave out no index", i)
 				}
 
 				require.NoError(t, tables.IOErr)
@@ -1293,7 +1535,7 @@ func assertMatrixIndexTopRanks(t *testing.T, target Target) {
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, total, 3,
 		"the fixture's primary key and the test's two indexes, however short the lists are")
-	assert.Equal(t, "false", block.header["truncated"])
+	assert.Equal(t, "true", block.header["truncated"], "indexes_total counts indexes the lists left out")
 }
 
 // A tablespace with storage of its own, for pg_tablespaces.txt and the location
@@ -1379,7 +1621,7 @@ func TestMatrixTablespaces(t *testing.T) {
 				target := matrixTarget(server, role)
 				created := matrixCreateTablespace(t, server)
 
-				// The location block, through the same reader the M3 poll uses.
+				// pg_metadata.txt's location block.
 				deepDive := collectFromMatrix(t, target)
 				assert.Empty(t, deepDive.TablespaceError, "pg_tablespace_location needs no grant")
 
@@ -2375,6 +2617,11 @@ func TestMatrixRefusedReadsLeaveNoErrorInTheServerLog(t *testing.T) {
 				m := Collect(ctx, conn, target, time.Now())
 				assert.Empty(t, m.CurrentLogfileError, "no call was refused")
 
+				sampler := NewSampler(target, SamplerOptions{Interval: time.Minute, Runner: "matrix-runner"})
+				_, err = sampler.Sample(ctx, time.Now(), 0, io.Discard, nil)
+				sampler.Monitor.Close()
+				require.NoError(t, err)
+
 				// The method's control: a refusal of this role's own reaches this file.
 				var password *string
 				require.Error(t, conn.QueryRow(ctx, `SELECT rolpassword FROM pg_catalog.pg_authid LIMIT 1`).Scan(&password))
@@ -2523,6 +2770,7 @@ var matrixOptionalColumns = map[int]string{
 	16: "conflicting",
 	17: "conflicting,failover,inactive_since,invalidation_reason,synced",
 	18: "conflicting,failover,inactive_since,invalidation_reason,synced,two_phase_at",
+	19: "conflicting,failover,inactive_since,invalidation_reason,slotsync_skip_reason,synced,two_phase_at",
 }
 
 func matrixSuperuser(t *testing.T) matrixRole {
@@ -2877,7 +3125,7 @@ func assertMatrixOptionalColumns(t *testing.T, block capacityMatrixBlock, server
 		"pg_replication_slots needs no grant, and the to_jsonb extraction of a column the "+
 			"server does not have yields NULL rather than raising")
 	assert.Equal(t, slotColumns, block.columns,
-		"21 columns on every version, which is the whole point of the union")
+		"the same columns on every version, which is the whole point of the union")
 
 	want, known := matrixOptionalColumns[server.major]
 	require.True(t, known, "pg%d has no expected optional set recorded", server.major)
@@ -2891,8 +3139,8 @@ func assertMatrixOptionalColumns(t *testing.T, block capacityMatrixBlock, server
 	}
 
 	assert.Contains(t, block.rawHead, "optional_columns="+want+" ",
-		"exactly the columns this version has - a new one in PostgreSQL 19 fails here rather "+
-			"than passing silently")
+		"exactly the columns this version has that the capture reads; a column the view gains "+
+			"is caught by assertMatrixViewColumns")
 }
 
 func assertMatrixSlotsRoundTrip(t *testing.T, block capacityMatrixBlock) {
@@ -3442,6 +3690,8 @@ var matrixStatementOptionalColumns = map[int]string{
 		"shared_blk_write_time,stats_since,temp_blk_read_time,temp_blk_write_time,toplevel",
 	18: "local_blk_read_time,local_blk_write_time,minmax_stats_since,shared_blk_read_time," +
 		"shared_blk_write_time,stats_since,temp_blk_read_time,temp_blk_write_time,toplevel",
+	19: "local_blk_read_time,local_blk_write_time,minmax_stats_since,shared_blk_read_time," +
+		"shared_blk_write_time,stats_since,temp_blk_read_time,temp_blk_write_time,toplevel",
 }
 
 func matrixTargetDB(server matrixServer, role matrixRole, database string) Target {
@@ -3940,8 +4190,8 @@ func assertMatrixStatementTop(t *testing.T, server matrixServer) {
 	block := blocks[0]
 
 	assert.Equal(t, "5", block.header["statements_written"])
-	assert.Equal(t, "false", block.header["truncated"],
-		"the top is the selection, not a cap: statements_total= says what it was chosen from")
+	assert.Equal(t, "true", block.header["truncated"],
+		"statements_total counts statements the list left out")
 
 	total, err := strconv.ParseInt(block.header["statements_total"], 10, 64)
 	require.NoError(t, err)
@@ -4131,7 +4381,7 @@ func requireMatrixLogDir(t *testing.T, server matrixServer) {
 
 	if _, err := os.Stat(matrixLogDir(server)); err != nil {
 		t.Skipf("the log bind mount is missing: run\n\n"+
-			"  mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18} && chmod 777 /tmp/yc-pglogs/pg*\n"+
+			"  mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18,19} && chmod 777 /tmp/yc-pglogs/pg*\n"+
 			"  docker compose -f compose.pg.yaml down -v && docker compose -f compose.pg.yaml up -d --wait\n\n%v", err)
 	}
 }
@@ -4214,7 +4464,12 @@ func (m *matrixTail) drain() []textBlock {
 func matrixLogConn(t *testing.T, server matrixServer, database string) *pgconn.PgConn {
 	t.Helper()
 
-	target := matrixTargetDB(server, matrixSuperuser(t), database)
+	return matrixPgConn(t, matrixTargetDB(server, matrixSuperuser(t), database))
+}
+
+// matrixPgConn opens a plain connection as target, closed when the test ends.
+func matrixPgConn(t *testing.T, target Target) *pgconn.PgConn {
+	t.Helper()
 
 	config, err := pgconn.ParseConfig(fmt.Sprintf(
 		"host=%s port=%d user=%s password=%s database=%s sslmode=%s",
@@ -4458,8 +4713,16 @@ func TestMatrixLogTailTimeouts(t *testing.T) {
 			assert.Contains(t, body, "canceling statement due to lock timeout")
 			assert.Contains(t, body, "terminating connection due to idle-in-transaction timeout")
 
-			assert.Contains(t, body, "CONTEXT:  while updating tuple",
-				"the lock timeout's third line")
+			if server.major >= 19 {
+				// From 19 the lock wait is a CONTEXT frame of its own, before the tuple's.
+				assert.Contains(t, body, "CONTEXT:  waiting for ShareLock on transaction",
+					"the lock timeout's third line")
+				assert.Contains(t, body, "\n\twhile updating tuple",
+					"and the tuple's frame continues it on a TAB line")
+			} else {
+				assert.Contains(t, body, "CONTEXT:  while updating tuple",
+					"the lock timeout's third line")
+			}
 
 			idleLine := matrixEventStartingWith(t, body, "terminating connection due to idle-in-transaction timeout")
 			assert.Equal(t, 1, strings.Count(idleLine, "\n"),
@@ -4871,7 +5134,7 @@ func matrixMakeUnreadable(t *testing.T, server matrixServer, path string) {
 
 	restore()
 	t.Skipf("neither this host nor the container can make %s unreadable to the test process; "+
-		"manual-tests/9-log-tail.sh is where this case is checked against a real installation", path)
+		"this case needs a real installation's log permissions", path)
 }
 
 func matrixChmodInContainer(t *testing.T, server matrixServer, path, mode string, strict bool) {
@@ -4910,6 +5173,7 @@ func TestMatrixLogSettingsAtThePrivilegeFloor(t *testing.T) {
 
 			for _, name := range []string{
 				"log_timezone",
+				"lc_messages",
 				"log_min_messages",
 				"log_error_verbosity",
 				"log_min_error_statement",
@@ -4923,6 +5187,43 @@ func TestMatrixLogSettingsAtThePrivilegeFloor(t *testing.T) {
 
 			assert.NotContains(t, splitSettingList(values["settings_unavailable"]), "log_rotation_age",
 				"none of the eight is superuser-only")
+		})
+	}
+}
+
+func TestMatrixLogTailsCountEnglishSetForTheirRoleAsNotEnglish(t *testing.T) {
+	const role = "yc_lang"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), ModuleDeadline)
+			defer cancel()
+
+			loginOnly, err := readLogSettings(ctx, matrixConn(t, matrixTarget(server, matrixRestricted(t))))
+			require.NoError(t, err)
+			assert.Equal(t, "en_US.utf8", loginOnly.lcMessages, "a LOGIN-only role reads the server's language")
+			assert.Equal(t, "configuration file", loginOnly.lcMessagesSource, "and where it was set")
+			assert.True(t, loginOnly.english())
+
+			matrixDDL(t, server, "postgres",
+				"DROP ROLE IF EXISTS "+role,
+				"CREATE ROLE "+role+" LOGIN PASSWORD 'yc-lang-pw'",
+				"ALTER ROLE "+role+" SET lc_messages = 'C'")
+
+			t.Cleanup(func() { matrixDDL(t, server, "postgres", "DROP ROLE IF EXISTS "+role) })
+
+			own, err := readLogSettings(ctx, matrixConn(t,
+				matrixTarget(server, matrixRole{user: role, password: "yc-lang-pw"})))
+			require.NoError(t, err)
+			assert.Equal(t, "C", own.lcMessages, "a role's own setting is what its session reads")
+			assert.Equal(t, "user", own.lcMessagesSource)
+
+			tail := NewErrors().tail
+			tail.settings = own
+
+			rules, ok := tail.readRedaction().(*logRedaction)
+			require.True(t, ok)
+			assert.True(t, rules.translated, "the role's own language says nothing of the other sessions'")
 		})
 	}
 }
@@ -5262,6 +5563,14 @@ func TestMatrixStringsBackslashReadings(t *testing.T) {
 				statement := "SELECT " + tt.prefix + `'\' AS v`
 
 				for setting, escapes := range map[string]bool{"off": tt.escapesWhenOff, "on": tt.escapesWhenOn} {
+					if setting == "off" && server.major >= 19 {
+						// From 19 the server refuses off, so only the standard reading exists.
+						require.ErrorContains(t, matrixLogExec(t, conn, "SET standard_conforming_strings = off"),
+							"SQLSTATE 0A000", "19 refuses standard_conforming_strings = off")
+
+						continue
+					}
+
 					require.NoError(t, matrixLogExec(t, conn, "SET standard_conforming_strings = "+setting))
 
 					err := matrixLogExec(t, conn, statement)
@@ -5708,241 +6017,19 @@ func TestMatrixExplainLiteralGateReadsTheObservedCap(t *testing.T) {
 	}
 }
 
-// --- the M3 database poll ----------------------------------------------------
-
-// parsePollPayload splits the rendered payload into its header tokens and its
-// metric,value body, so a test can assert on rows rather than on substrings.
-func parsePollPayload(t *testing.T, payload string) (header map[string]string, rows map[string]string) {
-	t.Helper()
-
-	lines := strings.SplitN(payload, "\n", 2)
-	require.Len(t, lines, 2, "a payload is a header line and a body")
-	require.True(t, strings.HasPrefix(lines[0], "# "), "the header line starts with #")
-
-	header = map[string]string{}
-
-	for _, token := range strings.Fields(strings.TrimPrefix(lines[0], "# ")) {
-		key, value, ok := strings.Cut(token, "=")
-		require.True(t, ok, "every header token is k=v: %q", token)
-
-		header[key] = value
-	}
-
-	reader := csv.NewReader(strings.NewReader(lines[1]))
-
-	records, err := reader.ReadAll()
-	require.NoError(t, err)
-	require.NotEmpty(t, records)
-	require.Equal(t, []string{"metric", "value"}, records[0])
-
-	rows = map[string]string{}
-
-	for _, record := range records[1:] {
-		require.Len(t, record, 2)
-
-		rows[record[0]] = record[1]
-	}
-
-	return header, rows
-}
-
-func TestMatrixPoll(t *testing.T) {
-	for _, server := range matrixServers {
-		for _, role := range matrixRoles {
-			t.Run(fmt.Sprintf("pg%d/%s", server.major, role.user), func(t *testing.T) {
-				target := matrixTarget(server, role)
-
-				result := Poll(context.Background(), PollRequest{
-					Target: target,
-					Runner: "matrix-runner",
-					Now:    time.Now(),
-				})
-
-				var payload bytes.Buffer
-				require.NoError(t, WritePoll(&payload, result))
-
-				t.Logf("pg%d/%s:\n%s", server.major, role.user, payload.String())
-
-				header, rows := parsePollPayload(t, payload.String())
-
-				assertPollHeader(t, server, role, target, header)
-				assertPollHeartbeat(t, rows)
-				assertPollConnections(t, server, role, rows)
-				assertPollHostScoped(t, header, rows)
-			})
-		}
-	}
-}
-
-func assertPollHeader(t *testing.T, server matrixServer, role matrixRole, target Target, header map[string]string) {
-	t.Helper()
-
-	assert.Equal(t, "postgres", header["engine"])
-	assert.Equal(t, "pg_m3", header["source"])
-	assert.Equal(t, "1", header["v"])
-	assert.Equal(t, "csv", header["format"])
-	assert.Equal(t, "cluster", header["scope"])
-	assert.Equal(t, "matrix-runner", header["runner"])
-
-	// Three fields, not one: an IPv6 address or a socket directory would need
-	// parsing out of a single value.
-	assert.Equal(t, target.Host, header["target_host"])
-	assert.Equal(t, strconv.Itoa(target.Port), header["target_port"])
-	assert.Equal(t, target.Database, header["target_database"])
-
-	assert.NotEmpty(t, header["ts"])
-
-	// server_version_num is read from pg_settings, which every role may read.
-	require.NotEmpty(t, header["server_version_num"], "the statement succeeded")
-
-	major, err := strconv.Atoi(header["server_version_num"])
-	require.NoError(t, err)
-	assert.Equal(t, server.major, major/10000)
-
-	verdict := header["agent_on_db_host"]
-	require.Contains(t, []string{OnDBHostYes, OnDBHostNo, OnDBHostUnknown}, verdict)
-
-	if verdict == OnDBHostYes {
-		assert.NotEmpty(t, header["agent_on_db_host_by"], "a yes names the test behind it")
-		assert.NotContains(t, header, "agent_on_db_host_reason", "a yes carries no reason")
-
-		return
-	}
-
-	assert.NotEmpty(t, header["agent_on_db_host_reason"],
-		"a bare %s is a bug: the operator has nothing to act on", verdict)
-}
-
-func assertPollHeartbeat(t *testing.T, rows map[string]string) {
-	t.Helper()
-
-	assert.NotContains(t, rows, "heartbeat_error", "the fixture is up")
-
-	for _, metric := range []string{"connect_ms", "query_ms"} {
-		value, err := strconv.ParseFloat(rows[metric], 64)
-		require.NoError(t, err, "%s is decimal milliseconds", metric)
-		assert.Positive(t, value, "%s measured a real round trip", metric)
-	}
-}
-
-func assertPollConnections(t *testing.T, server matrixServer, role matrixRole, rows map[string]string) {
-	t.Helper()
-
-	total, err := strconv.ParseInt(rows["backends_total"], 10, 64)
-	require.NoError(t, err)
-
-	current, err := strconv.ParseInt(rows["current_connections"], 10, 64)
-	require.NoError(t, err)
-
-	masked, err := strconv.ParseInt(rows["backends_masked"], 10, 64)
-	require.NoError(t, err)
-
-	// The poll's own session is in every one of these counts.
-	assert.GreaterOrEqual(t, current, int64(1))
-	assert.GreaterOrEqual(t, total, current, "the plain count includes the background processes")
-	assert.Equal(t, current >= total, masked > 0 || current == total)
-
-	if role.privileged() {
-		// pg_read_all_stats: backend_type is visible on every row, so the count is exact.
-		assert.Equal(t, int64(0), masked, "a privileged role sees every backend_type")
-		assert.Less(t, current, total, "an idle cluster runs background processes beside us")
-	} else {
-		// A LOGIN-only role sees NULL for every session but its own, so the count
-		// folds the masked rows in and is never lower than the truth.
-		assert.Positive(t, masked)
-		assert.Equal(t, total, current)
-	}
-
-	assert.NotEmpty(t, rows["max_connections"])
-	assert.NotEmpty(t, rows["superuser_reserved_connections"])
-
-	if server.major >= 16 {
-		assert.Contains(t, rows, "reserved_connections", "the setting exists from PostgreSQL 16")
-	} else {
-		assert.NotContains(t, rows, "reserved_connections",
-			"a setting this version does not have is left out, not zeroed")
-	}
-}
-
-// assertPollHostScoped pins the contract the report side depends on: host data
-// exists in this stream only where the runner is confirmed to be the database's.
-func assertPollHostScoped(t *testing.T, header, rows map[string]string) {
-	t.Helper()
-
-	if header["agent_on_db_host"] == OnDBHostYes {
-		assert.NotContains(t, rows, "runner_load1", "the top capture covers the runner instead")
-		assert.NotContains(t, rows, "agent_cpu_pct")
-
-		return
-	}
-
-	assert.NotContains(t, rows, "disk_free_bytes", "the runner's own disk is never sent instead")
-	assert.NotContains(t, rows, "disk_total_bytes")
-	assert.NotContains(t, rows, "disk_mount")
-
-	assert.Contains(t, rows, "disk_reason")
-	assert.Contains(t, rows, "agent_cpu_pct",
-		"runner health stands in for the top capture that will not run")
-}
-
-// The check is one function shared with the deep dive, so the poll and
-// pg_metadata.txt can disagree about a moment but never about the method.
-func TestMatrixPollAgreesWithTheDeepDive(t *testing.T) {
-	for _, server := range matrixServers {
-		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
-			target := matrixTarget(server, matrixRoles[1])
-
-			deepDive := collectFromMatrix(t, target)
-
-			poll := Poll(context.Background(), PollRequest{
-				Target: target,
-				Runner: "matrix-runner",
-				Now:    time.Now(),
-			})
-
-			assert.Equal(t, deepDive.AgentOnDBHost, poll.AgentOnDBHost)
-			assert.Equal(t, deepDive.AgentOnDBHostReason, poll.AgentOnDBHostReason)
-			assert.Equal(t, deepDive.AgentOnDBHostBy, poll.AgentOnDBHostBy)
-		})
-	}
-}
-
-// A poll holds one connection for its own length and no longer: a connection held
-// between cycles would occupy a max_connections slot on a database that may be out
-// of them.
-func TestMatrixPollLeavesNoSessionBehind(t *testing.T) {
-	target := matrixTarget(matrixServers[3], matrixRoles[1])
-
-	before, err := matrixCountCaptureSessions(target)
-	require.NoError(t, err)
-
-	result := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "matrix-runner",
-		Now:    time.Now(),
-	})
-	require.Empty(t, result.HeartbeatError)
-
-	after, err := matrixCountCaptureSessions(target)
-	require.NoError(t, err)
-
-	assert.Equal(t, before, after, "the poll's connection is closed when the poll ends")
-}
-
 // --- the same-host case ------------------------------------------------------
 
 // Every other check in this file runs the suite outside the fixture's containers,
 // so the agent is never the database's machine and the verdict is always no. These
 // run the suite *inside* the container, which is the one deployment that reaches
-// agent_on_db_host=yes - and with it the disk read, which is skipped everywhere
-// else. manual-tests/14-same-host.sh is what puts the binary there.
+// agent_on_db_host=yes: the test binary, built for Linux, is copied in and run there.
 func sameHostTarget(t *testing.T) Target {
 	t.Helper()
 
 	hostPort := os.Getenv("YC_PG_SAME_HOST")
 	if hostPort == "" {
-		t.Skip("set YC_PG_SAME_HOST=host:port to run the same-host checks; " +
-			"manual-tests/14-same-host.sh does it inside the fixture container")
+		t.Skip("set YC_PG_SAME_HOST=host:port to run the same-host checks, " +
+			"from this test binary copied into the database's container")
 	}
 
 	host, portText, ok := strings.Cut(hostPort, ":")
@@ -5969,102 +6056,68 @@ func envOrDefault(name, fallback string) string {
 	return fallback
 }
 
-func TestSameHostPoll(t *testing.T) {
-	target := sameHostTarget(t)
+func TestSameHostSamplerAnswersYesAndSendsHostData(t *testing.T) {
+	sampler := NewSampler(sameHostTarget(t),
+		SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "same-host-runner"})
+	t.Cleanup(sampler.Monitor.Close)
 
-	result := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "same-host-runner",
-		Now:    time.Now(),
-	})
+	var file bytes.Buffer
 
-	var payload bytes.Buffer
-	require.NoError(t, WritePoll(&payload, result))
-
-	t.Logf("same host:\n%s", payload.String())
-
-	header, rows := parsePollPayload(t, payload.String())
-
-	require.Empty(t, result.HeartbeatError, "the database is on this machine and answering")
-
-	// The whole point: the positive title match, on a PID this process can see.
-	require.Equal(t, OnDBHostYes, header["agent_on_db_host"],
-		"the agent shares a machine with the database, so the backend PID is visible here")
-	assert.Contains(t, []string{confirmedByBackendPID, confirmedByBackendPIDNSpid},
-		header["agent_on_db_host_by"])
-	assert.NotContains(t, header, "agent_on_db_host_reason", "a yes carries no reason")
-
-	// Disk is read only here. Everywhere else it is withheld with a reason.
-	assert.NotContains(t, rows, "disk_reason")
-
-	free, err := strconv.ParseUint(rows["disk_free_bytes"], 10, 64)
-	require.NoError(t, err, "disk_free_bytes is bytes, not a percentage")
-
-	total, err := strconv.ParseUint(rows["disk_total_bytes"], 10, 64)
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
 	require.NoError(t, err)
 
-	assert.Positive(t, total)
-	assert.LessOrEqual(t, free, total, "free space cannot exceed the volume")
+	t.Logf("same host:\n%s", file.String())
 
-	// The path is the database's own, not the runner's cwd or root.
-	mount := rows["disk_mount"]
-	require.NotEmpty(t, mount)
+	assert.Equal(t, StatusComplete, result.Status)
 
-	_, err = os.Stat(mount)
-	assert.NoError(t, err, "disk_mount names a path that exists on this machine")
+	rows := matrixAgentRows(t, file.String())
 
-	// The top capture covers the runner here, so the stand-in rows stay out.
-	assert.NotContains(t, rows, "runner_load1")
+	require.Equal(t, OnDBHostYes, rows["agent_on_db_host"],
+		"the agent shares a machine with the database, so the backend PID is visible here")
+	assert.Contains(t, []string{confirmedByBackendPID, confirmedByBackendPIDNSpid}, rows["agent_on_db_host_by"])
+	assert.Empty(t, rows["agent_on_db_host_reason"], "a yes carries no reason")
+	assert.Equal(t, HostArtifactsCaptured, rows["host_artifacts"])
+	assert.Equal(t, "true", rows["host_metrics_available"])
+	assert.True(t, result.OnDBHost(), "OnDBHost matches the block's answer")
+
+	assert.NotContains(t, rows, "runner_load1", "top describes this machine where host data is sent")
 	assert.NotContains(t, rows, "agent_cpu_pct")
 
-	// Every path was read. A denied tablespace query or an unreadable volume would
-	// leave a note here, and the reading would quietly describe fewer volumes.
-	assert.Empty(t, result.Notes)
+	_, blocks := matrixM3Blocks(t, file.String())
+	volumes, ok := blocks["host_volumes"]
+	require.True(t, ok, "the sample measures the database's volumes on its host")
+	require.Len(t, volumes.rows, 2)
+
+	for i, name := range []string{"data_directory", "wal"} {
+		row := volumes.rows[i]
+		assert.Equal(t, name, volumes.cell(t, row, "directory"))
+		assert.Empty(t, volumes.cell(t, row, "error"), "%s: the agent runs as root in the container", name)
+
+		total := matrixInt(t, volumes.cell(t, row, "total_bytes"))
+		assert.Positive(t, total, name)
+		assert.LessOrEqual(t, matrixInt(t, volumes.cell(t, row, "used_bytes")), total, name)
+	}
+
+	assert.Equal(t, volumes.cell(t, volumes.rows[0], "path")+"/pg_wal", volumes.cell(t, volumes.rows[1], "path"))
 }
 
-// The disk read follows the database's own paths, so a tablespace on a different
-// volume is covered and the fullest of them is what gets reported.
-func TestSameHostDiskCoversTheDatabasePaths(t *testing.T) {
+func TestSameHostSamplerAgreesWithTheFullCapture(t *testing.T) {
 	target := sameHostTarget(t)
 
-	deepDive := collectFromMatrix(t, target)
-	require.NotEmpty(t, deepDive.DataDirectory, "this role reads data_directory")
+	fullCapture := collectFromMatrix(t, target)
 
-	result := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "same-host-runner",
-		Now:    time.Now(),
-	})
+	sampler := NewSampler(target, SamplerOptions{Interval: time.Minute, Runner: "same-host-runner"})
+	t.Cleanup(sampler.Monitor.Close)
 
-	require.Empty(t, result.DiskReason)
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, io.Discard, nil)
+	require.NoError(t, err)
 
-	// pg_wal is listed beside the data directory because it is often a link to its
-	// own volume, and a full WAL volume is the classic way a database stops.
-	assert.Contains(t,
-		[]string{deepDive.DataDirectory, filepath.Join(deepDive.DataDirectory, "pg_wal")},
-		result.DiskMount,
-		"with no separate tablespace the fullest volume is one of the two default paths")
-}
+	assert.Equal(t, OnDBHostYes, fullCapture.AgentOnDBHost)
+	assert.Equal(t, HostArtifactsCaptured, fullCapture.HostArtifacts,
+		"the full capture sends host files exactly where the answer is yes")
 
-// The check is one function shared with the deep dive, so a run on the database's own machine must
-// answer yes in pg_metadata.txt too - and record that it captured host files.
-func TestSameHostAgreesWithTheDeepDive(t *testing.T) {
-	target := sameHostTarget(t)
-
-	deepDive := collectFromMatrix(t, target)
-
-	poll := Poll(context.Background(), PollRequest{
-		Target: target,
-		Runner: "same-host-runner",
-		Now:    time.Now(),
-	})
-
-	assert.Equal(t, OnDBHostYes, deepDive.AgentOnDBHost)
-	assert.Equal(t, HostArtifactsCaptured, deepDive.HostArtifacts,
-		"the gate opens exactly where the verdict is yes")
-
-	assert.Equal(t, deepDive.AgentOnDBHost, poll.AgentOnDBHost)
-	assert.Equal(t, deepDive.AgentOnDBHostBy, poll.AgentOnDBHostBy)
+	assert.Equal(t, fullCapture.AgentOnDBHost, result.SameHost.OnDBHost)
+	assert.Equal(t, fullCapture.AgentOnDBHostBy, result.SameHost.By)
 }
 
 // A statement that reaches the server's statement_timeout is that statement's
@@ -6155,6 +6208,36 @@ func matrixSampleHeaderBlocks(t *testing.T, artifact string) []matrixHeaderBlock
 	return blocks
 }
 
+// matrixListTruncated is the truncated= a sample line must carry: true where any
+// <list>_written is below its <list>_total, false on a block without such a pair.
+func matrixListTruncated(t *testing.T, fields map[string]string) string {
+	t.Helper()
+
+	truncated := false
+
+	for key, written := range fields {
+		list, ok := strings.CutSuffix(key, "_written")
+		if !ok {
+			continue
+		}
+
+		total, ok := fields[list+"_total"]
+		if !ok {
+			continue
+		}
+
+		writtenRows, err := strconv.Atoi(written)
+		require.NoError(t, err, key)
+
+		totalRows, err := strconv.Atoi(total)
+		require.NoError(t, err, list+"_total")
+
+		truncated = truncated || writtenRows < totalRows
+	}
+
+	return strconv.FormatBool(truncated)
+}
+
 // Every periodic file's sample blocks carry the capture line and the sample line on a real
 // server, for every role, and the other files keep their one line.
 func TestMatrixSampleHeader(t *testing.T) {
@@ -6233,7 +6316,8 @@ func TestMatrixSampleHeader(t *testing.T) {
 						fields := headerFields(t, block.sample)
 						assert.Equal(t, statusOK, fields["status"], "%s block %d: %s", name, i, block.sample)
 						assert.NotContains(t, fields, "error", "%s block %d", name, i)
-						assert.Equal(t, "false", fields["truncated"], "%s block %d: the fixture is under every cap", name, i)
+						assert.Equal(t, matrixListTruncated(t, fields), fields["truncated"],
+							"%s block %d: truncated says whether a list left out rows its total counts", name, i)
 						assert.Equal(t, strconv.Itoa(len(block.body)-1), fields["rows"],
 							"%s block %d: rows= is the body's data rows", name, i)
 
@@ -6269,6 +6353,774 @@ func TestMatrixSampleHeader(t *testing.T) {
 				assert.Equal(t, versionNum, fields["engine_version"], "the server's server_version_num")
 				assert.Equal(t, target.Database, fields["db"])
 				assert.NotEmpty(t, fields["dbid"])
+			})
+		}
+	}
+}
+
+// matrixM3Block is one block of an M3 sample: its sample line's keys, and its columns
+// and rows, or a text block's body.
+type matrixM3Block struct {
+	header  map[string]string
+	columns []string
+	rows    [][]string
+	text    string
+}
+
+func (b matrixM3Block) cell(t *testing.T, row []string, column string) string {
+	t.Helper()
+
+	i := slices.Index(b.columns, column)
+	require.GreaterOrEqual(t, i, 0, "no column %s in %v", column, b.columns)
+
+	return row[i]
+}
+
+// values reads a key,value block.
+func (b matrixM3Block) values(t *testing.T) map[string]string {
+	t.Helper()
+
+	require.Equal(t, []string{"key", "value"}, b.columns)
+
+	values := map[string]string{}
+	for _, row := range b.rows {
+		values[row[0]] = row[1]
+	}
+
+	return values
+}
+
+// matrixM3Sample runs one cycle of a new sampler for target. It returns the cycle's
+// result, its blocks by source in file order, and the file.
+func matrixM3Sample(t *testing.T, target Target) (dbcore.SampleResult, []string, map[string]matrixM3Block, string) {
+	t.Helper()
+
+	sampler := NewSampler(target, SamplerOptions{Interval: time.Minute, YC360Version: "matrix", Runner: "matrix-runner"})
+	defer sampler.Monitor.Close()
+
+	var file bytes.Buffer
+
+	result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
+	require.NoError(t, err)
+
+	sources, blocks := matrixM3Blocks(t, file.String())
+
+	return result, sources, blocks, file.String()
+}
+
+// matrixM3Blocks returns a sample's blocks by source, and the sources in file order.
+func matrixM3Blocks(t *testing.T, file string) ([]string, map[string]matrixM3Block) {
+	t.Helper()
+
+	var sources []string
+
+	blocks := map[string]matrixM3Block{}
+
+	for _, block := range matrixSampleHeaderBlocks(t, file) {
+		header := headerFields(t, block.sample)
+
+		if headerFields(t, block.capture)["format"] == "text" {
+			sources = append(sources, header["source"])
+			blocks[header["source"]] = matrixM3Block{header: header, text: strings.Join(block.body, "\n")}
+
+			continue
+		}
+
+		require.NotEmpty(t, block.body, "%s: every block has its column line", header["source"])
+
+		records, err := csv.NewReader(strings.NewReader(strings.Join(block.body, "\n"))).ReadAll()
+		require.NoError(t, err, header["source"])
+
+		sources = append(sources, header["source"])
+		blocks[header["source"]] = matrixM3Block{header: header, columns: records[0], rows: records[1:]}
+	}
+
+	return sources, blocks
+}
+
+// matrixM3Sources are the blocks of a connected cycle, in file order. A run's first
+// sample has the text block where the statement block listed a statement, and ends
+// with host_volumes where the agent block answered yes: on Linux the matrix's host
+// sees its containers' backends.
+func matrixM3Sources(standby, texts, onDBHost bool) []string {
+	sources := []string{
+		"pg_metadata_target", "agent", "pg_metadata_server", m3LogSource, "pg_stat_database",
+		"pg_stat_activity_counts", "pg_locks_waits", "pg_prepared_xacts", "health_check",
+		"pg_stat_activity_by_application", "pg_stat_replication",
+	}
+
+	if standby {
+		sources = append(sources, "pg_wal_replay", "pg_stat_wal_receiver")
+	}
+
+	sources = append(sources, "pg_replication_slots", "pg_ls_waldir", "pg_stat_statements_info", "pg_stat_statements")
+
+	if texts {
+		sources = append(sources, "pg_stat_statements_text")
+	}
+
+	if onDBHost {
+		sources = append(sources, "host_volumes")
+	}
+
+	return sources
+}
+
+// matrixAnsweredYes reports whether a sample's agent block says the agent shares a
+// machine with the database.
+func matrixAnsweredYes(t *testing.T, blocks map[string]matrixM3Block) bool {
+	t.Helper()
+
+	return blocks["agent"].values(t)["agent_on_db_host"] == OnDBHostYes
+}
+
+func matrixRoleOID(t *testing.T, server matrixServer, role string) string {
+	t.Helper()
+
+	return *matrixQuery(t, matrixTarget(server, matrixSuperuser(t)),
+		`SELECT oid::text FROM pg_catalog.pg_roles WHERE rolname = $1`, role)[0]
+}
+
+func TestMatrixSamplerReadsEveryBlock(t *testing.T) {
+	for _, server := range matrixServers {
+		for _, role := range matrixRoles {
+			if role.superuser {
+				continue
+			}
+
+			t.Run(fmt.Sprintf("pg%d/%s", server.major, role.user), func(t *testing.T) {
+				chain := matrixHoldBlockingChain(t, server)
+				defer chain.release()
+
+				result, sources, blocks, file := matrixM3Sample(t, matrixTarget(server, role))
+
+				t.Logf("pg%d/%s:\n%s", server.major, role.user, file)
+
+				assert.Equal(t, StatusComplete, result.Status)
+				assert.Equal(t, 1, result.SamplesWritten)
+				assert.Equal(t, matrixM3Sources(false, role.monitor, matrixAnsweredYes(t, blocks)), sources,
+					"a primary's sample has no standby reads, texts only where statements were listed, "+
+						"and host volumes only on the database's host")
+
+				for source, block := range blocks {
+					assert.Equal(t, statusOK, block.header["status"], "%s: %s", source, block.header["error"])
+				}
+
+				facts := blocks["pg_metadata_server"].values(t)
+				assert.True(t, strings.HasPrefix(facts["server_version_num"], strconv.Itoa(server.major)))
+				assert.Equal(t, "false", facts["is_in_recovery"])
+				assert.NotEmpty(t, facts["postmaster_start_time"])
+				assert.NotEmpty(t, facts["bgwriter_stats_reset"])
+				assert.Equal(t, strconv.FormatBool(role.monitor), facts["has_pg_read_all_stats"])
+				assert.Equal(t, "on", facts["track_activities"])
+
+				unavailable := splitSettingList(facts["settings_unavailable"])
+				assert.Equal(t, server.major < 16, slices.Contains(unavailable, "reserved_connections"),
+					"reserved_connections arrived in 16")
+				assert.Equal(t, !role.monitor, slices.Contains(unavailable, "data_directory"),
+					"pg_monitor reads every setting")
+
+				for _, name := range unavailable {
+					assert.Empty(t, facts[name], "%s is listed as unavailable and written empty", name)
+				}
+
+				assertMatrixM3Activity(t, role, blocks)
+				assertMatrixM3Statements(t, server, role, blocks)
+
+				health := blocks["health_check"]
+				assert.GreaterOrEqual(t, matrixInt(t, health.header["monitoring_user_sessions"]), 1,
+					"the held connection is one of the monitoring user's sessions")
+				assert.Equal(t, "-1", health.header["monitoring_user_limit"])
+				assert.Equal(t, "1", health.header["attempts_made"])
+				assert.Equal(t, "0", health.header["attempts_not_made"])
+				require.Len(t, health.rows, 1, "the first attempt connected and answered")
+
+				attempt := health.rows[0]
+				assert.NotEmpty(t, health.cell(t, attempt, "connect_ms"))
+				assert.NotEmpty(t, health.cell(t, attempt, "query_ms"))
+
+				for _, column := range []string{"connect_error", "connect_message", "query_error"} {
+					assert.Empty(t, health.cell(t, attempt, column), column)
+				}
+
+				waldir := blocks["pg_ls_waldir"]
+				if role.monitor {
+					require.Len(t, waldir.rows, 1)
+					assert.Positive(t, matrixInt(t, waldir.cell(t, waldir.rows[0], "wal_files")))
+					assert.Positive(t, matrixInt(t, waldir.cell(t, waldir.rows[0], "wal_bytes")))
+				} else {
+					assert.Equal(t, reasonPermissionDenied, waldir.header["reason"])
+					assert.Empty(t, waldir.rows)
+				}
+
+				databases := blocks["pg_stat_database"]
+				assert.Equal(t, databases.header["databases_total"], databases.header["databases_written"])
+				assert.Equal(t, "false", databases.header["truncated"])
+				assert.Equal(t, "0", databases.cell(t, databases.rows[0], "datid"), "the shared objects' row")
+
+				logBlock := blocks[m3LogSource]
+				if role.monitor {
+					assert.Equal(t, LogAccessDirect, logBlock.header["log_access"])
+					assert.Equal(t, "0", logBlock.header["matched"], "the first cycle opens the log at its end")
+					assert.True(t, strings.HasPrefix(logBlock.header["log_path"], matrixLogDir(server)))
+				} else {
+					assert.Equal(t, reasonUnresolved, logBlock.header["reason"], "no setting names the log to this role")
+					assert.NotContains(t, logBlock.header, "matched")
+				}
+			})
+		}
+	}
+}
+
+func matrixInt(t *testing.T, value string) int {
+	t.Helper()
+
+	n, err := strconv.Atoi(value)
+	require.NoError(t, err)
+
+	return n
+}
+
+func matrixSeconds(t *testing.T, value string) float64 {
+	t.Helper()
+
+	seconds, err := strconv.ParseFloat(value, 64)
+	require.NoError(t, err, "%q is a number of seconds", value)
+
+	return seconds
+}
+
+// assertMatrixM3Activity checks the session reads against the blocking chain: a
+// blocker idle in its transaction and a waiter on its row lock, both the superuser's.
+func assertMatrixM3Activity(t *testing.T, role matrixRole, blocks map[string]matrixM3Block) {
+	t.Helper()
+
+	counts := blocks["pg_stat_activity_counts"]
+	require.Len(t, counts.rows, 1)
+
+	count := func(column string) int { return matrixInt(t, counts.cell(t, counts.rows[0], column)) }
+
+	locks := blocks["pg_locks_waits"]
+	require.Len(t, locks.rows, 1)
+	assert.GreaterOrEqual(t, matrixInt(t, locks.cell(t, locks.rows[0], "blocked")), 1,
+		"pg_locks needs no privilege, so every role sees the waiter")
+	assert.Positive(t, matrixSeconds(t, locks.cell(t, locks.rows[0], "max_block_wait_seconds")))
+
+	byApplication := blocks["pg_stat_activity_by_application"]
+
+	if !role.monitor {
+		assert.GreaterOrEqual(t, count("hidden"), 2, "the chain's two sessions are another role's")
+		assert.Zero(t, count("total"), "a session whose type is hidden is in no count")
+		assert.Empty(t, counts.cell(t, counts.rows[0], "oldest_txn_age_seconds"))
+		assert.Empty(t, byApplication.rows, "a LOGIN-only role cannot tell another role's client backends")
+		assert.Equal(t, "0", byApplication.header["groups_total"])
+
+		return
+	}
+
+	assert.Zero(t, count("hidden"))
+	assert.GreaterOrEqual(t, count("total"), 2)
+	assert.GreaterOrEqual(t, count("w_lock"), 1, "the waiter")
+	assert.GreaterOrEqual(t, count("idle_in_txn"), 1, "the blocker")
+	assert.Equal(t, count("active"),
+		count("w_cpu")+count("w_lock")+count("w_io")+count("w_latch")+count("w_client")+count("w_other"),
+		"the wait split adds up to active")
+	assert.Positive(t, matrixSeconds(t, counts.cell(t, counts.rows[0], "oldest_txn_age_seconds")))
+	assert.NotEmpty(t, counts.cell(t, counts.rows[0], "oldest_txn_state"))
+	assert.Positive(t, matrixSeconds(t, counts.cell(t, counts.rows[0], "longest_query_seconds")))
+
+	var chainRow []string
+
+	for _, row := range byApplication.rows {
+		assert.NotEqual(t, role.user, byApplication.cell(t, row, "usename"), "the monitoring user's sessions are left out")
+
+		if byApplication.cell(t, row, "application_name") == matrixChainAppName {
+			chainRow = row
+		}
+	}
+
+	require.NotNil(t, chainRow, "the chain's group")
+	assert.Equal(t, "postgres", byApplication.cell(t, chainRow, "usename"))
+	assert.Equal(t, "2", byApplication.cell(t, chainRow, "total"))
+	assert.Equal(t, byApplication.header["groups_total"], byApplication.header["groups_written"])
+}
+
+func assertMatrixM3Statements(t *testing.T, server matrixServer, role matrixRole, blocks map[string]matrixM3Block) {
+	t.Helper()
+
+	info := blocks["pg_stat_statements_info"]
+	assert.Len(t, info.rows, 1, "the extension is 1.9 or later on every server of the matrix")
+	assert.NotContains(t, info.header, "reason")
+
+	statements := blocks["pg_stat_statements"]
+	assert.Equal(t, "public", statements.header["extension_schema"])
+	assert.Equal(t, "true", statements.header["library_loaded"])
+
+	wantOptional := "toplevel"
+	if server.major >= 17 {
+		wantOptional = "stats_since,toplevel"
+	}
+
+	assert.Equal(t, wantOptional, statements.header["optional_columns"])
+	assert.Equal(t, statements.header["statements_written"], strconv.Itoa(len(statements.rows)))
+
+	if !role.monitor {
+		assert.Empty(t, statements.rows, "another role's statement has no queryid for this role, and its own are left out")
+		assert.Positive(t, matrixInt(t, statements.header["statements_hidden"]))
+		assert.NotContains(t, blocks, "pg_stat_statements_text", "no statement is listed, so no text is pending")
+
+		return
+	}
+
+	assert.Equal(t, "0", statements.header["statements_hidden"])
+	require.NotEmpty(t, statements.rows, "the superuser's statements")
+
+	assertMatrixM3TextsMatchTheStatements(t, statements, blocks["pg_stat_statements_text"])
+
+	own := matrixRoleOID(t, server, role.user)
+
+	for _, row := range statements.rows {
+		assert.NotEqual(t, own, statements.cell(t, row, "userid"), "the monitoring user's statements are left out")
+		assert.Contains(t, []string{"true", "false"}, statements.cell(t, row, "toplevel"))
+		assert.Equal(t, server.major >= 17, statements.cell(t, row, "stats_since") != "")
+		assert.NotEmpty(t, statements.cell(t, row, "queryid"))
+		assert.NotEmpty(t, statements.cell(t, row, "dbid"))
+	}
+}
+
+// statementKey returns a statement block's or a text block's row's key.
+func (b matrixM3Block) statementKey(t *testing.T, row []string) string {
+	t.Helper()
+
+	return strings.Join([]string{
+		b.cell(t, row, "queryid"), b.cell(t, row, "userid"), b.cell(t, row, "dbid"), b.cell(t, row, "toplevel"),
+	}, "/")
+}
+
+// assertMatrixM3TextsMatchTheStatements checks that a run's first sample read the
+// text of every listed statement, by its whole key.
+func assertMatrixM3TextsMatchTheStatements(t *testing.T, statements, texts matrixM3Block) {
+	t.Helper()
+
+	var listed, read []string
+
+	for _, row := range statements.rows {
+		listed = append(listed, statements.statementKey(t, row))
+	}
+
+	for _, row := range texts.rows {
+		read = append(read, texts.statementKey(t, row))
+		assert.LessOrEqual(t, utf8.RuneCountInString(texts.cell(t, row, "query")), m3MaxQueryText+len("..."))
+	}
+
+	assert.Equal(t, statusOK, texts.header["status"], texts.header["error"])
+	assert.ElementsMatch(t, listed, read, "one text for each listed statement, found by its whole key")
+	assert.Equal(t, strconv.Itoa(len(texts.rows)), texts.header["rows"])
+	assert.Contains(t, texts.header, "redacted")
+}
+
+func TestMatrixSamplerSendsEachTextUntilTheServerHasIt(t *testing.T) {
+	const value = "yc-m3-literal-value"
+
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			matrixDDL(t, server, "postgres",
+				"CREATE TABLE yc_m3_text_check (note text DEFAULT '"+value+"')",
+				"DROP TABLE yc_m3_text_check")
+
+			sampler := NewSampler(matrixTarget(server, matrixMonitor(t)),
+				SamplerOptions{Interval: time.Minute, Runner: "matrix-runner"})
+			defer sampler.Monitor.Close()
+
+			var first bytes.Buffer
+
+			result, err := sampler.Sample(context.Background(), time.Now(), 0, &first, nil)
+			require.NoError(t, err)
+			require.Equal(t, StatusComplete, result.Status)
+
+			assert.NotContains(t, first.String(), value)
+
+			_, blocks := matrixM3Blocks(t, first.String())
+			statements, texts := blocks["pg_stat_statements"], blocks["pg_stat_statements_text"]
+			assertMatrixM3TextsMatchTheStatements(t, statements, texts)
+
+			sent := map[string]bool{}
+			found := false
+
+			for _, row := range texts.rows {
+				sent[texts.statementKey(t, row)] = true
+
+				query := texts.cell(t, row, "query")
+				if strings.HasPrefix(query, "CREATE TABLE yc_m3_text_check") {
+					found = true
+
+					assert.Contains(t, query, "'<redacted>'", "a utility statement keeps its literal, which is replaced")
+				}
+			}
+
+			if statements.header["truncated"] == "false" {
+				assert.True(t, found, "every statement is listed, the CREATE TABLE included")
+			}
+
+			sampler.Uploaded(result, true)
+
+			var second bytes.Buffer
+
+			_, err = sampler.Sample(context.Background(), time.Now(), 0, &second, nil)
+			require.NoError(t, err)
+
+			_, blocks = matrixM3Blocks(t, second.String())
+
+			later := blocks["pg_stat_statements_text"]
+			for _, row := range later.rows {
+				assert.False(t, sent[later.statementKey(t, row)], "an acknowledged text is not sent again: %v", row)
+			}
+		})
+	}
+}
+
+func TestMatrixSamplerStatementBlocksFollowTheExtension(t *testing.T) {
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			target := matrixTargetDB(server, matrixSuperuser(t), matrixSecondDB)
+
+			defer matrixDDL(t, server, matrixSecondDB,
+				"DROP EXTENSION IF EXISTS pg_stat_statements",
+				"DROP VIEW IF EXISTS public.pg_stat_statements",
+				"ALTER DATABASE "+matrixSecondDB+" RESET search_path",
+				"DROP SCHEMA IF EXISTS "+matrixExtSchema)
+
+			_, _, blocks, _ := matrixM3Sample(t, target)
+			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info", "pg_stat_statements_text"} {
+				assert.Equal(t, reasonExtensionAbsent, blocks[source].header["reason"], source)
+				assert.Equal(t, statusOK, blocks[source].header["status"], source)
+			}
+
+			matrixDDL(t, server, matrixSecondDB,
+				"CREATE SCHEMA "+matrixExtSchema,
+				"CREATE EXTENSION pg_stat_statements SCHEMA "+matrixExtSchema)
+
+			_, _, blocks, _ = matrixM3Sample(t, target)
+			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info", "pg_stat_statements_text"} {
+				assert.Equal(t, reasonNotInSearchPath, blocks[source].header["reason"], source)
+			}
+
+			assert.Equal(t, matrixExtSchema, blocks["pg_stat_statements"].header["extension_schema"])
+			assert.Equal(t, "true", blocks["pg_stat_statements"].header["schema_usage"])
+
+			matrixDDL(t, server, matrixSecondDB,
+				"CREATE VIEW public.pg_stat_statements AS SELECT 1::bigint AS queryid",
+				"ALTER DATABASE "+matrixSecondDB+" SET search_path = public, "+matrixExtSchema)
+
+			_, _, blocks, _ = matrixM3Sample(t, target)
+			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info"} {
+				assert.Equal(t, statusOK, blocks[source].header["status"], source)
+				assert.NotContains(t, blocks[source].header, "reason",
+					"%s: a view of the same name earlier in the search path is not the extension", source)
+			}
+
+			assert.Contains(t, blocks["pg_stat_statements"].header["optional_columns"], "toplevel")
+
+			matrixDDL(t, server, matrixSecondDB,
+				"DROP VIEW public.pg_stat_statements",
+				"ALTER DATABASE "+matrixSecondDB+" RESET search_path",
+				"DROP EXTENSION pg_stat_statements",
+				"CREATE EXTENSION pg_stat_statements",
+				"REVOKE EXECUTE ON FUNCTION pg_stat_statements(boolean) FROM PUBLIC",
+				"REVOKE SELECT ON pg_stat_statements_info FROM PUBLIC")
+
+			_, _, blocks, _ = matrixM3Sample(t, matrixTargetDB(server, matrixMonitor(t), matrixSecondDB))
+			for _, source := range []string{"pg_stat_statements", "pg_stat_statements_info", "pg_stat_statements_text"} {
+				assert.Equal(t, statusOK, blocks[source].header["status"], "%s: %s", source, blocks[source].header["error"])
+				assert.Equal(t, reasonPermissionDenied, blocks[source].header["reason"],
+					"%s: asked first, so the server refuses nothing", source)
+			}
+
+			matrixDDL(t, server, matrixSecondDB,
+				"DROP EXTENSION pg_stat_statements",
+				"CREATE EXTENSION pg_stat_statements VERSION '1.8'")
+
+			matrixQuery(t, matrixTargetDB(server, matrixMonitor(t), matrixSecondDB), "SELECT 'yc_360_matrix_m3_1_8'")
+
+			_, _, blocks, file := matrixM3Sample(t, target)
+			t.Logf("pg%d at 1.8:\n%s", server.major, file)
+
+			statements := blocks["pg_stat_statements"]
+			assert.Equal(t, statusOK, statements.header["status"], statements.header["error"])
+			assert.Equal(t, "1.8", statements.header["extension_version"])
+			assert.NotContains(t, statements.header, "reason")
+			assert.Empty(t, statements.header["optional_columns"], "1.8 has neither toplevel nor stats_since")
+			require.NotEmpty(t, statements.rows, "yc_monitor's statement")
+
+			for _, row := range statements.rows {
+				assert.Empty(t, statements.cell(t, row, "toplevel"), "the key has three parts at 1.8")
+				assert.Empty(t, statements.cell(t, row, "stats_since"))
+				assert.NotEmpty(t, statements.cell(t, row, "total_exec_time"))
+			}
+
+			assertMatrixM3TextsMatchTheStatements(t, statements, blocks["pg_stat_statements_text"])
+
+			assert.Equal(t, reasonViewAbsent, blocks["pg_stat_statements_info"].header["reason"])
+		})
+	}
+}
+
+var matrixLSN = regexp.MustCompile(`^[0-9A-F]+/[0-9A-F]+$`)
+
+func TestMatrixSamplerOnAStandby(t *testing.T) {
+	port := os.Getenv("YC_PG_STANDBY_PORT")
+	if port == "" {
+		t.Skip("set YC_PG_STANDBY_PORT to the port of pg17's standby (compose profile replica, " +
+			"after the replication role and pg_hba line its comment names) to run the standby reads")
+	}
+
+	primary := matrixServer{major: 17, port: 15417}
+	standby := matrixServer{major: 17, port: matrixInt(t, port)}
+
+	// A standby reports where the primary's WAL ends once the primary has sent some
+	// since it connected: write a record, and wait for it to arrive.
+	matrixQuery(t, matrixTarget(primary, matrixSuperuser(t)), `SELECT pg_create_restore_point('yc_matrix_standby')::text`)
+	require.Eventually(t, func() bool {
+		return *matrixQuery(t, matrixTarget(standby, matrixSuperuser(t)),
+			`SELECT (latest_end_lsn IS NOT NULL)::text FROM pg_catalog.pg_stat_wal_receiver`)[0] == "true"
+	}, ModuleDeadline, 100*time.Millisecond, "the standby never reported where the primary's WAL ends")
+
+	for _, role := range matrixRoles {
+		if role.superuser {
+			continue
+		}
+
+		t.Run("standby/"+role.user, func(t *testing.T) {
+			result, sources, blocks, file := matrixM3Sample(t, matrixTarget(standby, role))
+
+			t.Logf("standby/%s:\n%s", role.user, file)
+
+			assert.Equal(t, StatusComplete, result.Status)
+
+			// The texts block follows the statement block: the texts of its rows, or its reason=.
+			statements := blocks["pg_stat_statements"]
+			assert.Equal(t, matrixM3Sources(true, len(statements.rows) > 0 || statements.header["reason"] != "",
+				matrixAnsweredYes(t, blocks)), sources)
+
+			for source, block := range blocks {
+				assert.Equal(t, statusOK, block.header["status"], "%s: %s", source, block.header["error"])
+			}
+
+			assert.Equal(t, "true", blocks["pg_metadata_server"].values(t)["is_in_recovery"])
+
+			replay := blocks["pg_wal_replay"]
+			require.Len(t, replay.rows, 1)
+			assert.Regexp(t, matrixLSN, replay.cell(t, replay.rows[0], "receive_lsn"))
+			assert.Regexp(t, matrixLSN, replay.cell(t, replay.rows[0], "replay_lsn"))
+			assert.GreaterOrEqual(t, matrixSeconds(t, replay.cell(t, replay.rows[0], "replay_delay_seconds")), 0.0)
+
+			receiver := blocks["pg_stat_wal_receiver"]
+			require.Len(t, receiver.rows, 1, "the standby streams from pg17")
+
+			if role.monitor {
+				assert.Equal(t, "streaming", receiver.cell(t, receiver.rows[0], "status"))
+				assert.Equal(t, "5432", receiver.cell(t, receiver.rows[0], "sender_port"))
+				assert.Regexp(t, matrixLSN, receiver.cell(t, receiver.rows[0], "latest_end_lsn"))
+				assert.GreaterOrEqual(t, matrixSeconds(t, receiver.cell(t, receiver.rows[0], "last_msg_age_seconds")), 0.0)
+			} else {
+				assert.Equal(t, make([]string, len(receiver.columns)), receiver.rows[0],
+					"a role without pg_read_all_stats gets the row with every column empty")
+			}
+		})
+	}
+
+	t.Run("primary/yc_monitor", func(t *testing.T) {
+		_, _, blocks, file := matrixM3Sample(t, matrixTarget(primary, matrixMonitor(t)))
+
+		t.Logf("primary:\n%s", file)
+
+		senders := blocks["pg_stat_replication"]
+		require.Len(t, senders.rows, 1)
+		assert.Equal(t, "streaming", senders.cell(t, senders.rows[0], "state"))
+		assert.GreaterOrEqual(t, matrixInt(t, senders.cell(t, senders.rows[0], "lag_bytes")), 0)
+
+		slots := blocks["pg_replication_slots"]
+		require.Len(t, slots.rows, 1)
+		assert.Equal(t, "yc_replica_slot", slots.cell(t, slots.rows[0], "slot_name"))
+		assert.Equal(t, "true", slots.cell(t, slots.rows[0], "active"))
+		assert.GreaterOrEqual(t, matrixInt(t, slots.cell(t, slots.rows[0], "retained_bytes")), 0)
+	})
+}
+
+func TestMatrixSamplerReadsWALSendersAndSlots(t *testing.T) {
+	for _, server := range matrixServers {
+		t.Run(fmt.Sprintf("pg%d", server.major), func(t *testing.T) {
+			defer matrixCreateSlot(t, server, matrixPlainSlot, false)()
+			defer matrixCreateSlot(t, server, matrixReservedSlot, true)()
+			defer matrixStartWALSender(t, server)()
+
+			for _, role := range matrixRoles {
+				if role.superuser {
+					continue
+				}
+
+				t.Run(role.user, func(t *testing.T) {
+					_, _, blocks, _ := matrixM3Sample(t, matrixTarget(server, role))
+
+					senders := blocks["pg_stat_replication"]
+					require.Len(t, senders.rows, 1)
+
+					sender := senders.rows[0]
+					assert.Positive(t, matrixInt(t, senders.cell(t, sender, "pid")))
+					assert.Equal(t, matrixWALSenderName, senders.cell(t, sender, "application_name"))
+
+					if role.monitor {
+						assert.Equal(t, "streaming", senders.cell(t, sender, "state"))
+						assert.NotEmpty(t, senders.cell(t, sender, "client_addr"))
+					} else {
+						for _, column := range []string{"client_addr", "state", "replay_lag_seconds", "lag_bytes"} {
+							assert.Empty(t, senders.cell(t, sender, column), "%s is masked for a LOGIN-only role", column)
+						}
+					}
+
+					slots := blocks["pg_replication_slots"]
+					require.Len(t, slots.rows, 2)
+
+					for _, slot := range slots.rows {
+						assert.Equal(t, "physical", slots.cell(t, slot, "slot_type"))
+						assert.Equal(t, "false", slots.cell(t, slot, "active"))
+
+						switch slots.cell(t, slot, "slot_name") {
+						case matrixReservedSlot:
+							assert.Equal(t, "reserved", slots.cell(t, slot, "wal_status"))
+							assert.GreaterOrEqual(t, matrixInt(t, slots.cell(t, slot, "retained_bytes")), 0)
+
+						case matrixPlainSlot:
+							assert.Empty(t, slots.cell(t, slot, "wal_status"), "a slot that never reserved WAL")
+							assert.Empty(t, slots.cell(t, slot, "retained_bytes"))
+
+						default:
+							t.Errorf("unexpected slot %v", slot)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestMatrixSamplerLogErrorLines(t *testing.T) {
+	for _, format := range []logFormat{logFormatStderr, logFormatCSV, logFormatJSON} {
+		for _, server := range matrixServers {
+			requireMatrixLogDir(t, server)
+
+			t.Run(fmt.Sprintf("%s/pg%d", format, server.major), func(t *testing.T) {
+				if format == logFormatJSON && server.major < 15 {
+					t.Skip(`jsonlog is PostgreSQL 15+: 14 answers "log format \"jsonlog\" is not supported"`)
+				}
+
+				matrixDeadlockTable(t, server)
+
+				if format != logFormatStderr {
+					matrixDDL(t, server, "postgres",
+						fmt.Sprintf("ALTER SYSTEM SET log_destination = '%s'", format),
+						"SELECT pg_reload_conf()")
+
+					t.Cleanup(func() {
+						matrixDDL(t, server, "postgres",
+							"ALTER SYSTEM RESET log_destination", "SELECT pg_reload_conf()")
+					})
+
+					time.Sleep(2 * time.Second)
+				}
+
+				monitor := matrixTarget(server, matrixMonitor(t))
+
+				sampler := NewSampler(monitor, SamplerOptions{Interval: time.Minute, Runner: "matrix-runner"})
+				defer sampler.Monitor.Close()
+
+				cycle := func() matrixM3Block {
+					t.Helper()
+
+					var file bytes.Buffer
+
+					result, err := sampler.Sample(context.Background(), time.Now(), 0, &file, nil)
+					require.NoError(t, err)
+					sampler.Uploaded(result, true)
+
+					_, blocks := matrixM3Blocks(t, file.String())
+					block := blocks[m3LogSource]
+					require.Equal(t, statusOK, block.header["status"], block.header["error"])
+					require.Equal(t, string(format), block.header["log_format"])
+					require.Equal(t, LogAccessDirect, block.header["log_access"])
+
+					return block
+				}
+
+				assert.Equal(t, "0", cycle().header["matched"], "the first cycle opens the log at its end")
+
+				worker := matrixLogConn(t, server, matrixSecondDB)
+				require.Error(t, matrixLogExec(t, worker, "SELECT 'yc-card-4111'::int"))
+				require.Error(t, matrixLogExec(t, worker, "SET statement_timeout = '300ms'; SELECT pg_sleep(2)"))
+				require.NoError(t, matrixLogExec(t, worker, "RESET statement_timeout"))
+
+				matrixGenerateDeadlock(t, server)
+
+				own := matrixPgConn(t, matrixTargetDB(server, matrixMonitor(t), matrixSecondDB))
+				require.Error(t, matrixLogExec(t, own, "SELECT 'yc-monitor-42'::int"))
+
+				// Last, so its arrival says every entry before it has been read. In a relation's
+				// name, which is kept where a value is not.
+				sentinel := fmt.Sprintf("yc-360 log block %d", time.Now().UnixNano())
+				require.Error(t, matrixLogExec(t, worker, fmt.Sprintf(`SELECT 1 FROM "%s"`, sentinel)))
+
+				var (
+					lines             []string
+					monitoringUser    int
+					redacted, matched int
+				)
+
+				deadline := time.Now().Add(20 * time.Second)
+
+				for !strings.Contains(strings.Join(lines, "\n"), sentinel) {
+					require.False(t, time.Now().After(deadline), "the sentinel never reached the log block:\n%s",
+						strings.Join(lines, "\n"))
+
+					block := cycle()
+
+					if block.text != "" {
+						lines = append(lines, strings.Split(block.text, "\n")...)
+					}
+
+					redacted += matrixInt(t, block.header["redacted"])
+					matched += matrixInt(t, block.header["matched"])
+
+					if format != logFormatStderr {
+						monitoringUser += matrixInt(t, block.header["monitoring_user_lines"])
+					}
+
+					time.Sleep(500 * time.Millisecond)
+				}
+
+				written := strings.Join(lines, "\n")
+				t.Logf("%s/pg%d:\n%s", format, server.major, written)
+
+				assert.Contains(t, written, "invalid input syntax for type integer")
+				assert.Contains(t, written, "canceling statement due to statement timeout")
+				assert.Contains(t, written, "deadlock detected", "every entry at ERROR, the deadlock's included")
+				assert.NotContains(t, written, "yc-card-4111", "no value the workload quoted is written")
+				assert.NotContains(t, written, "pg_sleep", "nor the statement it ran")
+				assert.NotContains(t, written, "Process ", "nor the deadlock's report")
+				assert.Positive(t, redacted)
+
+				if format == logFormatStderr {
+					assert.NotContains(t, written, "STATEMENT:")
+					assert.NotContains(t, written, "DETAIL:")
+					assert.Equal(t, 2, strings.Count(written, "invalid input syntax for type integer"),
+						"a stderr line names no role, so the monitoring role's error is written too")
+				} else {
+					assert.Equal(t, 1, strings.Count(written, "invalid input syntax for type integer"),
+						"the monitoring role's own error is left out")
+					assert.Equal(t, 1, monitoringUser)
+					assert.Contains(t, written, `"yc_second"`, "the database each record names")
+				}
+
+				assert.Len(t, lines, matched, "one line each")
 			})
 		}
 	}

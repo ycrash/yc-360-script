@@ -1,0 +1,73 @@
+2026-12-11T12:35:28.518931Z 0 [System] [MY-015017] [Server] MySQL Server Initialization - start.
+2026-12-11T12:35:28.519703Z 0 [System] [MY-013169] [Server] /usr/sbin/mysqld (mysqld 9.7.4) initializing of server in progress as process 80
+2026-12-11T12:35:28.519708Z 0 [System] [MY-015150] [Server] Server version with update: '9.7.4.1'
+2026-12-11T12:35:28.523472Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:28.667804Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:29.275077Z 6 [Warning] [MY-010453] [Server] root@localhost is created with an empty password ! Please consider switching off the --initialize-insecure option.
+2026-12-11T12:35:30.579532Z 0 [System] [MY-015018] [Server] MySQL Server Initialization - end.
+2026-12-11T12:35:30.623694Z 0 [System] [MY-015015] [Server] MySQL Server - start.
+2026-12-11T12:35:30.785173Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 9.7.4) starting as process 119
+2026-12-11T12:35:30.785175Z 0 [System] [MY-015150] [Server] Server version with update: '9.7.4.1'
+2026-12-11T12:35:30.785182Z 0 [System] [MY-015603] [Server] MySQL Server has access to 12 logical CPUs.
+2026-12-11T12:35:30.785192Z 0 [System] [MY-015603] [Server] MySQL Server has access to 16748142592 bytes of physical memory.
+2026-12-11T12:35:30.796334Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:30.883989Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:31.012611Z 0 [Warning] [MY-010068] [Server] CA certificate ca.pem is self signed.
+2026-12-11T12:35:31.012626Z 0 [System] [MY-013602] [Server] Channel mysql_main configured to support TLS. Encrypted connections are now supported for this channel.
+2026-12-11T12:35:31.014204Z 0 [Warning] [MY-011810] [Server] Insecure configuration for --pid-file: Location '/var/run/mysqld' in the path is accessible to all OS users. Consider choosing a different directory.
+2026-12-11T12:35:31.022770Z 0 [System] [MY-011323] [Server] X Plugin ready for connections. Socket: /var/run/mysqld/mysqlx.sock
+2026-12-11T12:35:31.022811Z 0 [System] [MY-010931] [Server] /usr/sbin/mysqld: ready for connections. Version: '9.7.4'  socket: '/var/run/mysqld/mysqld.sock'  port: 0  MySQL Community Server - GPL.
+2026-12-11T12:35:31.612973Z 11 [System] [MY-013172] [Server] Received SHUTDOWN from user root. Shutting down mysqld (Version: 9.7.4).
+2026-12-11T12:35:32.538653Z 0 [System] [MY-010910] [Server] /usr/sbin/mysqld: Shutdown complete (mysqld 9.7.4)  MySQL Community Server - GPL.
+2026-12-11T12:35:32.538683Z 0 [System] [MY-015016] [Server] MySQL Server - end.
+2026-12-11T12:35:32.631266Z 0 [System] [MY-015015] [Server] MySQL Server - start.
+2026-12-11T12:35:32.788966Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 9.7.4) starting as process 1
+2026-12-11T12:35:32.788968Z 0 [System] [MY-015150] [Server] Server version with update: '9.7.4.1'
+2026-12-11T12:35:32.788976Z 0 [System] [MY-015603] [Server] MySQL Server has access to 12 logical CPUs.
+2026-12-11T12:35:32.788985Z 0 [System] [MY-015603] [Server] MySQL Server has access to 16748142592 bytes of physical memory.
+2026-12-11T12:35:32.791562Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:32.876627Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:32.985517Z 0 [Warning] [MY-010068] [Server] CA certificate ca.pem is self signed.
+2026-12-11T12:35:32.985536Z 0 [System] [MY-013602] [Server] Channel mysql_main configured to support TLS. Encrypted connections are now supported for this channel.
+2026-12-11T12:35:32.986550Z 0 [Warning] [MY-011810] [Server] Insecure configuration for --pid-file: Location '/var/run/mysqld' in the path is accessible to all OS users. Consider choosing a different directory.
+2026-12-11T12:35:32.993059Z 0 [System] [MY-011323] [Server] X Plugin ready for connections. Bind-address: '::' port: 33060, socket: /var/run/mysqld/mysqlx.sock
+2026-12-11T12:35:32.993103Z 0 [System] [MY-010931] [Server] /usr/sbin/mysqld: ready for connections. Version: '9.7.4'  socket: '/var/run/mysqld/mysqld.sock'  port: 3306  MySQL Community Server - GPL.
+2026-12-11T12:35:41Z UTC - mysqld got signal 11 ;
+Signal SIGSEGV (unknown siginfo_t::si_code) at address 0xeb
+Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware.
+BuildID[sha1]=5fe0b549b6732be1051d22e3c6d9f26e28187935
+Thread pointer: 0xffff38035750
+Attempting backtrace. You can use the following information to find out
+where mysqld died. If you see no messages after this, something went
+terribly wrong...
+stack_bottom = ffff8c28c550 thread_stack 0x100000
+ #0 0x17b6717 <unknown>
+ #1 0xffffb96e27cf <unknown>
+ #2 0xffffb7337c0c <unknown>
+ #3 0xffffb733a797 <unknown>
+ #4 0x12a4057 <unknown>
+ #5 0x12a3c13 <unknown>
+ #6 0xc7e537 <unknown>
+ #7 0xc7e28b <unknown>
+ #8 0xc7df73 <unknown>
+ #9 0xc4dabf <unknown>
+ #10 0xc6bb8f <unknown>
+ #11 0xba9233 <unknown>
+ #12 0xa84593 <unknown>
+ #13 0xc44c0b <unknown>
+ #14 0xc4047f <unknown>
+ #15 0xc3bb57 <unknown>
+ #16 0xc22b1f <unknown>
+ #17 0xed7df7 <unknown>
+ #18 0xffffb733b007 <unknown>
+ #19 0xffffb73a58db <unknown>
+ #20 0xffffffffffffffff <unknown>
+
+Trying to get some variables.
+Some pointers may be invalid and cause the dump to abort.
+Query (ffff38000b90): SELECT SLEEP(40),        'rev-line2-quoted' AS a,   4532015112830366 AS card_no,   'rev-line4' AS c, 778899 AS n4 FROM DUAL WHERE 20261211 = 20261211
+Connection ID (thread ID): 12
+Status: NOT_KILLED
+
+The manual page at https://dev.mysql.com/doc/mysql/en/crashing.html contains
+information that should help you find out what is causing the crash.

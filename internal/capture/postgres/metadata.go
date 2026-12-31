@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 // Log access, detected rather than configured: whether this process can open the file
@@ -104,6 +106,7 @@ type Metadata struct {
 	LogRotationAge          string
 	LogRotationSize         string
 	LogTimezone             string
+	LcMessages              string
 	LogMinMessages          string
 	LogErrorVerbosity       string
 	LogMinErrorStatement    string
@@ -225,6 +228,7 @@ type MetadataCollector struct {
 	collect func(ctx context.Context, q RowQuerier, t Target, agentNow time.Time) Metadata
 
 	declaredOnDBHost bool
+	lastKnown        LastKnown
 	afterCollect     func(Metadata)
 
 	collected Metadata
@@ -234,9 +238,12 @@ type MetadataCollector struct {
 // yes; a measured verdict stands.
 func (m *MetadataCollector) DeclareOnDBHost(declared bool) { m.declaredOnDBHost = declared }
 
-// AfterCollect runs once the server block is written, while the window is still
-// open, so the caller can act on host_artifacts at its opening edge. It runs on
-// the window's goroutine and must return promptly.
+// SetLastKnown records what the M3 cycles last read: the same-host answer, used where
+// this run's check reaches none, and the log, written where the connection was refused.
+func (m *MetadataCollector) SetLastKnown(k LastKnown) { m.lastKnown = k }
+
+// AfterCollect runs once host_artifacts is decided inside the window: after the server
+// block, or after a refused dial where host data is captured. It must return promptly.
 func (m *MetadataCollector) AfterCollect(fn func(Metadata)) { m.afterCollect = fn }
 
 // NewMetadata seeds the collector's pre-connection state, which Collected() returns if the
@@ -249,21 +256,10 @@ func NewMetadata(t Target, yc360Version string, agentNow time.Time, explainMode 
 		agentNow:     agentNow,
 	}
 
-	m.collected = Metadata{
+	m.collected = withTarget(Metadata{
 		AgentTS:            agentNow,
 		AgentTSAtClockRead: agentNow,
 		YC360Version:       yc360Version,
-		TargetID:           t.id(),
-		TargetHost:         t.Host,
-		TargetPort:         t.Port,
-		TargetDatabase:     t.Database,
-		TargetUsername:     t.Username,
-		TargetSSLMode:      t.TLS.SSLMode(),
-
-		TargetTLSEnabled:    strconv.FormatBool(!t.TLS.Disabled),
-		TargetTLSVerify:     strconv.FormatBool(t.TLS.SSLMode() == "verify-full"),
-		TargetTLSCAFile:     t.TLS.caFileText(),
-		TargetTLSServerName: t.TLS.ServerName,
 
 		ExplainMode: explainModeText(explainMode),
 
@@ -279,7 +275,24 @@ func NewMetadata(t Target, yc360Version string, agentNow time.Time, explainMode 
 		AgentOnDBHost:       OnDBHostUnknown,
 		AgentOnDBHostReason: hostReasonNoConnection,
 		HostArtifacts:       HostArtifactsSkipped,
-	}
+	}, t)
+
+	return m
+}
+
+// withTarget returns m with the configured target's fields set from t.
+func withTarget(m Metadata, t Target) Metadata {
+	m.TargetID = t.id()
+	m.TargetHost = t.Host
+	m.TargetPort = t.Port
+	m.TargetDatabase = t.Database
+	m.TargetUsername = t.Username
+	m.TargetSSLMode = t.TLS.SSLMode()
+
+	m.TargetTLSEnabled = strconv.FormatBool(!t.TLS.Disabled)
+	m.TargetTLSVerify = strconv.FormatBool(t.TLS.SSLMode() == "verify-full")
+	m.TargetTLSCAFile = t.TLS.caFileText()
+	m.TargetTLSServerName = t.TLS.ServerName
 
 	return m
 }
@@ -358,12 +371,31 @@ func (m *MetadataCollector) Sample(ctx context.Context, q RowQuerier, w io.Write
 	return err
 }
 
+// WriteUnconnected writes, in place of the server block, the log's location and the
+// host decision as far as they are known without the server, then runs AfterCollect's function.
+func (m *MetadataCollector) WriteUnconnected(w io.Writer, s SampleContext) error {
+	collectKnownLog(&m.collected, m.lastKnown)
+	collected := m.ResolveHostDecision()
+
+	err := writeMetadataBlock(w, "pg_metadata_agent", []headerField{
+		{"db", s.Database},
+		{"dbid", s.Engine.DBID},
+	}, agentBlockFields(collected), s.At)
+
+	// After the block, so a failed write cannot also lose the host capture.
+	if collected.HostArtifacts == HostArtifactsCaptured && m.afterCollect != nil {
+		m.afterCollect(collected)
+	}
+
+	return err
+}
+
 func (m *MetadataCollector) Collected() Metadata { return m.collected }
 
-// ResolveHostDecision applies the declaration and settles host_artifacts. Sample
-// calls it so the rows it writes are resolved; the caller calls it again for a run
-// that never reached the server. Idempotent.
+// ResolveHostDecision applies the M3 cycles' last answer and the declaration, and settles
+// host_artifacts. Idempotent: Sample calls it, and the caller again after the window.
 func (m *MetadataCollector) ResolveHostDecision() Metadata {
+	applyCarriedAnswer(&m.collected, m.lastKnown.SameHost)
 	m.collected.DeclarationContradicted = applyOnDBHostDeclaration(&m.collected, m.declaredOnDBHost)
 	m.collected.HostArtifacts = hostArtifactsDecision(m.collected)
 
@@ -401,25 +433,14 @@ const metadataScope = "cluster"
 // Collect runs the four statements and resolves the capture mode; never errors, since each probe
 // records its own failure. Split along the privilege boundary, so one missing grant costs one section.
 func Collect(ctx context.Context, q RowQuerier, t Target, agentNow time.Time) Metadata {
-	m := Metadata{
-		AgentTS:        agentNow,
-		TargetID:       t.id(),
-		TargetHost:     t.Host,
-		TargetPort:     t.Port,
-		TargetDatabase: t.Database,
-		TargetUsername: t.Username,
-		TargetSSLMode:  t.TLS.SSLMode(),
-
-		TargetTLSEnabled:    strconv.FormatBool(!t.TLS.Disabled),
-		TargetTLSVerify:     strconv.FormatBool(t.TLS.SSLMode() == "verify-full"),
-		TargetTLSCAFile:     t.TLS.caFileText(),
-		TargetTLSServerName: t.TLS.ServerName,
+	m := withTarget(Metadata{
+		AgentTS: agentNow,
 
 		// collectLogLocation overwrites these on any completed path; an early return can't look
 		// like a determined fact.
 		LogAccess:       LogAccessUnknown,
 		LogAccessReason: reasonSettingsUnread,
-	}
+	}, t)
 
 	collectServerFacts(ctx, q, &m, t.Password)
 
@@ -428,7 +449,7 @@ func Collect(ctx context.Context, q RowQuerier, t Target, agentNow time.Time) Me
 
 	// Runs after both: the same-host check reads the backend PID and client endpoint from
 	// the server facts, and log_access is one of its evidence inputs.
-	collectSameHost(&m, t)
+	collectSameHost(ctx, &m, t, newProcessInspector(m.UpdateProcessTitle))
 
 	collectReplication(ctx, q, &m, t.Password)
 
@@ -533,6 +554,38 @@ func collectLogLocation(ctx context.Context, q Querier, m *Metadata, password st
 	source := resolveLogSource(ctx, q, logSettingsFromMetadata(m),
 		func(err error) string { return errorText(err, password) })
 
+	recordLogSource(m, source)
+}
+
+// collectKnownLog records the log from what the M3 cycles last read: their tail's file
+// where this process can read it, else what the routes that need no server find.
+func collectKnownLog(m *Metadata, k LastKnown) {
+	settings := k.logSettings
+
+	m.LogTimezone = settings.logTimezone
+	m.LcMessages = settings.lcMessages
+
+	if !settings.read {
+		return
+	}
+
+	m.LoggingCollector = settings.loggingCollector
+	m.LogDestination = settings.logDestination
+	m.LogDirectory = settings.logDirectory
+	m.LogFilename = settings.logFilename
+	m.LogLinePrefix = settings.logLinePrefix
+	m.DataDirectory = settings.dataDirectory
+
+	source := k.logFile
+	if source.path == "" || !isReadable(source.path) {
+		source = resolveLogSource(context.Background(), nil, settings, nil)
+	}
+
+	recordLogSource(m, source)
+}
+
+// recordLogSource records where the log was found, and whether this process can read it.
+func recordLogSource(m *Metadata, source logSource) {
 	m.LogAccess = source.logAccess()
 	m.LogAccessReason = source.logAccessReason()
 	m.LogResolvedBy = source.resolvedBy
@@ -630,9 +683,5 @@ func errorText(err error, password string) string {
 
 	msg := singleLine(err.Error())
 
-	if password != "" {
-		msg = strings.ReplaceAll(msg, password, "<redacted>")
-	}
-
-	return msg
+	return dbcore.RedactPassword(msg, password)
 }

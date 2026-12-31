@@ -47,13 +47,13 @@ func (fr *fakeReceiver) dtCodes() []string {
 	return out
 }
 
-func newHookCaptureContext(t *testing.T, fh *fakeHook) *NodeCaptureContext {
+func newHookSession(t *testing.T, fh *fakeHook) *NodeHookSession {
 	t.Helper()
 	client, err := NewNodeHookClient(fh.dir, fh.pid)
 	if err != nil {
 		t.Fatalf("NewNodeHookClient: %v", err)
 	}
-	return &NodeCaptureContext{PID: fh.pid, RuntimeDir: fh.dir, Mode: NodeCaptureModeHook, Client: client}
+	return &NodeHookSession{PID: fh.pid, RuntimeDir: fh.dir, Mode: NodeCaptureModeHook, Client: client}
 }
 
 func deadPid(t *testing.T) int {
@@ -77,7 +77,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fr := newFakeReceiver(t)
 
 		dir := t.TempDir()
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
+		task := &NodeProcessOverview{Pid: os.Getpid(), Session: newHookSession(t, fh)}
 		task.SetEndpoint(fr.endpoint())
 
 		res, err := task.Run(CaptureContext{Dir: dir})
@@ -107,7 +107,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh.overviewInvalidUntil.Store(99) // invalid on every attempt
 
 		dir := t.TempDir()
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
+		task := &NodeProcessOverview{Pid: os.Getpid(), Session: newHookSession(t, fh)}
 
 		res, _ := task.Run(CaptureContext{Dir: dir})
 		if res.Ok {
@@ -128,7 +128,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		dead := deadPid(t)
 
 		dir := t.TempDir()
-		task := &NodeProcessOverview{Pid: dead, Ctx: newHookCaptureContext(t, fh)}
+		task := &NodeProcessOverview{Pid: dead, Session: newHookSession(t, fh)}
 
 		// Run()'s top guard rejects an already-dead PID before the loop, so to
 		// exercise the loop's mid-capture death branch we call runHook directly
@@ -152,7 +152,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fr := newFakeReceiver(t)
 
 		dir := t.TempDir()
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
+		task := &NodeProcessOverview{Pid: os.Getpid(), Session: newHookSession(t, fh)}
 		task.SetEndpoint(fr.endpoint())
 
 		res, err := task.Run(CaptureContext{Dir: dir})
@@ -175,7 +175,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		fh.overviewRPCErrorUntil.Store(99) // RPC fails on every attempt, process stays alive
 
 		dir := t.TempDir()
-		task := &NodeProcessOverview{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
+		task := &NodeProcessOverview{Pid: os.Getpid(), Session: newHookSession(t, fh)}
 
 		res, _ := task.Run(CaptureContext{Dir: dir})
 		if res.Ok {
@@ -196,7 +196,7 @@ func TestNodeProcessOverviewRetryLoop(t *testing.T) {
 		dead := deadPid(t)
 
 		dir := t.TempDir()
-		task := &NodeProcessOverview{Pid: dead, Ctx: newHookCaptureContext(t, fh)}
+		task := &NodeProcessOverview{Pid: dead, Session: newHookSession(t, fh)}
 
 		outPath := filepath.Join(dir, NodeProcessOverviewFileName)
 		res, _ := task.runHook(outPath)
@@ -220,7 +220,7 @@ func TestNodeUnhandledRejectionsPopulated(t *testing.T) {
 	fr := newFakeReceiver(t)
 	outDir := t.TempDir()
 
-	task := &NodeUnhandledRejections{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
+	task := &NodeUnhandledRejections{Pid: os.Getpid(), Session: newHookSession(t, fh)}
 	task.SetEndpoint(fr.endpoint())
 
 	res, err := task.Run(CaptureContext{Dir: outDir})
@@ -278,7 +278,7 @@ func TestNodeHeapProfileUploadsProfile(t *testing.T) {
 	t.Cleanup(func() { config.GlobalConfig = saved })
 	config.GlobalConfig.NodejsDiagnosticWindow = config.Duration(7 * time.Second)
 
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Session: newHookSession(t, fh)}
 	task.SetEndpoint(fr.endpoint())
 
 	res, err := task.Run(CaptureContext{Dir: outDir})
@@ -325,10 +325,10 @@ func TestNodeHeapProfileOldHookIsReportedAsSkip(t *testing.T) {
 	fh := startFakeHook(t, 44002, "tok")
 	fh.heapProfileUnsupported.Store(true)
 	fr := newFakeReceiver(t)
-	ctx := newHookCaptureContext(t, fh)
+	ctx := newHookSession(t, fh)
 	ctx.Hook = &NodePingResult{HookVersion: "0.8.0"}
 
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: ctx}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Session: ctx}
 	task.SetEndpoint(fr.endpoint())
 
 	res, err := task.Run(CaptureContext{Dir: t.TempDir()})
@@ -374,7 +374,7 @@ func TestNodeHeapProfileHookRefusalIsNotRetried(t *testing.T) {
 	fr := newFakeReceiver(t)
 	outDir := t.TempDir()
 
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: newHookCaptureContext(t, fh)}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Session: newHookSession(t, fh)}
 	task.SetEndpoint(fr.endpoint())
 
 	res, err := task.Run(CaptureContext{Dir: outDir})
@@ -402,7 +402,7 @@ func TestNodeHeapProfileHookRefusalIsNotRetried(t *testing.T) {
 func TestNodeGCDumpGCDurationClamp(t *testing.T) {
 	fh := startFakeHook(t, 43001, "tok")
 	fh.gcNoSleep.Store(true)
-	ctx := newHookCaptureContext(t, fh)
+	ctx := newHookSession(t, fh)
 
 	saved := config.GlobalConfig
 	t.Cleanup(func() { config.GlobalConfig = saved })
@@ -427,7 +427,7 @@ func TestNodeGCDumpGCDurationClamp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config.GlobalConfig.NodejsGCCaptureDuration = config.Duration(tc.cfg)
 			gcOut := filepath.Join(t.TempDir(), NodeGCLogFileName)
-			g := &NodeGC{Pid: os.Getpid(), Ctx: ctx}
+			g := &NodeGC{Pid: os.Getpid(), Session: ctx}
 			g.captureViaDumpGC(stdoutPath, gcOut)
 			if got := fh.gcRecordedDurationMs.Load(); got != tc.wantMs {
 				t.Errorf("dumpGC durationMs = %d, want %d", got, tc.wantMs)

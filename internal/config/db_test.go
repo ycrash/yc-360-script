@@ -30,17 +30,17 @@ func TestDBBlockShapes(t *testing.T) {
 			name: "a single target written without the list",
 			doc: "version: \"1\"\noptions:\n  db:\n    engine: postgres\n    host: db-prod-01.internal\n" +
 				"    username: ycrash_monitor\n",
-			wantErr: "db: (line 4) is a list of targets - write the target as its one entry, " + firstEntryHint,
+			wantErr: "db: (line 4) holds one target written as keys, but db: is a list - write it as its one entry, " + firstEntryHint,
 		},
 		{
 			name:    "a scalar",
 			doc:     "version: \"1\"\noptions:\n  db: db-prod-01.internal\n",
-			wantErr: "db: (line 3) is a list of targets - write the target as its one entry, " + firstEntryHint,
+			wantErr: "db: (line 3) holds a text value, but db: is a list - write the target as its one entry, " + firstEntryHint,
 		},
 		{
 			name:    "an entry that is not a mapping",
 			doc:     "version: \"1\"\noptions:\n  db:\n    - db-prod-01.internal\n",
-			wantErr: "db: (line 4) holds a !!str, not a target - write its one entry as keys, " + firstEntryHint,
+			wantErr: "db: (line 4) holds a text value, not a target - write its one entry as keys, " + firstEntryHint,
 		},
 		{
 			name: "two targets of different engines",
@@ -123,12 +123,12 @@ func TestDBEngineIsRequiredAndKnown(t *testing.T) {
 		{
 			name:    "an engine this agent does not capture",
 			engine:  "      engine: oracle\n",
-			wantErr: `db.engine "oracle" (line 6) is not an engine this agent captures - it captures postgres and mysql`,
+			wantErr: `db.engine "oracle" (line 6) is not an engine this agent captures - it captures postgres and mysql - write engine: postgres or engine: mysql`,
 		},
 		{
 			name:    "another name for an engine it does",
 			engine:  "      engine: postgresql\n",
-			wantErr: `db.engine "postgresql" (line 6) is not an engine this agent captures - it captures postgres and mysql`,
+			wantErr: `db.engine "postgresql" (line 6) is not an engine this agent captures - write engine: postgres`,
 		},
 	}
 
@@ -211,12 +211,47 @@ options:
 		assert.ErrorContains(t, err, "db.tls.verifyServerCertifcate (line 5) is not a key tls: takes")
 	})
 
-	t.Run("a value the decoder cannot read names its line", func(t *testing.T) {
-		_, err := decodeConfigText("options:\n  db:\n    - id: a\n      engine: postgres\n      port: five\n")
+	t.Run("a value of the wrong kind names its key, its line and what to write", func(t *testing.T) {
+		tests := []struct{ name, key, want string }{
+			{"a word for a port", "port: five", `db.port (line 5) must be a whole number, found "five"`},
+			{"a list for a port", "port:\n        - 1", `db.port (line 5) must be a whole number, found a list`},
+			{"a fraction for a port", "port: 54.5", `db.port (line 5) must be a whole number, found 54.5`},
+			{"a word for a duration", "captureDuration: soon", `db.captureDuration (line 5) must be a length of time such as 2m, 30s or 1h30m, found "soon"`},
+			{"a number for a duration", "frequency: 30", `db.frequency (line 5) must be a length of time such as 2m, 30s or 1h30m, found 30`},
+			{"a word for true or false", "agentOnDbHost: maybe", `db.agentOnDbHost (line 5) must be true or false, found "maybe"`},
+			{"a block for text", "host:\n        name: db", `db.host (line 5) must be text, found a block of keys`},
+			{"false for the tls block", "tls: false", `db.tls (line 5) must be a block of keys (enabled, verifyServerCertificate, caFile, serverName), found false`},
+			{"a word inside the tls block", "tls:\n        enabled: sure", `db.tls.enabled (line 6) must be true or false, found "sure"`},
+			{"a list for the engine", "engine: [postgres]", ""},
+		}
 
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "decode config file path db.yaml failed")
-		assert.Contains(t, err.Error(), "line 5: cannot unmarshal !!str `five` into int")
+		for _, tt := range tests {
+			if tt.want == "" {
+				continue
+			}
+
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := decodeConfigText("options:\n  db:\n    - id: a\n      engine: postgres\n      " + tt.key + "\n")
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.want)
+				assert.NotContains(t, err.Error(), "!!", "no YAML tag in a refusal")
+				assert.NotContains(t, err.Error(), "config.", "no Go type in a refusal")
+			})
+		}
+	})
+
+	t.Run("a value the decoder reads is not refused", func(t *testing.T) {
+		c, err := decodeConfigText("options:\n  db:\n    - id: 42\n      engine: postgres\n      port: 5432.0\n" +
+			"      agentOnDbHost: yes\n      frequency: 1m\n      database: 2024\n      password: 12345\n" +
+			"      tls:\n        enabled: false\n")
+
+		require.NoError(t, err)
+		assert.Equal(t, 5432, c.Postgres.Port)
+		assert.True(t, c.Postgres.AgentOnDBHost)
+		assert.Equal(t, "42", c.Postgres.ID, "a number in a text key is read as its text")
+		assert.Equal(t, "2024", c.Postgres.Database, "a number in a text key is read as its text")
+		assert.Equal(t, "12345", c.Postgres.Password, "a number in a text key is read as its text")
 	})
 }
 

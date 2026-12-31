@@ -274,3 +274,33 @@ func TestReplicaErrorsKeepTheirDiagnosticsAndLoseTheirValues(t *testing.T) {
 		})
 	}
 }
+
+func TestMatrixSamplerOnAReplica(t *testing.T) {
+	replica, _ := requireReplica(t)
+
+	sampler := NewSampler(matrixTarget(replicaServer, matrixRoles[1]), SamplerOptions{Interval: time.Minute})
+	t.Cleanup(sampler.Monitor.Close)
+
+	running := blockOf(t, sampleMatrix(t, sampler), "replica_status")
+
+	assert.Contains(t, running.line, "status=OK rows=1 truncated=false scope=cluster replication_covered=async ts=")
+	assert.Equal(t, []map[string]string{{
+		"Channel_Name": "", "Seconds_Behind_Source": "0", "Replica_IO_Running": "Yes", "Replica_SQL_Running": "Yes",
+		"Last_IO_Errno": "0", "Last_SQL_Errno": "0",
+	}}, running.rows())
+
+	_, err := replica.Exec("STOP REPLICA SQL_THREAD")
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		_, err := replica.Exec("START REPLICA SQL_THREAD")
+		require.NoError(t, err)
+		waitForReplica(t, replica, caughtUp)
+	})
+
+	stopped := blockOf(t, sampleMatrix(t, sampler), "replica_status").rows()
+
+	require.Len(t, stopped, 1)
+	assert.Equal(t, "No", stopped[0]["Replica_SQL_Running"], "a stopped applier is sent as it is")
+	assert.Empty(t, stopped[0]["Seconds_Behind_Source"], "NULL: no lag is known")
+}

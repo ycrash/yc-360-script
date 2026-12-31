@@ -205,7 +205,7 @@ func TestParseFlagsRefusesADatabaseWrittenOutsideOptionsDB(t *testing.T) {
 			name:  "a databases: list at the top level",
 			doc:   "version: \"1\"\ndatabases:\n  - engine: postgres\n    host: 127.0.0.1\noptions:\n  m3Frequency: 1m\n",
 			want:  ": databases (line 2) is not a key the configuration file takes",
-			write: "write the database under options: as db:, a list of one target starting with - id:",
+			write: "write the database under options: as db:, a list of one target: - id: <a name for this target>, then engine: postgres or mysql and its other keys beside it",
 		},
 		{
 			name:  "a databases: list under options",
@@ -229,19 +229,19 @@ func TestParseFlagsRefusesADatabaseWrittenOutsideOptionsDB(t *testing.T) {
 			name:  "a postgres: block under options",
 			doc:   "version: \"1\"\noptions:\n  postgres:\n    - id: orders\n      host: db\n",
 			want:  "options.postgres (line 3) is not a key the configuration file takes",
-			write: "write the target under options: as db:, with engine: postgres beside its other keys",
+			write: "write the target under options: as db:, a list of one target: - id: <a name for this target>, then engine: postgres and its other keys beside it",
 		},
 		{
 			name:  "a mysql: block under options",
 			doc:   "version: \"1\"\noptions:\n  mysql:\n    - id: orders\n      host: db\n",
 			want:  "options.mysql (line 3) is not a key the configuration file takes",
-			write: "write the target under options: as db:, with engine: mysql beside its other keys",
+			write: "write the target under options: as db:, a list of one target: - id: <a name for this target>, then engine: mysql and its other keys beside it",
 		},
 		{
 			name:  "a postgres: block at the top level",
 			doc:   "version: \"1\"\noptions:\n  k: test-key\npostgres:\n  host: db-prod-01.internal\n",
 			want:  ": postgres (line 4) is not a key the configuration file takes",
-			write: "with engine: postgres",
+			write: "then engine: postgres and its other keys beside it",
 		},
 		{
 			name: "a db: block at the top level",

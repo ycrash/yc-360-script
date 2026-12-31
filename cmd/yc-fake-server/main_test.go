@@ -35,9 +35,9 @@ const (
 
 // lineKeys are the keys after time, level and msg, in order, for each kind of line.
 var lineKeys = map[string][]string{
-	"listening":      {"addr", "out", "tls", "api_key"},
+	"listening":      {"addr", "out", "tls", "api_key", "target_id"},
 	"reply set":      {"path", "status", "delay", "drop", "auth_status"},
-	"fin actions":    {"call", "actions", "repeats"},
+	"fin actions":    {"call", "actions", "timestamps", "repeats"},
 	"request":        {"method", "path", "dt", "status", "bytes", "duration", "auth", "file", "reply"},
 	"request detail": {"path", "query", "header"},
 	"violation":      {"rule", "path", "dt", "detail"},
@@ -393,10 +393,12 @@ func TestTheValuesOfTheLines(t *testing.T) {
 	assert.Equal(t, f.out, byLine(0)["out"])
 	assert.Equal(t, "false", byLine(0)["tls"])
 	assert.Equal(t, "<masked>", byLine(0)["api_key"], "a key given with -api-key may be a real one")
+	assert.Equal(t, "", byLine(0)["target_id"])
 
 	assert.Equal(t, map[string]string{"time": byLine(1)["time"], "level": "INFO", "msg": "reply set", "path": "/yc-fin",
 		"status": "500", "delay": "0s", "drop": "false", "auth_status": "401"}, byLine(1))
 	assert.Equal(t, "", byLine(2)["actions"])
+	assert.Equal(t, "", byLine(2)["timestamps"])
 	assert.Equal(t, "false", byLine(2)["repeats"])
 	assert.Equal(t, "capture db", byLine(3)["actions"])
 	assert.Equal(t, "true", byLine(3)["repeats"])
@@ -547,6 +549,62 @@ func exerciseNames(f *fake) {
 	f.get("/yc-attendance", "type=startup&de=10.0.0.1&ts="+runTS)
 }
 
+func TestFinTimestamps(t *testing.T) {
+	f := startFake(t, nil,
+		"-fin-actions", "capture 4711,capture-db orders-primary", "-fin-timestamps", "2026-11-16T09-12-00,2026-11-16T09-12-01",
+		"-fin-actions", "capture 4711,capture-db orders-primary", "-fin-timestamps", " , 2026-11-16T09-12-01",
+		"-fin-actions", "capture-db orders-primary", "-fin-timestamps", "",
+		"-fin-actions", "")
+
+	for range 4 {
+		f.post("/m3-fin", "de=10.0.0.1&ts="+runTS+"&timezoneID=VVRD&cpuCount=8", "")
+	}
+
+	require.Equal(t, 0, f.stop())
+
+	var startup, replies []string
+
+	for _, line := range f.lines() {
+		switch line.values["msg"] {
+		case "fin actions":
+			startup = append(startup, line.values["timestamps"])
+		case "request":
+			replies = append(replies, line.values["reply"])
+		}
+	}
+
+	assert.Equal(t, []string{"2026-11-16T09-12-00,2026-11-16T09-12-01", ",2026-11-16T09-12-01", "", ""}, startup)
+	assert.Equal(t, []string{
+		`{"actions":["capture 4711","capture-db orders-primary"],"timestamps":["2026-11-16T09-12-00","2026-11-16T09-12-01"]}`,
+		`{"actions":["capture 4711","capture-db orders-primary"],"timestamps":["","2026-11-16T09-12-01"]}`,
+		`{"actions":["capture-db orders-primary"]}`,
+		`{"actions":[]}`,
+	}, replies, "-fin-timestamps goes with the -fin-actions in the same position, an empty item in its place")
+}
+
+func TestTargetID(t *testing.T) {
+	f := startFake(t, nil, "-target-id", "orders-primary")
+
+	m3 := "de=10.0.0.1&ts=" + runTS + "&timezoneID=VVRD"
+	f.post("/m3-receiver", m3+"&dt=pgM3&target_id=orders-primary", "sample")
+	f.post("/m3-receiver", m3+"&dt=top", "top")
+	f.post("/m3-fin", m3+"&cpuCount=8", "")
+	require.Equal(t, 0, f.stop())
+
+	lines := f.lines()
+	assert.Equal(t, "orders-primary", lines[0].values["target_id"], "the listening line names the database")
+
+	var violations []string
+
+	for _, line := range lines {
+		if line.values["msg"] == "violation" {
+			violations = append(violations, line.values["path"]+" "+line.values["rule"]+": "+line.values["detail"])
+		}
+	}
+
+	assert.Equal(t, []string{"/m3-fin target-id: missing target_id"}, violations)
+}
+
 func TestCustomParams(t *testing.T) {
 	f := startFake(t, nil, "-custom-params", "tp=pidstat")
 
@@ -611,6 +669,9 @@ func TestFlagErrors(t *testing.T) {
 		{[]string{"-drop", "yc-fin,report"}, `"report" is not an endpoint`},
 		{[]string{"-log-format", "xml"}, `-log-format "xml": want text or json`},
 		{[]string{"-log-level", "trace"}, `-log-level "trace": want debug, info, warn or error`},
+		{[]string{"-fin-timestamps", "2026-11-16T09-12-00"},
+			"1 -fin-timestamps for 0 -fin-actions: each goes with the -fin-actions in the same position"},
+		{[]string{"-fin-actions", "capture-db a", "-fin-timestamps", "", "-fin-timestamps", ""}, "2 -fin-timestamps for 1 -fin-actions"},
 		{[]string{"-secrets-file", empty}, "holds no secrets"},
 		{[]string{"-secrets-file", empty + ".missing"}, "-secrets-file: "},
 		{[]string{"stray"}, `unexpected argument "stray"`},
@@ -657,7 +718,7 @@ func TestTheListeningLineShowsTheDefaultKey(t *testing.T) {
 	var out bytes.Buffer
 
 	logStartup(newLogger(&out, "text", slog.LevelInfo), cfg, "127.0.0.1:18099")
-	assert.Contains(t, out.String(), " api_key="+fakeserver.DefaultAPIKey+"\n")
+	assert.Contains(t, out.String(), " api_key="+fakeserver.DefaultAPIKey+" ")
 }
 
 // The agent reads caCertPath again after changing into yc-<ts>/, so the CA's path
@@ -682,8 +743,8 @@ func TestHelp(t *testing.T) {
 	assert.Contains(t, help, "Usage: yc-fake-server [flags]")
 	assert.Contains(t, help, "ycrash-receiver, yc-receiver-heap, yc-fin, m3-receiver, m3-fin, yc-attendance")
 
-	for _, flag := range []string{"addr", "api-key", "fin-actions", "custom-params", "secrets-file", "status", "delay", "drop",
-		"tls", "tls-host", "out", "no-bodies", "log-format", "log-level"} {
+	for _, flag := range []string{"addr", "api-key", "target-id", "fin-actions", "fin-timestamps", "custom-params", "secrets-file",
+		"status", "delay", "drop", "tls", "tls-host", "out", "no-bodies", "log-format", "log-level"} {
 		assert.Regexp(t, `(?m)^  -`+flag+`( |$)`, help, flag)
 	}
 }

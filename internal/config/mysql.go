@@ -51,6 +51,16 @@ func (m *MySQL) Validate() (warnings []string, err error) {
 // ValidateFor normalizes the block in place; onlyCapture raises the captureDuration
 // ceiling to MaxOnlyCaptureDuration. Not idempotent (destructive defaults, one-shot warnings).
 func (m *MySQL) ValidateFor(onlyCapture bool) (warnings []string, err error) {
+	return m.validate(onlyCapture, false)
+}
+
+// ValidateForMonitoring is ValidateFor for a run under -m3, where captureDuration and frequency
+// apply only to the full capture the yCrash server asks for, and -onlyCapture is dropped.
+func (m *MySQL) ValidateForMonitoring() (warnings []string, err error) {
+	return m.validate(false, true)
+}
+
+func (m *MySQL) validate(onlyCapture, monitoring bool) (warnings []string, err error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -69,7 +79,7 @@ func (m *MySQL) ValidateFor(onlyCapture bool) (warnings []string, err error) {
 		m.Port = DefaultMySQLPort
 	}
 
-	windowWarnings, windowErrs := m.validateWindow(dbKey, "my_sessions.txt, my_lock_waits.txt", onlyCapture)
+	windowWarnings, windowErrs := m.validateWindow(dbKey, "my_sessions.txt, my_lock_waits.txt", onlyCapture, monitoring)
 	warnings = append(warnings, windowWarnings...)
 	errs = append(errs, windowErrs...)
 

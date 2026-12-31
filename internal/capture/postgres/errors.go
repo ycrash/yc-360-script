@@ -1,16 +1,11 @@
 package postgres
 
-import (
-	"context"
-	"io"
-)
-
 // Errors copies every entry the server logged at ERROR, FATAL or PANIC during the
 // window, less what pg_deadlocks.txt and pg_timeouts.txt copy, with the values in its
 // statements and the values an entry quotes replaced. The file holds those entries
 // alone, with no header line, so it reads as the server's own log.
 type Errors struct {
-	tail logTail
+	tailCollector
 }
 
 // NewErrors constructs the collector.
@@ -19,7 +14,7 @@ func NewErrors() *Errors {
 	tail.redaction = &logRedaction{}
 	tail.noHeaders = true
 
-	return &Errors{tail: tail}
+	return &Errors{tailCollector{tail: tail}}
 }
 
 func (*Errors) Artifact() Artifact {
@@ -37,14 +32,6 @@ func (*Errors) Artifact() Artifact {
 
 		NoHeaders: true,
 	}
-}
-
-func (e *Errors) Sample(ctx context.Context, q RowQuerier, w io.Writer, s SampleContext) error {
-	return e.tail.sample(ctx, q, w, s)
-}
-
-func (e *Errors) WriteClosing(w io.Writer, s SampleContext) error {
-	return e.tail.writeClosing(w, s)
 }
 
 // Summary is what the tail did across the window, since the file has no header line

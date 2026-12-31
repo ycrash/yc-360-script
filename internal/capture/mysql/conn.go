@@ -112,6 +112,8 @@ const (
 	errAccessDenied     = 1045 // wrong username or password, or host not allowed
 	errUnknownDatabase  = 1049
 	errHostNotAllowed   = 1130 // no account for this host
+	errHostBlocked      = 1129 // max_connect_errors reached; until FLUSH HOSTS
+	errServerShutdown   = 1053
 	errSecureTransport  = 3159 // require_secure_transport
 	errTableAccess      = 1142
 	errColumnAccess     = 1143
@@ -720,6 +722,37 @@ func ConnectErrorText(err error, t Target) string {
 	}
 
 	return errorText(err, t.Password)
+}
+
+// publicKeyDetail is the console's short form of publicKeyAdvice, whose cause and fix
+// the failure's own line already gives.
+const publicKeyDetail = "the server asked for the account's RSA public key, which the agent never requests"
+
+// ConnectDetailText renders a Connect failure for the console: the error as the file
+// would write it, without the token that classifies it, and the public key refusal in
+// short.
+func ConnectDetailText(err error, t Target) string {
+	switch {
+	case errors.Is(err, ErrPublicKeyRetrieval):
+		return publicKeyDetail
+
+	case errors.Is(err, ErrTooManyConnections):
+		err = errors.New(strings.TrimPrefix(err.Error(), ErrTooManyConnections.Error()+": "))
+	}
+
+	return errorText(err, t.Password)
+}
+
+// ConnectMessageText returns connect_message=: the server's own error beside
+// too_many_connections, with its number, since too_many_connections alone cannot say
+// whether the server's limit or the account's was reached. Empty for any other refusal.
+func ConnectMessageText(err error, t Target) string {
+	var serverErr *gomysql.MySQLError
+	if !errors.Is(err, ErrTooManyConnections) || !errors.As(err, &serverErr) {
+		return ""
+	}
+
+	return errorText(serverErr, t.Password)
 }
 
 // errorNumber is the server's error number, or zero.

@@ -79,16 +79,25 @@ func TestPermsBesideTheServer(t *testing.T) {
 	assert.NotContains(t, bufferPool, "'dl'")
 	assert.NotContains(t, bufferPool, "asc dl;")
 
+	sampler := NewSampler(matrixTarget(server, matrixRoles[0]), SamplerOptions{Interval: time.Minute})
+	t.Cleanup(sampler.Monitor.Close)
+
+	cycle := sampleMatrix(t, sampler)
+
 	switch mode {
 	case "shared-pid":
-		assert.Contains(t, metadata, "\nagent_on_db_host,yes\n")
-		assert.Regexp(t, "\nagent_on_db_host_by,("+hostConfirmedByThreadStart+"|"+hostConfirmedByStartTime+")\n", metadata)
-		assert.Contains(t, metadata, "\nhost_artifacts,captured\n")
+		for name, file := range map[string]string{"my_metadata.txt": metadata, M3FileName: cycle} {
+			assert.Contains(t, file, "\nagent_on_db_host,yes\n", name)
+			assert.Regexp(t, "\nagent_on_db_host_by,("+hostConfirmedByThreadStart+"|"+hostConfirmedByStartTime+")\n", file, name)
+			assert.Contains(t, file, "\nhost_artifacts,captured\n", name)
+		}
 
 	case "own-pid":
-		assert.Contains(t, metadata, "\nagent_on_db_host,unknown\n")
-		assert.Contains(t, metadata, "\nagent_on_db_host_reason,"+hostReasonContainer+"\n",
-			"the agent's container hides the processes beside it")
+		for name, file := range map[string]string{"my_metadata.txt": metadata, M3FileName: cycle} {
+			assert.Contains(t, file, "\nagent_on_db_host,unknown\n", name)
+			assert.Contains(t, file, "\nagent_on_db_host_reason,"+hostReasonContainer+"\n",
+				"%s: the agent's container hides the processes beside it", name)
+		}
 
 	default:
 		t.Fatalf("%s=%q: shared-pid or own-pid", permsContainer, mode)

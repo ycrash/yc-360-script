@@ -71,14 +71,14 @@ func exitedPid(t *testing.T) int {
 }
 
 // Steps:
-//  1. Run the NodeHeapProfile task with a Signal Mode capture context.
+//  1. Run the NodeHeapProfile task with a Signal Mode hook session.
 //
 // Expected output:
 //   - The task reports (Ok=false) that Memory Profile is unavailable in Signal
 //     Mode, without an error and without uploading anything.
 func TestNodeHeapProfileUnavailableInSignalMode(t *testing.T) {
 	uploads := newHeapProfileUploads(t)
-	task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: &NodeCaptureContext{Mode: NodeCaptureModeSignal}}
+	task := &NodeHeapProfile{Pid: os.Getpid(), Session: &NodeHookSession{Mode: NodeCaptureModeSignal}}
 	task.SetEndpoint(uploads.URL + "?de=test")
 
 	res, err := task.Run(CaptureContext{Dir: t.TempDir()})
@@ -98,7 +98,7 @@ func TestNodeHeapProfileUnavailableInSignalMode(t *testing.T) {
 }
 
 // Steps (once per case):
-//  1. Run the NodeHeapProfile task with no capture context at all, and with a
+//  1. Run the NodeHeapProfile task with no hook session at all, and with a
 //     Hook Mode context whose hook was not found.
 //
 // Expected output:
@@ -106,15 +106,15 @@ func TestNodeHeapProfileUnavailableInSignalMode(t *testing.T) {
 //     and how to load it. No error, no panic, nothing uploaded, no file
 //     written.
 func TestNodeHeapProfileSkippedWhenHookIsNotLoaded(t *testing.T) {
-	cases := map[string]*NodeCaptureContext{
-		"no capture context":             nil,
+	cases := map[string]*NodeHookSession{
+		"no hook session":                nil,
 		"hook mode, hook not responding": {Mode: NodeCaptureModeHook},
 	}
 	for name, ctx := range cases {
 		t.Run(name, func(t *testing.T) {
 			uploads := newHeapProfileUploads(t)
 			outDir := t.TempDir()
-			task := &NodeHeapProfile{Pid: os.Getpid(), Ctx: ctx}
+			task := &NodeHeapProfile{Pid: os.Getpid(), Session: ctx}
 			task.SetEndpoint(uploads.URL + "?de=test")
 
 			res, err := task.Run(CaptureContext{Dir: outDir})
@@ -147,8 +147,8 @@ func TestNodeHeapProfileSkippedWhenHookIsNotLoaded(t *testing.T) {
 //     making any RPC (the client has no registration, so an RPC would panic).
 func TestNodeHeapProfileProcessGone(t *testing.T) {
 	pid := exitedPid(t)
-	ctx := &NodeCaptureContext{PID: pid, Mode: NodeCaptureModeHook, Client: &NodeHookClient{PID: pid}}
-	task := &NodeHeapProfile{Pid: pid, Ctx: ctx}
+	ctx := &NodeHookSession{PID: pid, Mode: NodeCaptureModeHook, Client: &NodeHookClient{PID: pid}}
+	task := &NodeHeapProfile{Pid: pid, Session: ctx}
 
 	res, err := task.Run(CaptureContext{Dir: t.TempDir()})
 
@@ -204,18 +204,18 @@ func TestHeapProfileMarginOutlastsStopPause(t *testing.T) {
 
 // Steps:
 //  1. Build the "hook too old" message with a known hook version, with an
-//     unknown one, and with no capture context.
+//     unknown one, and with no hook session.
 //
 // Expected output:
 //   - The message always names the PID and the minimum hook version (0.9.0).
 //   - It names the loaded version when known and says "an older version"
 //     otherwise, without panicking on a nil context.
 func TestNodeHeapProfileHookTooOldMessage(t *testing.T) {
-	known := nodeHeapProfileHookTooOldMsg(4242, &NodeCaptureContext{Hook: &NodePingResult{HookVersion: "0.8.0"}})
+	known := nodeHeapProfileHookTooOldMsg(4242, &NodeHookSession{Hook: &NodePingResult{HookVersion: "0.8.0"}})
 	if !strings.Contains(known, "PID 4242") || !strings.Contains(known, "(version 0.8.0)") || !strings.Contains(known, "0.9.0 or later") {
 		t.Errorf("message with a known version = %q", known)
 	}
-	for name, ctx := range map[string]*NodeCaptureContext{"nil context": nil, "no ping result": {}} {
+	for name, ctx := range map[string]*NodeHookSession{"nil session": nil, "no ping result": {}} {
 		msg := nodeHeapProfileHookTooOldMsg(4242, ctx)
 		if !strings.Contains(msg, "(an older version)") || !strings.Contains(msg, "0.9.0 or later") {
 			t.Errorf("%s: message = %q", name, msg)
@@ -234,7 +234,7 @@ func TestNodeHeapProfileHookTooOldMessage(t *testing.T) {
 // Steps:
 //  1. Start `node --require <hook>` running a script that keeps ~8 KB arrays
 //     alive in a function named retainRow, with a private runtime directory.
-//  2. Resolve the capture context the way on-demand capture does
+//  2. Resolve the hook session the way on-demand capture does
 //     (ResolveNodeCapture: registration file, token, ping).
 //  3. Run NodeHeapProfile with a 2-second window and a fake yCrash receiver.
 //
@@ -319,7 +319,7 @@ setInterval(keepAllocating, 20);
 
 	uploads := newHeapProfileUploads(t)
 	outDir := t.TempDir()
-	task := &NodeHeapProfile{Pid: pid, Ctx: ctx}
+	task := &NodeHeapProfile{Pid: pid, Session: ctx}
 	task.SetEndpoint(uploads.URL + "?de=test")
 
 	res, err := task.Run(CaptureContext{Dir: outDir})

@@ -485,7 +485,7 @@ func TestDeadlocksRedactionKeepsTheLockWaitsAndTheStatementsLessTheirValues(t *t
 			want := tt.replaced.Replace(tt.event)
 			require.NotEqual(t, tt.event, want)
 
-			got, redacted := redaction.event([]byte(tt.event), tt.format)
+			got, redacted := redaction.endedEvent([]byte(tt.event), tt.format, endWhole)
 
 			assert.Equal(t, want, string(got),
 				"the processes, locks, transactions, relation, tuple and SQL stay; the values go")
@@ -511,7 +511,7 @@ func TestDeadlocksRedactionHidesATranslatedReport(t *testing.T) {
 	_, matched := matchBody(logFormatCSV, deadlockMatch, translated)
 	require.Equal(t, 1, matched, "csvlog takes a translated report by its code")
 
-	got, redacted := NewDeadlocks().tail.redaction.event([]byte(translated), logFormatCSV)
+	got, redacted := NewDeadlocks().tail.redaction.endedEvent([]byte(translated), logFormatCSV, endWhole)
 
 	assert.Equal(t, strings.NewReplacer(german, "<redacted>",
 		`"UPDATE yc_dl SET v=2 WHERE id=2;",,,`, `"UPDATE yc_dl SET v=<redacted> WHERE id=<redacted>;",,,`).

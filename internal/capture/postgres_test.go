@@ -173,6 +173,15 @@ func TestPostgresDataTypeConstant(t *testing.T) {
 		assert.NotContains(t, seen, dt, "%s and %s share a dt", name, seen[dt])
 		seen[dt] = name
 	}
+
+	assert.Equal(t, "pgM3", PostgresM3DataType)
+	assert.NotContains(t, taken, PostgresM3DataType)
+	assert.NotContains(t, seen, PostgresM3DataType, "the M3 sample shares its dt with no file of the full capture")
+
+	assert.Equal(t, "pgLogHistory", pgDTLogHistory)
+	assert.NotContains(t, taken, pgDTLogHistory)
+	assert.NotContains(t, seen, pgDTLogHistory, "the log history shares its dt with no other file")
+	assert.NotEqual(t, PostgresM3DataType, pgDTLogHistory)
 }
 
 func TestPostgresBundleFileNames(t *testing.T) {
@@ -194,6 +203,7 @@ func TestPostgresBundleFileNames(t *testing.T) {
 	assert.Equal(t, "pg_catalog_map.txt", PostgresCatalogMapFileName)
 	assert.Equal(t, "pg_memory.txt", PostgresMemoryFileName)
 	assert.Equal(t, "pg_errors.txt", PostgresErrorsFileName)
+	assert.Equal(t, "pg_log_history.txt", PostgresLogHistoryFileName)
 
 	seen := map[string]bool{}
 	for _, name := range postgresArtifactFiles {
@@ -269,6 +279,9 @@ func TestPostgresSampledDataTypeGate(t *testing.T) {
 	assert.Equal(t, pgDTErrors, pgSampledDataType(postgres.NewErrors().Artifact()),
 		"and pg_errors.txt, under a dt of its own rather than as an application log")
 
+	assert.Equal(t, pgDTLogHistory, pgSampledDataType(logHistoryArtifact()),
+		"and pg_log_history.txt, which only a capture-db writes")
+
 	assert.Empty(t, pgSampledDataType(postgres.Artifact{Name: "pg_future"}),
 		"and an artifact with no dt at all is still refused rather than guessed at - the "+
 			"rule a future artifact lands under until its value exists")
@@ -336,6 +349,48 @@ func TestPostgresMemoryFileNameMatchesTheArtifact(t *testing.T) {
 
 func TestPostgresErrorsFileNameMatchesTheArtifact(t *testing.T) {
 	assert.Equal(t, PostgresErrorsFileName, postgres.NewErrors().Artifact().FileName)
+}
+
+// logHistoryArtifact is pg_log_history.txt's artifact, which only WithLogHistory adds.
+func logHistoryArtifact() postgres.Artifact {
+	return postgres.WithLogHistory(nil, time.Now())[0].Artifact()
+}
+
+func TestPostgresLogHistoryFileNameMatchesTheArtifact(t *testing.T) {
+	assert.Equal(t, PostgresLogHistoryFileName, logHistoryArtifact().FileName)
+}
+
+func TestPostgresCaptureWritesTheLogHistoryOnlyForAnIncident(t *testing.T) {
+	chdirToCaptureDir(t)
+
+	srv := fakeserver.Start(t, fakeserver.Options{Secrets: []string{pgTestPassword}})
+	useFakeServer(t, srv)
+
+	task := &PostgresCapture{Target: withWindow(t, time.Second), Incident: time.Now().Add(-time.Minute)}
+	task.SetEndpoint(srv.URLFor(fakeserver.Receiver))
+
+	result, err := task.Run(CaptureContext{})
+	require.NoError(t, err)
+
+	uploads := srv.Requests()
+	require.Len(t, uploads, len(postgresArtifactFiles), "every file of the capture but the empty pg_errors.txt, and the history")
+
+	var history string
+
+	for _, upload := range uploads {
+		if upload.DT == pgDTLogHistory {
+			body, err := upload.Body()
+			require.NoError(t, err)
+
+			history = string(body)
+		}
+	}
+
+	assert.Contains(t, history, "source=pg_log_history")
+	assert.Contains(t, history, "status=connect_failed", "a refused connection is recorded as in every file")
+	assert.FileExists(t, PostgresLogHistoryFileName)
+	assert.Contains(t, result.Msg, PostgresLogHistoryFileName+" written")
+	assert.Empty(t, srv.Violations())
 }
 
 func TestPostgresSlowQueriesReachesTheClosingTick(t *testing.T) {
@@ -504,8 +559,7 @@ func TestPostgresResultMessage(t *testing.T) {
 				LogAccess:    postgres.LogAccessUnknown,
 				ConnectError: "failed to connect to `host=127.0.0.1`: connection refused",
 			},
-			want: "pg_metadata.txt written; postgres connect failed: " +
-				"failed to connect to `host=127.0.0.1`: connection refused",
+			want: "pg_metadata.txt written; the connection failed (see the error above)",
 		},
 		{
 
@@ -514,7 +568,7 @@ func TestPostgresResultMessage(t *testing.T) {
 				LogAccess:    postgres.LogAccessUnknown,
 				ConnectError: "too_many_connections",
 			},
-			want: "pg_metadata.txt written; postgres connect failed: too_many_connections",
+			want: "pg_metadata.txt written; the connection failed (see the error above)",
 		},
 		{
 
@@ -638,28 +692,30 @@ func TestPostgresCaptureRunUnreachableTarget(t *testing.T) {
 	assert.Contains(t, result.Msg, PostgresBloatFileName+" written (0/2 samples)",
 		"the whole-table reads at the expensive speed, at least 5m")
 	assert.Contains(t, result.Msg, PostgresCapacityFileName+" written (0/2 samples)")
-	assert.Contains(t, result.Msg, PostgresIndexUsageFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresIndexUsageFileName+" written (0/2 samples); the connection failed",
 		"the eleventh artifact takes the cadence too, and reports the refusal like the rest")
-	assert.Contains(t, result.Msg, PostgresTablespacesFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresTablespacesFileName+" written (0/2 samples); the connection failed",
 		"and the twelfth")
-	assert.Contains(t, result.Msg, PostgresCheckpointLogFileName+" written (0/12 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresCheckpointLogFileName+" written (0/12 samples); the connection failed",
 		"and the third log tail, on its siblings' 10s poll rather than the cadence")
-	assert.Contains(t, result.Msg, PostgresXIDAgeFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresXIDAgeFileName+" written (0/2 samples); the connection failed",
 		"and pg_xid_age.txt, on the cadence")
-	assert.Contains(t, result.Msg, PostgresNonDefaultSettingsFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresNonDefaultSettingsFileName+" written (0/2 samples); the connection failed",
 		"and pg_nondefault_settings.txt")
-	assert.Contains(t, result.Msg, PostgresCatalogMapFileName+" written (0/1 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresCatalogMapFileName+" written (0/1 samples); the connection failed",
 		"and pg_catalog_map.txt, read once")
-	assert.Contains(t, result.Msg, PostgresMemoryFileName+" written (0/2 samples); postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresMemoryFileName+" written (0/2 samples); the connection failed",
 		"and pg_memory.txt, on the cadence")
-	assert.Equal(t, len(postgresArtifactsAwaitingDT), strings.Count(result.Msg, "; not uploaded: dt value not yet assigned"),
+	assert.Equal(t, len(postgresArtifactsAwaitingDT), strings.Count(result.Msg, "; not uploaded: the yCrash server has no name for this file yet"),
 		"and exactly the held-back ones say why, after the refusal rather than instead of it")
 	assert.Contains(t, result.Msg, PostgresSlowQueriesFileName+" written (0/2 samples)")
 	assert.Contains(t, result.Msg, PostgresExplainFileName+" written (0/2 samples)",
 		"and pg_explain takes the cadence too: every sample walks that tick's statements read")
-	assert.Contains(t, result.Msg, PostgresMetadataFileName+" written; postgres connect failed",
+	assert.Contains(t, result.Msg, PostgresMetadataFileName+" written; the connection failed",
 		"every artifact reports the one refusal, and they report it identically")
-	assert.Contains(t, result.Msg, PostgresErrorsFileName+" written (0/12 samples); postgres connect failed",
+	assert.NotContains(t, result.Msg, "failed to connect",
+		"the driver's error is on the console once, not in every file's line")
+	assert.Contains(t, result.Msg, PostgresErrorsFileName+" written (0/12 samples); the connection failed",
 		"and the fourth log tail, on the same 10s poll")
 	assert.Less(t, strings.Index(result.Msg, PostgresCheckpointLogFileName),
 		strings.Index(result.Msg, PostgresErrorsFileName), "after the other three tails")
@@ -797,7 +853,7 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 	}
 
 	assert.NotContains(t, byDT, pgDTErrors, "an empty pg_errors.txt is not sent")
-	assert.Regexp(t, `pg_errors\.txt written \(0/1 samples\); postgres connect failed: [^|;]*; empty file, not uploaded`, result.Msg,
+	assert.Regexp(t, `pg_errors\.txt written \(0/1 samples\); the connection failed \(see the error above\); empty file, not uploaded`, result.Msg,
 		"a tail that never sampled adds nothing to the connection's own failure")
 	assert.Equal(t, 1, strings.Count(result.Msg, "; empty file, not uploaded"), "only pg_errors.txt can be empty")
 
@@ -823,7 +879,7 @@ func TestPostgresCaptureUploadsUnderAssignedDT(t *testing.T) {
 		"every artifact the run writes but the empty pg_errors.txt goes up under a dt of its own, "+
 			"the newest under the values the agent proposed")
 	assert.Equal(t, len(postgresArtifactsAwaitingDT),
-		strings.Count(result.Msg, "; not uploaded: dt value not yet assigned"),
+		strings.Count(result.Msg, "; not uploaded: the yCrash server has no name for this file yet"),
 		"nothing is held back while no artifact lacks a value; the rule stays for one that does")
 
 	assert.True(t, result.Ok,
@@ -858,7 +914,7 @@ func TestPostgresCaptureUploadsAnErrorsFileOnlyWhenItHoldsEntries(t *testing.T) 
 	entry := "2026-12-03 11:13:05.123 UTC [4711] ERROR:  division by zero\n"
 
 	result, err := task.uploadArtifacts([]postgres.ArtifactResult{errorsArtifact(""), errorsArtifact(entry)},
-		postgres.Metadata{}, postgres.TailSummary{Read: true, Entries: 1})
+		postgres.Metadata{}, map[string]string{PostgresErrorsFileName: postgres.TailSummary{Read: true, Entries: 1}.String()})
 	require.NoError(t, err)
 
 	uploads := srv.Requests()
@@ -902,7 +958,7 @@ func TestPostgresCaptureMetadataLineKeepsItsProbeClauses(t *testing.T) {
 	artifact.Err = "too_many_connections"
 
 	assert.Equal(t,
-		PostgresMetadataFileName+" written; postgres connect failed: too_many_connections",
+		PostgresMetadataFileName+" written; the connection failed (see the error above)",
 		postgresArtifactSummary(artifact, postgres.Metadata{LogAccess: postgres.LogAccessUnknown}),
 		"a refusal reaches this line through the window, since the collector never ran")
 
@@ -1206,7 +1262,7 @@ func TestPostgresCaptureMessage(t *testing.T) {
 				Artifact: artifact, Status: postgres.StatusConnectFailed,
 				SamplesExpected: 2, Err: "too_many_connections",
 			},
-			want: "pg_bloat.txt written (0/2 samples); postgres connect failed: too_many_connections",
+			want: "pg_bloat.txt written (0/2 samples); the connection failed (see the error above)",
 		},
 		{
 			name: "partial",
@@ -1242,7 +1298,7 @@ func TestPostgresCaptureMessage(t *testing.T) {
 				Artifact: artifact, Status: postgres.StatusCancelled,
 				SamplesExpected: 2, SamplesWritten: 1,
 			},
-			want: "pg_bloat.txt written (1/2 samples); window cancelled",
+			want: "pg_bloat.txt written (1/2 samples); stopped early: the agent was stopped before the capture window ended",
 		},
 		{
 			name: "deadline exceeded",
@@ -1250,7 +1306,7 @@ func TestPostgresCaptureMessage(t *testing.T) {
 				Artifact: artifact, Status: postgres.StatusDeadlineExceeded,
 				SamplesExpected: 2, SamplesWritten: 1,
 			},
-			want: "pg_bloat.txt written (1/2 samples); window deadline exceeded",
+			want: "pg_bloat.txt written (1/2 samples); cut off at the end of the capture window: a read was still running past it",
 		},
 		{
 			name: "connection lost",
@@ -1269,4 +1325,24 @@ func TestPostgresCaptureMessage(t *testing.T) {
 			assert.Equal(t, tt.want, postgresArtifactMessage(tt.result))
 		})
 	}
+}
+
+func TestPostgresCaptureSaysPgExplainHoldsNoPlansWhenExplainIsOff(t *testing.T) {
+	chdirToCaptureDir(t)
+
+	off := withWindow(t, 2*time.Minute)
+
+	result, err := (&PostgresCapture{Target: off}).Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.Contains(t, result.Msg, PostgresExplainFileName+" written (0/2 samples); the connection failed (see the error above); explain is off, so it holds no plans (set explain: logged or explain: all")
+	assert.Equal(t, 1, strings.Count(result.Msg, "explain is off"), "only pg_explain.txt says it")
+
+	on := withWindow(t, 2*time.Minute)
+	on.Explain = "logged"
+
+	result, err = (&PostgresCapture{Target: on}).Run(CaptureContext{})
+	require.NoError(t, err)
+
+	assert.NotContains(t, result.Msg, "explain is off", "a run that asked for plans says nothing of the kind")
 }

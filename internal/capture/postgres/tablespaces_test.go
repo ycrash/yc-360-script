@@ -300,8 +300,7 @@ func TestTablespacesIdentifiersWithSeparatorsRoundTrip(t *testing.T) {
 		"the line break is flattened to a space; the comma and quotes survive CSV quoting")
 }
 
-// The shared reader behind pg_metadata.txt's location block and the M3 poll's
-// disk reading.
+// The reader behind pg_metadata.txt's location block.
 
 type fakeTablespaceReader struct {
 	*fakeWindowConn

@@ -24,7 +24,7 @@ steps() {
 checks() {
     check_exit "the agent exits 0" 0
     check_contains "pg_metadata.txt records the refused connection" "status=connect_failed" "$(agent_file pg_metadata.txt)"
-    check_contains "and the console says so" "postgres connect failed" "$AGENT_DIR/agent.log"
+    check_contains "and the console says so" "the connection failed (see the error above)" "$AGENT_DIR/agent.log"
     check_contains "pg_metadata.txt is uploaded" "status=connect_failed" "$(received_file pgMeta)"
     check_fake_clean
 }

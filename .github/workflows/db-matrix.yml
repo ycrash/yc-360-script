@@ -1,7 +1,7 @@
 name: Database matrix
 
 # The PostgreSQL and MySQL capture suites behind the pgintegration and
-# mysqlintegration build tags. Each needs Docker and five database servers, so
+# mysqlintegration build tags. Each needs Docker and six database servers, so
 # neither is part of `go test ./...`, and each runs as its own job on a plain
 # runner: a job that runs inside a container has no Docker socket. A suite
 # takes about a quarter of an hour, so they run only when the database code or
@@ -45,7 +45,7 @@ concurrency:
 
 jobs:
   postgres:
-    name: PostgreSQL 14-18
+    name: PostgreSQL 14-19
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -62,7 +62,7 @@ jobs:
       # both sides, so the agent can open the path pg_current_logfile() returns.
       - name: Prepare log directories
         run: |
-          mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18}
+          mkdir -p /tmp/yc-pglogs/pg{14,15,16,17,18,19}
           chmod 777 /tmp/yc-pglogs/pg*
 
       - name: Start servers
@@ -73,16 +73,42 @@ jobs:
       - name: Run the matrix
         run: go test -tags pgintegration -timeout 30m -buildvcs=false -count=1 ./internal/capture/postgres/...
 
+      # Only inside the database's container does the agent share the server's
+      # process table, the one place the same-host checks answer yes: the package's
+      # test binary, which needs no cgo, is copied into pg17 and run there.
+      - name: Run the same-host checks inside pg17
+        run: |
+          CGO_ENABLED=0 GOOS=linux go test -tags pgintegration -buildvcs=false -c -o "$RUNNER_TEMP/yc-pgtest" ./internal/capture/postgres/
+          docker compose -f compose.pg.yaml cp "$RUNNER_TEMP/yc-pgtest" pg17:/tmp/yc-pgtest
+          docker compose -f compose.pg.yaml exec -T -w /tmp -e YC_PG_SAME_HOST=127.0.0.1:5432 pg17 \
+            /tmp/yc-pgtest -test.run '^TestSameHostSampler' -test.v -test.timeout 5m
+
+      # A streaming standby of pg17, for the reads a server in recovery answers.
+      # Started after the suite, which counts every connection to its servers.
+      - name: Start pg17's standby
+        run: |
+          docker compose -f compose.pg.yaml exec -T pg17 psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE yc_replicator WITH REPLICATION LOGIN PASSWORD 'yc-replicator-pw'"
+          docker compose -f compose.pg.yaml exec -T pg17 sh -c \
+            'echo "host replication yc_replicator all scram-sha-256" >> "$PGDATA/pg_hba.conf"'
+          docker compose -f compose.pg.yaml exec -T pg17 psql -U postgres -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()'
+          docker compose -f compose.pg.yaml --profile replica up -d --wait pg17-replica
+
+      - name: Run the standby checks
+        env:
+          YC_PG_STANDBY_PORT: '15427'
+        run: go test -tags pgintegration -timeout 10m -buildvcs=false -count=1 -run '^TestMatrixSamplerOnAStandby$' ./internal/capture/postgres/
+
       - name: Server logs on failure
         if: failure()
-        run: docker compose -f compose.pg.yaml logs --tail 200
+        run: docker compose -f compose.pg.yaml --profile replica logs --tail 200
 
       - name: Stop servers
         if: always()
-        run: docker compose -f compose.pg.yaml down -v
+        run: docker compose -f compose.pg.yaml --profile replica down -v
 
   mysql:
-    name: MySQL 8.0-9 and Percona 8.4
+    name: MySQL 8.0-26 and Percona 8.4
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -100,18 +126,31 @@ jobs:
       - name: Prepare log directories and the test certificate
         run: scripts/mysql-matrix-setup.sh
 
-      # The default services only. The replica, mariadb, galera, pxc and perms
-      # profiles are opt-in, and their tests skip when their servers are down.
+      # The default services only. The replica, tz, mariadb, galera, pxc and
+      # perms profiles are opt-in, and their tests skip when their servers are
+      # down.
       - name: Start servers
         run: docker compose -f compose.mysql.yaml up -d --wait
 
       - name: Run the matrix
         run: go test -tags mysqlintegration -timeout 30m -buildvcs=false -count=1 ./internal/capture/mysql/...
 
+      # my84's replica, and my84 with its system time zone outside UTC, for the
+      # reads only they answer. Started after the suite, as the PostgreSQL job
+      # starts its standby.
+      - name: Start my84's replica and the server outside UTC
+        run: docker compose -f compose.mysql.yaml --profile replica --profile tz up -d --wait my84-replica my84-tz
+
+      - name: Run the replica and time zone checks
+        run: >-
+          go test -tags mysqlintegration -timeout 10m -buildvcs=false -count=1
+          -run '^(TestReplica.*|TestMatrixSamplerOnAReplica|TestMatrixSamplerAgesTransactionsOnAServerOutsideUTC)$'
+          ./internal/capture/mysql/
+
       - name: Server logs on failure
         if: failure()
-        run: docker compose -f compose.mysql.yaml logs --tail 200
+        run: docker compose -f compose.mysql.yaml --profile replica --profile tz logs --tail 200
 
       - name: Stop servers
         if: always()
-        run: docker compose -f compose.mysql.yaml down -v
+        run: docker compose -f compose.mysql.yaml --profile replica --profile tz down -v

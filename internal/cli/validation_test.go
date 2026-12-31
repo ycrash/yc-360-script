@@ -320,6 +320,29 @@ func TestValidate(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("edScript relative to the starting directory", func(t *testing.T) {
+		currentDir, err := os.Getwd()
+		require.NoError(t, err)
+
+		for script, want := range map[string]string{
+			"./ed.sh":                          filepath.Join(currentDir, "ed.sh"),
+			"scripts/ed.sh":                    filepath.Join(currentDir, "scripts", "ed.sh"),
+			filepath.Join(currentDir, "ed.sh"): filepath.Join(currentDir, "ed.sh"),
+			"collect-ed-data":                  "collect-ed-data",
+		} {
+			config.GlobalConfig = config.Config{
+				Options: config.Options{
+					OnlyCapture:  true,
+					JavaHomePath: "/usr/lib/jvm/java-11",
+					EdScript:     script,
+				},
+			}
+
+			require.NoError(t, validate())
+			assert.Equal(t, want, config.GlobalConfig.EdScript, "the -edScript %q is run as", script)
+		}
+	})
+
 	t.Run("valid configuration", func(t *testing.T) {
 		config.GlobalConfig = config.Config{
 			Options: config.Options{

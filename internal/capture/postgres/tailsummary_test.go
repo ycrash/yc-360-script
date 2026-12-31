@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"yc-agent/internal/capture/dbcore"
 )
 
 func TestTailSummaryText(t *testing.T) {
@@ -23,7 +25,16 @@ func TestTailSummaryText(t *testing.T) {
 			TailSummary{UnreadSamples: 12, NotRead: reasonUnreadable, NotReadPath: "/var/lib/postgresql/data/log/postgresql.log"},
 			"log file not read (cannot open /var/lib/postgresql/data/log/postgresql.log)",
 		},
-		{"no path found", TailSummary{UnreadSamples: 2, NotRead: reasonUnresolved}, "log file not read (log file not found)"},
+		{
+			"no file where the settings point",
+			TailSummary{UnreadSamples: 2, NotRead: reasonUnresolved},
+			"log file not read (no log file where the settings point)",
+		},
+		{
+			"settings the role may not see",
+			TailSummary{UnreadSamples: 2, NotRead: reasonUnresolved, SettingsHidden: true},
+			"log file not read (this role cannot see where the log is)",
+		},
 		{"no log file written", TailSummary{UnreadSamples: 2, NotRead: reasonCollectorOff}, "log file not read (logging_collector is off)"},
 		{
 			"read in some samples only",
@@ -43,6 +54,65 @@ func TestTailSummaryText(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.summary.String())
+		})
+	}
+}
+
+func TestTailSummaryLogState(t *testing.T) {
+	_, sampled := TailSummary{}.LogState()
+	assert.False(t, sampled, "a tail that never sampled")
+
+	state, sampled := TailSummary{Read: true, UnreadSamples: 3, NotRead: reasonUnreadable}.LogState()
+	assert.True(t, sampled)
+	assert.Equal(t, dbcore.LogState{Read: true}, state, "read in some samples")
+
+	unread := logSource{reason: reasonUnresolved, settingsHidden: true}.unreadState()
+
+	state, sampled = TailSummary{UnreadSamples: 3, NotRead: reasonUnresolved, unread: unread}.LogState()
+	assert.True(t, sampled)
+	assert.Equal(t, unread, state)
+}
+
+func TestUnreadStateSaysWhyAndWhatWouldLetTheLogBeRead(t *testing.T) {
+	const path = "/var/lib/postgresql/data/log/postgresql.log"
+
+	for _, tc := range []struct {
+		name                    string
+		reason                  string
+		settingsHidden, missing bool
+		why, fix                string
+	}{
+		{
+			name: "a file the agent may not open", reason: reasonUnreadable,
+			why: "the agent cannot open " + path,
+			fix: "Run the agent as the postgres OS user, or let its account read the log: a log_directory " +
+				"outside the data directory, log_file_mode = 0640, and the account in the postgres group.",
+		},
+		{
+			name: "a file not on this machine", reason: reasonUnreadable, missing: true,
+			why: path + " does not exist on this machine",
+			fix: "Run the agent on the database's machine to read the log.",
+		},
+		{
+			name: "no log file written", reason: reasonCollectorOff,
+			why: "logging_collector is off, so PostgreSQL writes no log file the agent can find",
+			fix: "Set logging_collector = on and restart PostgreSQL.",
+		},
+		{
+			name: "settings the role may not see", reason: reasonUnresolved, settingsHidden: true,
+			why: "this role cannot see where the server log is",
+			fix: "Grant the role pg_monitor, or pg_read_all_settings, so that it may read data_directory and log_directory.",
+		},
+		{
+			name: "no file where the settings point", reason: reasonUnresolved,
+			why: "no log file was found where the server's settings point",
+		},
+		{name: "settings not read", reason: reasonSettingsUnread, why: "the server's log settings could not be read"},
+		{name: "no reason", why: "the server log could not be found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := logSource{reason: tc.reason, path: path, settingsHidden: tc.settingsHidden, missing: tc.missing}
+			assert.Equal(t, dbcore.LogState{Path: path, Why: tc.why, Fix: tc.fix}, source.unreadState())
 		})
 	}
 }

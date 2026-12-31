@@ -1,0 +1,6 @@
+# capture_id=3b9d2f64-7c1e-4a58-9f02-6d8e1c4b7a90 target_id=orders-primary engine=postgres engine_version=170004 v=1 format=text db=orders_db dbid=16401
+# sample_id=2 source=log_error_lines start_ts=2026-11-16T09:13:00.016Z end_ts=2026-11-16T09:13:00.018Z duration_ms=2 status=OK rows=4 truncated=false scope=cluster log_format=csvlog log_path=/var/lib/postgresql/17/main/log/postgresql-2026-08-15_100224.csv log_resolved_by=current_logfiles log_access=direct from_offset=0 to_offset=1902 matched=4 monitoring_user_lines=1 lines_dropped=0 redacted=2 bytes=547 ts=2026-11-16T09:13:00.000Z
+2026-11-16 09:12:41.204 UTC,ERROR,22P02,"invalid input syntax for type integer: ""<redacted>""","app_rw","orders_db","order-service","client backend"
+2026-11-16 09:12:41.204 UTC,FATAL,28P01,"password authentication failed for user ""app_rw""","app_rw","orders_db","order-service","client backend"
+2026-11-16 09:12:41.204 UTC,ERROR,22P02,"malformed array literal: ""<redacted>""","app_rw","orders_db","order-service","client backend"
+2026-11-16 09:12:41.204 UTC,ERROR,40P01,"deadlock detected","app_rw","orders_db","order-service","client backend"

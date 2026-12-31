@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"net"
 	"regexp"
 	"sort"
@@ -26,7 +27,7 @@ const (
 	confirmedByPostmasterStart = "postmaster_start_time"
 
 	// confirmedByConfigured is a claim, not a reading.
-	confirmedByConfigured = "configured"
+	confirmedByConfigured = dbcore.OnDBHostByConfigured
 )
 
 // What the gate did, so a bundle with no host files explains itself.
@@ -37,13 +38,14 @@ const (
 
 // Why the verdict is not yes. Mandatory whenever it is not.
 const (
-	hostReasonNoConnection     = "no_connection"
+	hostReasonNoConnection     = dbcore.HostReasonNoConnection
 	hostReasonBackendPIDUnread = "backend_pid_unread"
 	hostReasonContainer        = "container"
 	hostReasonProcRestricted   = "proc_restricted"
 	hostReasonPlatformNoTitles = "platform_no_titles"
 	hostReasonPIDAbsent        = "pid_absent"
 	hostReasonTitleMismatch    = "title_mismatch"
+	hostReasonProbeTimeout     = dbcore.HostReasonProbeTimeout
 )
 
 // Supporting signals. A tunnel or a pooler produces any of them from a machine
@@ -54,6 +56,10 @@ const (
 	evidenceServerAddrMatch = "server_addr_match"
 	evidenceInetServerNull  = "inet_server_null"
 )
+
+// sameHostTimeout bounds the whole check: the process-table reads that run a
+// command can hang, and M3 runs the check every cycle.
+const sameHostTimeout = 10 * time.Second
 
 // postmasterStartTolerance covers truncation on both sides; two readings of one
 // start were measured 1s apart.
@@ -123,32 +129,54 @@ type sameHostResult struct {
 	evidence []string
 }
 
-// processInspector reads the local process table. Linux implements every method;
-// platforms with no readable title implement only parentStartTime.
+// processInspector reads the local process table. Its reads stop when ctx ends,
+// and then report what they would for a process they cannot see.
 type processInspector interface {
 	titlesReadable() bool
 
 	// title returns pid's command line. False means not visible, which has four
 	// causes the caller must tell apart before answering no.
-	title(pid int) (string, bool)
+	title(ctx context.Context, pid int) (string, bool)
 
 	// canSeeForeignProcesses is false under hidepid, where a missing process
 	// means nothing.
-	canSeeForeignProcesses() bool
+	canSeeForeignProcesses(ctx context.Context) bool
 
 	inContainer() bool
 
 	// titleByNamespacedPID finds the host process whose innermost namespaced PID
 	// is pid: PostgreSQL in a container, agent on the host. Linux only.
-	titleByNamespacedPID(pid int) (string, bool)
+	titleByNamespacedPID(ctx context.Context, pid int) (string, bool)
 
-	parentStartTime(pid int) (time.Time, bool)
+	parentStartTime(ctx context.Context, pid int) (time.Time, bool)
 }
 
-// checkSameHost decides. No I/O of its own, so every branch is testable with a
+// checkSameHost decides within sameHostTimeout. A check that does not finish by
+// then, or before ctx ends, is unknown with probe_timeout, whatever it reached.
+func checkSameHost(ctx context.Context, f sameHostFacts, sys processInspector) sameHostResult {
+	ctx, cancel := context.WithTimeout(ctx, sameHostTimeout)
+	defer cancel()
+
+	// Run apart, so a read that cannot stop, such as a /proc file of a process
+	// that holds its memory lock, does not keep the caller past the limit.
+	decided := make(chan sameHostResult, 1)
+	go func() { decided <- decideSameHost(ctx, f, sys) }()
+
+	select {
+	case out := <-decided:
+		if ctx.Err() == nil {
+			return out
+		}
+	case <-ctx.Done():
+	}
+
+	return sameHostResult{verdict: OnDBHostUnknown, reason: hostReasonProbeTimeout, evidence: collectEvidence(f)}
+}
+
+// decideSameHost decides. No I/O of its own, so every branch is testable with a
 // fake inspector. Order matters: a missing process is a no only once the probe
 // has confirmed it can see other users' processes.
-func checkSameHost(f sameHostFacts, sys processInspector) sameHostResult {
+func decideSameHost(ctx context.Context, f sameHostFacts, sys processInspector) sameHostResult {
 	out := sameHostResult{evidence: collectEvidence(f)}
 
 	if f.backendPID == "" {
@@ -164,7 +192,7 @@ func checkSameHost(f sameHostFacts, sys processInspector) sameHostResult {
 
 	// No title to read, so the parent's start time is the only test left.
 	if !sys.titlesReadable() {
-		if startTimeAgrees(f, sys, pid) {
+		if startTimeAgrees(ctx, f, sys, pid) {
 			out.verdict, out.by = OnDBHostYes, confirmedByPostmasterStart
 			return out
 		}
@@ -173,9 +201,9 @@ func checkSameHost(f sameHostFacts, sys processInspector) sameHostResult {
 		return out
 	}
 
-	title, visible := sys.title(pid)
+	title, visible := sys.title(ctx, pid)
 	if !visible {
-		return absentBackend(f, sys, pid, out)
+		return absentBackend(ctx, f, sys, pid, out)
 	}
 
 	if titleMatches(f, title) {
@@ -185,7 +213,7 @@ func checkSameHost(f sameHostFacts, sys processInspector) sameHostResult {
 
 	// Something else holds that PID. With PostgreSQL in a container the host often
 	// does, so match on the number alone would find the wrong process.
-	if title, ok := sys.titleByNamespacedPID(pid); ok && titleMatches(f, title) {
+	if title, ok := sys.titleByNamespacedPID(ctx, pid); ok && titleMatches(f, title) {
 		out.verdict, out.by = OnDBHostYes, confirmedByBackendPIDNSpid
 		return out
 	}
@@ -204,15 +232,17 @@ func checkSameHost(f sameHostFacts, sys processInspector) sameHostResult {
 
 // absentBackend tells apart the four causes of an invisible PID. Only one is a
 // no, and it needs the agent to be able to see other users' processes.
-func absentBackend(f sameHostFacts, sys processInspector, pid int, out sameHostResult) sameHostResult {
+func absentBackend(ctx context.Context, f sameHostFacts, sys processInspector, pid int,
+	out sameHostResult,
+) sameHostResult {
 	// PostgreSQL in a container, agent on the host: the common Docker setup, where
 	// vmstat and dmesg do describe the database's kernel.
-	if title, ok := sys.titleByNamespacedPID(pid); ok && titleMatches(f, title) {
+	if title, ok := sys.titleByNamespacedPID(ctx, pid); ok && titleMatches(f, title) {
 		out.verdict, out.by = OnDBHostYes, confirmedByBackendPIDNSpid
 		return out
 	}
 
-	if !sys.canSeeForeignProcesses() {
+	if !sys.canSeeForeignProcesses(ctx) {
 		out.verdict, out.reason = OnDBHostUnknown, hostReasonProcRestricted
 		return out
 	}
@@ -268,7 +298,7 @@ func sameAddr(a, b string) bool {
 
 // startTimeAgrees compares the backend's parent against pg_postmaster_start_time().
 // The parent is the postmaster, so on one machine both readings share a clock.
-func startTimeAgrees(f sameHostFacts, sys processInspector, pid int) bool {
+func startTimeAgrees(ctx context.Context, f sameHostFacts, sys processInspector, pid int) bool {
 	if f.postmasterStart == "" {
 		return false
 	}
@@ -278,7 +308,7 @@ func startTimeAgrees(f sameHostFacts, sys processInspector, pid int) bool {
 		return false
 	}
 
-	got, ok := sys.parentStartTime(pid)
+	got, ok := sys.parentStartTime(ctx, pid)
 	if !ok {
 		return false
 	}
@@ -338,10 +368,10 @@ func addrIsLocalInterface(addr string) bool {
 	return false
 }
 
-// collectSameHost runs the probe and stores its answer. It sends no statement:
-// every server-side input is already in m. Call it after collectLogLocation,
-// which sets one of the evidence inputs.
-func collectSameHost(m *Metadata, target Target) {
+// collectSameHost runs the same-host check against sys and stores its answer. It
+// sends no statement: every server-side input is already in m. Call it after
+// collectLogLocation, which sets one of the evidence inputs.
+func collectSameHost(ctx context.Context, m *Metadata, target Target, sys processInspector) {
 	facts := sameHostFacts{
 		backendPID:      m.BackendPID,
 		role:            m.CurrentUser,
@@ -354,7 +384,7 @@ func collectSameHost(m *Metadata, target Target) {
 		dialedSocket:    strings.HasPrefix(target.Host, "/"),
 	}
 
-	result := checkSameHost(facts, newProcessInspector(m.UpdateProcessTitle))
+	result := checkSameHost(ctx, facts, sys)
 
 	m.AgentOnDBHost = result.verdict
 	m.AgentOnDBHostBy = result.by
@@ -366,17 +396,39 @@ func collectSameHost(m *Metadata, target Target) {
 	m.HostArtifacts = hostArtifactsDecision(*m)
 }
 
+// applyCarriedAnswer writes the M3 cycles' last yes or no where this run's check reached
+// no answer (no connection, a failed statement, a timeout); a measured unknown is kept.
+func applyCarriedAnswer(m *Metadata, last dbcore.SameHostAnswer) {
+	if !last.Measured() || m.AgentOnDBHost != OnDBHostUnknown {
+		return
+	}
+
+	switch m.AgentOnDBHostReason {
+	case hostReasonNoConnection, hostReasonBackendPIDUnread, hostReasonProbeTimeout:
+	default:
+		return
+	}
+
+	carried := last.Carried()
+
+	m.AgentOnDBHost = carried.OnDBHost
+	m.AgentOnDBHostBy = carried.By
+	m.AgentOnDBHostEvidence = carried.Evidence
+	m.AgentOnDBHostReason = carried.Reason
+}
+
 // applyOnDBHostDeclaration folds postgres.agentOnDbHost into the measured verdict
 // and reports a disagreement. A measurement always wins, so the declaration
 // decides only what the probe left unknown - a database that never answered
-// cannot be asked which machine it runs on.
+// cannot be asked which machine it runs on. A carried answer wins too, and a
+// carried no is no disagreement: this run measured nothing.
 func applyOnDBHostDeclaration(m *Metadata, declared bool) (contradicted bool) {
 	if !declared || m.AgentOnDBHost == OnDBHostYes {
 		return false
 	}
 
 	if m.AgentOnDBHost == OnDBHostNo {
-		return true
+		return m.AgentOnDBHostBy != dbcore.OnDBHostByCarried
 	}
 
 	m.AgentOnDBHost = OnDBHostYes
@@ -396,44 +448,51 @@ func hostArtifactsDecision(m Metadata) string {
 	return HostArtifactsSkipped
 }
 
-// HostCaptureHint maps a skip reason to the deployment change that would lift it,
-// or to a plain statement where nothing can. Support reads the agent log first.
-func HostCaptureHint(reason string) string {
+// HostReasonWords says in words why host data is not sent, with the step that would
+// let it be where there is one; for a measured yes, how the check matched the database.
+func HostReasonWords(reason string) dbcore.HostReason {
 	switch reason {
+	case confirmedByBackendPID:
+		return dbcore.HostReason{Why: "found the database process serving the agent's connection"}
+
+	case confirmedByBackendPIDNSpid:
+		return dbcore.HostReason{Why: "found the database process serving the agent's connection, in the database's container"}
+
+	case confirmedByPostmasterStart:
+		return dbcore.HostReason{Why: "matched the server's start time with a process here"}
+
 	case hostReasonContainer:
-		return "the agent runs in a container and cannot see the database's processes; " +
-			"if they share a kernel, run the agent with --pid=host"
+		return dbcore.HostReason{
+			Why:  "the agent runs in a container and cannot see the database's processes",
+			Step: "If they share a kernel, run the agent with --pid=host.",
+		}
 
 	case hostReasonProcRestricted:
-		return "/proc is mounted with hidepid, so the backend process is invisible to this user; " +
-			"run the agent as the postgres OS user"
+		return dbcore.HostReason{
+			Why:  "/proc is mounted with hidepid, so the backend process is invisible to this user",
+			Step: "Run the agent as the postgres OS user.",
+		}
 
 	case hostReasonPlatformNoTitles:
-		return "this platform publishes no process titles, so confirmation needs the postmaster " +
-			"start time, which this run could not read"
+		return dbcore.HostReason{
+			Why: "this platform publishes no process titles, and the postmaster's start time could not be read",
+		}
 
 	case hostReasonBackendPIDUnread:
-		return "pg_backend_pid() was not read, so there was no process to look for"
+		return dbcore.HostReason{Why: "the backend's process id was not read, so there was no process to look for"}
 
-	case hostReasonNoConnection:
-		return "the agent could not connect to the database to check (see the connection error above); if the " +
-			"database is down and runs on this machine, set agentOnDbHost: true in the db: block to capture host data anyway"
+	case hostReasonProbeTimeout:
+		return dbcore.HostReason{
+			Why: "the check did not finish within " + sameHostTimeout.String() +
+				": reading this machine's process table took too long, or the capture stopped while it ran",
+		}
 
-	case hostReasonPIDAbsent, hostReasonTitleMismatch:
-		return "the database runs on another machine"
+	case hostReasonPIDAbsent:
+		return dbcore.HostReason{Why: "no process of it was found here"}
+
+	case hostReasonTitleMismatch:
+		return dbcore.HostReason{Why: "the process here with the backend's id is not the database's"}
 	}
 
-	return ""
-}
-
-// HostCaptureHintSomeConnected is HostCaptureHint for a run where other
-// connections opened, so the database is up and only the check's own failed.
-func HostCaptureHintSomeConnected(reason string) string {
-	if reason != hostReasonNoConnection {
-		return HostCaptureHint(reason)
-	}
-
-	return "the connection this check runs on failed, though others opened (see the warning above); run the " +
-		"capture again once it can connect, or, if the database runs on this machine, set agentOnDbHost: true " +
-		"in the db: block to capture host data anyway"
+	return dbcore.HostReason{}
 }

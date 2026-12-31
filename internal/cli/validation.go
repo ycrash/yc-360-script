@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"yc-agent/internal/capture"
 	"yc-agent/internal/config"
@@ -16,6 +17,10 @@ import (
 )
 
 var ErrInvalidArgumentCantContinue = errors.New("cli: invalid argument")
+
+// ErrDatabaseConfigRefused stops a run whose db: block, or the file holding it,
+// was refused. The refusal, already logged, says what to fix; the usage text would bury it.
+var ErrDatabaseConfigRefused = errors.New("cli: database configuration refused")
 
 // invalidArgReason is the message of the last fatal argument error. Run
 // prints it again after the usage text, which is long enough to scroll the
@@ -106,7 +111,7 @@ func validate() error {
 		// cleans up to "" and must then get the "not set" warning.
 		if len(config.GlobalConfig.JavaHomePath) > 0 {
 			cleaned, changed := normalizeJavaHome(config.GlobalConfig.JavaHomePath)
-			// Captures chdir into the capture folder, so a relative path must be resolved now.
+			// A relative path names a folder in the directory yc starts in.
 			abs, madeAbs := absJavaHome(cleaned)
 			if changed || madeAbs {
 				logger.Log("Java home path %q adjusted to %q (JDK tools are looked up under <java home>/bin)", config.GlobalConfig.JavaHomePath, abs)
@@ -139,7 +144,14 @@ func validate() error {
 
 	if config.GlobalConfig.DBTargetConfigured() {
 		// Only a database block's config file holds credentials.
-		if err := config.CheckConfigFilePermissions(config.GlobalConfig.ConfigPath); err != nil {
+		if err := config.GlobalConfig.CheckConfigFilePermissions(); err != nil {
+			var access *config.ConfigFileAccessError
+			if errors.As(err, &access) {
+				logger.Error().Msg(access.Msg)
+
+				return ErrDatabaseConfigRefused
+			}
+
 			return invalidArg("%v", err)
 		}
 	}
@@ -148,26 +160,40 @@ func validate() error {
 	localOnly := config.GlobalConfig.OnlyCapture && !config.GlobalConfig.M3
 
 	if pg := config.GlobalConfig.Postgres; pg.IsConfigured() {
-		warnings, err := pg.ValidateFor(localOnly)
+		validate := func() ([]string, error) { return pg.ValidateFor(localOnly) }
+		if config.GlobalConfig.M3 {
+			validate = pg.ValidateForMonitoring
+		}
+
+		warnings, err := validate()
 
 		for _, w := range warnings {
 			logger.Warn().Msg(w)
 		}
 
 		if err != nil {
-			return invalidArg("invalid db configuration: %v", err)
+			logger.Error().Msg(config.DatabaseConfigRefusal(err, config.GlobalConfig.ConfigPath))
+
+			return ErrDatabaseConfigRefused
 		}
 	}
 
 	if my := config.GlobalConfig.MySQL; my.IsConfigured() {
-		warnings, err := my.ValidateFor(localOnly)
+		validate := func() ([]string, error) { return my.ValidateFor(localOnly) }
+		if config.GlobalConfig.M3 {
+			validate = my.ValidateForMonitoring
+		}
+
+		warnings, err := validate()
 
 		for _, w := range warnings {
 			logger.Warn().Msg(w)
 		}
 
 		if err != nil {
-			return invalidArg("invalid db configuration: %v", err)
+			logger.Error().Msg(config.DatabaseConfigRefusal(err, config.GlobalConfig.ConfigPath))
+
+			return ErrDatabaseConfigRefused
 		}
 	}
 
@@ -175,12 +201,21 @@ func validate() error {
 		logger.Warn().Msg("ProcessTokens is passed without M3 mode. See https://docs.ycrash.io/yc-360/launch-modes/m3-mode.html")
 	}
 
-	// A -jfrSettings file is read at capture time, after the capture has
-	// changed into its own folder, so a relative path must be resolved now.
+	// A -jfrSettings file is resolved now, so the console names the file each capture
+	// reads.
 	if s := strings.TrimSpace(config.GlobalConfig.JFRSettings); s != "" && !capture.IsJFRTemplate(s) {
 		if abs, err := filepath.Abs(s); err == nil && abs != config.GlobalConfig.JFRSettings {
 			logger.Log("JFR settings path %q adjusted to %q", config.GlobalConfig.JFRSettings, abs)
 			config.GlobalConfig.JFRSettings = abs
+		}
+	}
+
+	// -edScript runs in the capture's directory, so a path relative to the directory the
+	// agent starts in is made absolute now. A bare name is looked up in PATH.
+	if s := config.GlobalConfig.EdScript; s != "" && !filepath.IsAbs(s) && strings.ContainsAny(s, "/"+string(filepath.Separator)) {
+		if abs, err := filepath.Abs(s); err == nil {
+			logger.Log("Extended data script path %q adjusted to %q", s, abs)
+			config.GlobalConfig.EdScript = abs
 		}
 	}
 
@@ -222,7 +257,7 @@ const m3DocsHint = "See https://docs.ycrash.io/yc-360/launch-modes/m3-mode.html"
 func validateM3() error {
 	// The yCrash server only acts on the PIDs these tokens match, so without
 	// them M3 would upload host data forever and never capture an application.
-	// Database monitoring polls the database block's target instead, and
+	// Database monitoring samples the database block's target instead, and
 	// agent.Run refuses tokens alongside a database block.
 	if len(config.GlobalConfig.ProcessTokens) == 0 && !config.GlobalConfig.DBTargetConfigured() {
 		return invalidArg("M3 mode needs at least one process token to know which application to monitor. Add -processTokens (for example -processTokens java) or processTokens: in the YAML config file. %s", m3DocsHint)
@@ -235,6 +270,13 @@ func validateM3() error {
 	}
 	if blankProcessToken(config.GlobalConfig.ExcludeProcessTokens) {
 		return invalidArg("An excludeTokens entry is empty, which would exclude every process on this machine. Remove it, or give it the text that identifies the processes to skip. %s", m3DocsHint)
+	}
+	if config.GlobalConfig.DBTargetConfigured() && config.GlobalConfig.M3Frequency.Duration() < config.MinDatabaseM3Frequency {
+		return invalidArg("%s is too short an m3Frequency for database monitoring. With a db: target it must be at least %s, and 1m is recommended: set m3Frequency: 1m in the configuration file.", config.GlobalConfig.M3Frequency.Duration(), config.MinDatabaseM3Frequency)
+	}
+	// Each database cycle's requests carry its start to the second, so every start must fall on one.
+	if config.GlobalConfig.DBTargetConfigured() && config.GlobalConfig.M3Frequency.Duration()%time.Second != 0 {
+		return invalidArg("%s is not a whole number of seconds. With a db: target each cycle starts on a whole second, so m3Frequency must be whole seconds: set m3Frequency: 1m in the configuration file.", config.GlobalConfig.M3Frequency.Duration())
 	}
 	if config.GlobalConfig.M3Frequency.Duration() <= 0 {
 		return invalidArg("%s is not a valid m3Frequency. It must be greater than zero, for example -m3Frequency 3m (the default).", config.GlobalConfig.M3Frequency.Duration())

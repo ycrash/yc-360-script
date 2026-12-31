@@ -35,6 +35,14 @@ func (q *fakeQuerier) on(contains string, result fakeResult) *fakeQuerier {
 	return q
 }
 
+// override answers the statements that contain contains with result, ahead of every
+// answer given before.
+func (q *fakeQuerier) override(contains string, result fakeResult) *fakeQuerier {
+	q.results = append([]fakeMatch{{contains, result}}, q.results...)
+
+	return q
+}
+
 func (q *fakeQuerier) Query(_ context.Context, query string) (Rows, error) {
 	q.sent = append(q.sent, query)
 

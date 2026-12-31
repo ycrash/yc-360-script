@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,7 +29,7 @@ func newProcessInspector(updateProcessTitle string) processInspector {
 
 func (linuxInspector) titlesReadable() bool { return true }
 
-func (linuxInspector) title(pid int) (string, bool) {
+func (linuxInspector) title(_ context.Context, pid int) (string, bool) {
 	return readCmdline(filepath.Join(procRoot, strconv.Itoa(pid)))
 }
 
@@ -52,7 +53,7 @@ func readCmdline(dir string) (string, bool) {
 
 // canSeeForeignProcesses tests PID 1, which every /proc has and no unprivileged
 // agent owns. Unreadable under hidepid, where an absent backend proves nothing.
-func (linuxInspector) canSeeForeignProcesses() bool {
+func (linuxInspector) canSeeForeignProcesses(context.Context) bool {
 	_, err := os.ReadFile(filepath.Join(procRoot, "1", "cmdline"))
 
 	return err == nil
@@ -80,14 +81,18 @@ func (linuxInspector) inContainer() bool {
 // pid - PostgreSQL in a container, agent on the host. NSpid lists a PID in every
 // namespace it belongs to, innermost last; no root needed. It returns the title,
 // not a verdict, because the root namespace routinely holds an unrelated process
-// at the same bare number.
-func (linuxInspector) titleByNamespacedPID(pid int) (string, bool) {
+// at the same bare number. The scan stops when ctx ends.
+func (linuxInspector) titleByNamespacedPID(ctx context.Context, pid int) (string, bool) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
 		return "", false
 	}
 
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return "", false
+		}
+
 		if !entry.IsDir() {
 			continue
 		}
@@ -141,7 +146,7 @@ func innermostNSpid(name string) int {
 
 // parentStartTime reads the postmaster's start as btime + starttime/CLK_TCK.
 // Measured 1s off pg_postmaster_start_time(), from truncation on both sides.
-func (linuxInspector) parentStartTime(pid int) (time.Time, bool) {
+func (linuxInspector) parentStartTime(_ context.Context, pid int) (time.Time, bool) {
 	ppid, ok := parentPID(pid)
 	if !ok {
 		return time.Time{}, false

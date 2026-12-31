@@ -430,12 +430,13 @@ func (sq *SlowQueries) writeStatementsBlock(ctx context.Context, q RowQuerier, w
 
 	fields = append(fields, headerField{"redacted", strconv.Itoa(redacted)})
 
-	// Never truncated: the top is the selection, and statements_total= is what it was chosen from.
+	// Truncated when statements_total= counts more statements than the list holds.
 	return sq.writeStatements(w, s, sampleHeader{
-		reads:  reads,
-		status: statusOK,
-		rows:   len(rows),
-		fields: fields,
+		reads:     reads,
+		status:    statusOK,
+		rows:      len(rows),
+		truncated: int64(len(rows)) < total,
+		fields:    fields,
 	}, cells)
 }
 
@@ -685,7 +686,7 @@ func statementCells(rows []statementRow) ([][]string, int, int) {
 	truncated, redacted := 0, 0
 
 	for i, row := range rows {
-		query, cut, n := queryCell(text(row.query))
+		query, cut, n := queryCell(text(row.query), DefaultMaxQueryText)
 		redacted += n
 
 		if cut {

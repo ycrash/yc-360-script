@@ -1,0 +1,69 @@
+2026-12-11T12:35:08.713153Z 0 [System] [MY-015017] [Server] MySQL Server Initialization - start.
+2026-12-11T12:35:08.713829Z 0 [System] [MY-013169] [Server] /usr/sbin/mysqld (mysqld 8.4.13) initializing of server in progress as process 80
+2026-12-11T12:35:08.713830Z 0 [System] [MY-015150] [Server] Server version with update: '8.4.13.0'
+2026-12-11T12:35:08.717098Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:08.848590Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:09.338682Z 6 [Warning] [MY-010453] [Server] root@localhost is created with an empty password ! Please consider switching off the --initialize-insecure option.
+2026-12-11T12:35:10.750467Z 0 [System] [MY-015018] [Server] MySQL Server Initialization - end.
+2026-12-11T12:35:10.778466Z 0 [System] [MY-015015] [Server] MySQL Server - start.
+2026-12-11T12:35:10.942503Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.4.13) starting as process 123
+2026-12-11T12:35:10.942505Z 0 [System] [MY-015150] [Server] Server version with update: '8.4.13.0'
+2026-12-11T12:35:10.951228Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:11.043512Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:11.169095Z 0 [Warning] [MY-010068] [Server] CA certificate ca.pem is self signed.
+2026-12-11T12:35:11.169118Z 0 [System] [MY-013602] [Server] Channel mysql_main configured to support TLS. Encrypted connections are now supported for this channel.
+2026-12-11T12:35:11.170225Z 0 [Warning] [MY-011810] [Server] Insecure configuration for --pid-file: Location '/var/run/mysqld' in the path is accessible to all OS users. Consider choosing a different directory.
+2026-12-11T12:35:11.179000Z 0 [System] [MY-011323] [Server] X Plugin ready for connections. Socket: /var/run/mysqld/mysqlx.sock
+2026-12-11T12:35:11.179065Z 0 [System] [MY-010931] [Server] /usr/sbin/mysqld: ready for connections. Version: '8.4.13'  socket: '/var/run/mysqld/mysqld.sock'  port: 0  MySQL Community Server - GPL.
+2026-12-11T12:35:11.795692Z 10 [System] [MY-013172] [Server] Received SHUTDOWN from user root. Shutting down mysqld (Version: 8.4.13).
+2026-12-11T12:35:12.689804Z 0 [System] [MY-010910] [Server] /usr/sbin/mysqld: Shutdown complete (mysqld 8.4.13)  MySQL Community Server - GPL.
+2026-12-11T12:35:12.689835Z 0 [System] [MY-015016] [Server] MySQL Server - end.
+2026-12-11T12:35:12.813098Z 0 [System] [MY-015015] [Server] MySQL Server - start.
+2026-12-11T12:35:12.979107Z 0 [System] [MY-010116] [Server] /usr/sbin/mysqld (mysqld 8.4.13) starting as process 1
+2026-12-11T12:35:12.979109Z 0 [System] [MY-015150] [Server] Server version with update: '8.4.13.0'
+2026-12-11T12:35:12.981456Z 1 [System] [MY-013576] [InnoDB] InnoDB initialization has started.
+2026-12-11T12:35:13.060784Z 1 [System] [MY-013577] [InnoDB] InnoDB initialization has ended.
+2026-12-11T12:35:13.175755Z 0 [Warning] [MY-010068] [Server] CA certificate ca.pem is self signed.
+2026-12-11T12:35:13.175769Z 0 [System] [MY-013602] [Server] Channel mysql_main configured to support TLS. Encrypted connections are now supported for this channel.
+2026-12-11T12:35:13.176783Z 0 [Warning] [MY-011810] [Server] Insecure configuration for --pid-file: Location '/var/run/mysqld' in the path is accessible to all OS users. Consider choosing a different directory.
+2026-12-11T12:35:13.183022Z 0 [System] [MY-011323] [Server] X Plugin ready for connections. Bind-address: '::' port: 33060, socket: /var/run/mysqld/mysqlx.sock
+2026-12-11T12:35:13.183090Z 0 [System] [MY-010931] [Server] /usr/sbin/mysqld: ready for connections. Version: '8.4.13'  socket: '/var/run/mysqld/mysqld.sock'  port: 3306  MySQL Community Server - GPL.
+2026-12-11T12:35:21Z UTC - mysqld got signal 11 ;
+Signal SIGSEGV (unknown siginfo_t::si_code) at address 0xed
+Most likely, you have hit a bug, but this error can also be caused by malfunctioning hardware.
+BuildID[sha1]=4726643f057e357f9eda31e095cfbde7273e4825
+Thread pointer: 0xffff20035630
+Attempting backtrace. You can use the following information to find out
+where mysqld died. If you see no messages after this, something went
+terribly wrong...
+stack_bottom = ffff743bb560 thread_stack 0x100000
+ #0 0x1649b07 <unknown>
+ #1 0xffff9fdc37cf <unknown>
+ #2 0xffff9ea0fc2c <unknown>
+ #3 0xffff9ea127b7 <unknown>
+ #4 0x11e037f <unknown>
+ #5 0x11df9c7 <unknown>
+ #6 0xc3d1a3 <unknown>
+ #7 0xc3cf2b <unknown>
+ #8 0xc3cc37 <unknown>
+ #9 0xc16ddf <unknown>
+ #10 0xc2ea37 <unknown>
+ #11 0xb9a447 <unknown>
+ #12 0xa7eb8b <unknown>
+ #13 0xc0fe27 <unknown>
+ #14 0xc0c3a3 <unknown>
+ #15 0xc07e3f <unknown>
+ #16 0xbf137f <unknown>
+ #17 0xe441cf <unknown>
+ #18 0xffff9ea13027 <unknown>
+ #19 0xffff9ea7d81b <unknown>
+ #20 0xffffffffffffffff <unknown>
+
+Trying to get some variables.
+Some pointers may be invalid and cause the dump to abort.
+Query (ffff20016c30): SELECT SLEEP(40),        'rev-line2-quoted' AS a,   4532015112830366 AS card_no,   'rev-line4' AS c, 778899 AS n4 FROM DUAL WHERE 20261211 = 20261211
+Connection ID (thread ID): 11
+Status: NOT_KILLED
+
+The manual page at http://dev.mysql.com/doc/mysql/en/crashing.html contains
+information that should help you find out what is causing the crash.

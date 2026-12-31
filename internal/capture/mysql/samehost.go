@@ -1,11 +1,13 @@
 package mysql
 
 import (
+	"context"
 	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/gopsutil/v3/process"
@@ -13,8 +15,8 @@ import (
 	"yc-agent/internal/capture/dbcore"
 )
 
-// Same-host test (spec §1.5 hostMetricsAvailable): a local mysqld/mariadbd whose
-// start matches the server's uptime. Never a false yes.
+// Same-host test: a local mysqld or mariadbd whose start matches the server's own,
+// worked out from the server's clock. Never a false yes.
 
 // Which test produced a yes.
 const (
@@ -38,6 +40,7 @@ const (
 	hostReasonNoServerProcess  = "no_server_process"
 	hostReasonStartMismatch    = "start_time_mismatch"
 	hostReasonForeignProcesses = "foreign_processes_hidden"
+	hostReasonProbeTimeout     = dbcore.HostReasonProbeTimeout
 )
 
 // Supporting signals, recorded but never deciding: a shared mount or tunnel fakes them.
@@ -47,8 +50,104 @@ const (
 	evidenceLogFile = "log_file"
 )
 
-// startTolerance covers Uptime's whole-second resolution.
+// startTolerance covers the whole-second resolution of the server's clock and of
+// Uptime.
 const startTolerance = 2 * time.Second
+
+// sameHostTimeout bounds the whole check: reading the process table can hang, and M3
+// runs the check every cycle.
+const sameHostTimeout = 10 * time.Second
+
+// sameHostFactsSQL reads the server's clock and Uptime, and the paths that support a
+// yes. A user with no grants may read Uptime here, with performance_schema off too.
+const sameHostFactsSQL = `SELECT UNIX_TIMESTAMP(),
+       (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'),
+       @@datadir, @@pid_file, @@socket, @@log_error`
+
+// mariadbSameHostFactsSQL is sameHostFactsSQL for MariaDB, whose
+// performance_schema.global_status has no Uptime row.
+const mariadbSameHostFactsSQL = `SELECT UNIX_TIMESTAMP(),
+       (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = 'Uptime'),
+       @@datadir, @@pid_file, @@socket, @@log_error`
+
+// sameHostRow is the same-host statement's row, and when it ran by the agent's clock.
+type sameHostRow struct {
+	serverClock string
+	uptime      string
+	datadir     string
+	pidFile     string
+	socket      string
+	logError    string
+
+	reads dbcore.Span
+}
+
+// readSameHostRow runs the same-host statement for the server's variant. The row's
+// reads span is set whether or not the statement fails.
+func readSameHostRow(ctx context.Context, q Querier, s SampleContext, variant string) (sameHostRow, error) {
+	query := sameHostFactsSQL
+	if variant == VariantMariaDB {
+		query = mariadbSameHostFactsSQL
+	}
+
+	res, err := read(ctx, q, s, block{query: query})
+	row := sameHostRow{reads: res.reads}
+
+	if err != nil {
+		return row, err
+	}
+
+	if len(res.rows) != 1 || len(res.rows[0]) != 6 {
+		return row, errNoRows
+	}
+
+	values := res.rows[0]
+	row.serverClock, row.uptime, row.datadir = values[0], values[1], values[2]
+	row.pidFile, row.socket, row.logError = values[3], values[4], values[5]
+
+	return row, nil
+}
+
+// facts is what the test compares with this machine's processes.
+func (r sameHostRow) facts() sameHostFacts {
+	logPath, _ := resolveErrorLog(r.logError, r.datadir)
+
+	return sameHostFacts{
+		serverStart: serverStart(r.serverClock, r.uptime),
+		pidFile:     r.pidFile,
+		socket:      r.socket,
+		logPath:     logPath,
+	}
+}
+
+// serverStart is the server's clock less its Uptime, both taken when the server began
+// the statement, so a slow statement does not move it; zero where either is unread.
+func serverStart(clock, uptime string) time.Time {
+	now, err := strconv.ParseInt(clock, 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+
+	seconds, err := strconv.ParseInt(uptime, 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+
+	return time.Unix(now-seconds, 0)
+}
+
+// sameHostFacts is what the same-host test compares with this machine's processes.
+type sameHostFacts struct {
+	// serverStart is when the server started, by its own clock; zero where unread.
+	serverStart time.Time
+
+	pidFile string
+	socket  string
+
+	// logPath is the error log the server names, resolved; empty where it names no
+	// file.
+	logPath string
+}
 
 var serverProcessNames = []string{"mysqld", "mariadbd"}
 
@@ -57,20 +156,39 @@ type serverProcess struct {
 	pid     int32
 	started time.Time
 
+	// ticks is its start in clock ticks since boot, from /proc; zero if unknown.
+	ticks uint64
+
 	// threadsStarted is its earliest non-main thread's start; zero if unknown.
 	threadsStarted time.Time
 }
 
+// sameHostMatch is a measured yes: the server's start by its own clock, and the process it
+// matched, by its pid and its start in ticks since boot. The zero value is no match.
+type sameHostMatch struct {
+	serverStart time.Time
+	pid         int32
+	ticks       uint64
+	by          string
+}
+
+// matches reports whether p is the process m matched and the server still has the start it
+// had. The ticks do not move with the wall clock, as the start /proc gives by the clock does.
+func (m sameHostMatch) matches(p serverProcess, f sameHostFacts) bool {
+	return m.by != "" && m.ticks != 0 && p.pid == m.pid && p.ticks == m.ticks &&
+		startsTogether(f.serverStart, m.serverStart)
+}
+
 // processLister reads the local process table.
 type processLister interface {
-	serverProcesses() (processes []serverProcess, foreignVisible bool, ok bool)
+	serverProcesses(ctx context.Context) (processes []serverProcess, foreignVisible bool, ok bool)
 	inContainer() bool
 }
 
 type localProcesses struct{}
 
-func (localProcesses) serverProcesses() ([]serverProcess, bool, bool) {
-	all, err := process.Processes()
+func (localProcesses) serverProcesses(ctx context.Context) ([]serverProcess, bool, bool) {
+	all, err := process.ProcessesWithContext(ctx)
 	if err != nil {
 		return nil, false, false
 	}
@@ -81,26 +199,32 @@ func (localProcesses) serverProcesses() ([]serverProcess, bool, bool) {
 	self := int32(os.Getpid())
 
 	for _, p := range all {
+		if ctx.Err() != nil {
+			return nil, false, false
+		}
+
 		// Seeing PID 1 means hidepid isn't hiding other users' processes.
 		if p.Pid == 1 && p.Pid != self {
 			foreignVisible = true
 		}
 
-		name, err := p.Name()
+		name, err := p.NameWithContext(ctx)
 		if err != nil || !isServerProcessName(name) {
 			continue
 		}
 
-		created, err := p.CreateTime()
+		created, err := p.CreateTimeWithContext(ctx)
 		if err != nil {
 			continue
 		}
 
 		started := time.UnixMilli(created)
+		ticks, _ := startTicks(filepath.Join("/proc", strconv.Itoa(int(p.Pid)), "stat"))
 
 		found = append(found, serverProcess{
 			pid:            p.Pid,
 			started:        started,
+			ticks:          ticks,
 			threadsStarted: firstThreadStart("/proc", p.Pid, started),
 		})
 	}
@@ -129,75 +253,139 @@ func isServerProcessName(name string) bool {
 	return false
 }
 
-// collectSameHost decides agent_on_db_host from the server's uptime and local processes.
-func collectSameHost(m *Metadata, inspect processLister, now time.Time) {
+// sameHostChecker runs one same-host check at a time, so a process read that never
+// returns holds one goroutine, not one more each cycle.
+type sameHostChecker struct {
+	// inspect is the process table to check; nil is this machine's.
+	inspect processLister
+
+	running atomic.Bool
+
+	// matched is the last yes a check measured, which later checks find again without
+	// comparing times; nil before one.
+	matched atomic.Pointer[sameHostMatch]
+}
+
+// lastMatch returns the last yes a check measured; the zero value before one.
+func (c *sameHostChecker) lastMatch() sameHostMatch {
+	if m := c.matched.Load(); m != nil {
+		return *m
+	}
+
+	return sameHostMatch{}
+}
+
+// remember records m for later checks, unless it is no match.
+func (c *sameHostChecker) remember(m sameHostMatch) {
+	if m.by != "" {
+		c.matched.Store(&m)
+	}
+}
+
+// check decides within sameHostTimeout and before ctx ends, else answers probe_timeout,
+// as it does at once while the check before it still runs.
+func (c *sameHostChecker) check(ctx context.Context, f sameHostFacts) dbcore.SameHostAnswer {
+	timedOut := dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: hostReasonProbeTimeout}
+
+	if !c.running.CompareAndSwap(false, true) {
+		return timedOut
+	}
+
+	inspect := c.inspect
 	if inspect == nil {
 		inspect = localProcesses{}
 	}
 
-	m.AgentOnDBHost = dbcore.OnDBHostUnknown
-	m.AgentOnDBHostBy = ""
+	ctx, cancel := context.WithTimeout(ctx, sameHostTimeout)
+	defer cancel()
 
-	uptime, err := strconv.ParseInt(m.UptimeSeconds, 10, 64)
-	if err != nil {
-		m.AgentOnDBHostReason = hostReasonUptimeUnread
+	// In a goroutine of its own, so a read that cannot stop does not keep the caller
+	// past the limit.
+	decided := make(chan dbcore.SameHostAnswer, 1)
+	// Released before the answer is sent, so a check the caller starts next is not refused.
+	go func() {
+		answer, match := decideSameHost(ctx, f, inspect, c.lastMatch())
+		c.remember(match)
+		c.running.Store(false)
+		decided <- answer
+	}()
 
-		return
+	select {
+	case answer := <-decided:
+		return answer
+	case <-ctx.Done():
+		return timedOut
+	}
+}
+
+// decideSameHost compares the server's start with the local server processes', and returns
+// the match behind a yes. No process is a no only where other users' processes can be seen.
+func decideSameHost(ctx context.Context, f sameHostFacts, inspect processLister,
+	before sameHostMatch,
+) (dbcore.SameHostAnswer, sameHostMatch) {
+	unknown := func(reason string) (dbcore.SameHostAnswer, sameHostMatch) {
+		return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostUnknown, Reason: reason}, sameHostMatch{}
 	}
 
-	started := now.Add(-time.Duration(uptime) * time.Second)
+	if f.serverStart.IsZero() {
+		return unknown(hostReasonUptimeUnread)
+	}
 
-	processes, foreignVisible, ok := inspect.serverProcesses()
+	processes, foreignVisible, ok := inspect.serverProcesses(ctx)
 
 	switch {
-	case !ok:
-		m.AgentOnDBHostReason = hostReasonProcessesUnread
+	case ctx.Err() != nil:
+		// A read cut short, or finished too late, says nothing about this machine.
+		return unknown(hostReasonProbeTimeout)
 
-		return
+	case !ok:
+		return unknown(hostReasonProcessesUnread)
 
 	case len(processes) == 0 && inspect.inContainer():
 		// The server may be in a sibling container we can't see.
-		m.AgentOnDBHostReason = hostReasonContainer
-
-		return
+		return unknown(hostReasonContainer)
 
 	case len(processes) == 0 && !foreignVisible:
-		m.AgentOnDBHostReason = hostReasonForeignProcesses
-
-		return
+		return unknown(hostReasonForeignProcesses)
 
 	case len(processes) == 0:
-		m.AgentOnDBHost = dbcore.OnDBHostNo
-		m.AgentOnDBHostReason = hostReasonNoServerProcess
-
-		return
+		return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: hostReasonNoServerProcess}, sameHostMatch{}
 	}
 
 	for _, p := range processes {
-		var by string
-
-		switch {
-		case startsTogether(p.started, started):
-			by = hostConfirmedByStartTime
-
-		case p.started.Before(started) && !p.threadsStarted.IsZero() && startsTogether(p.threadsStarted, started):
-			by = hostConfirmedByThreadStart
-
-		default:
+		by := matchedBy(p, f, before)
+		if by == "" {
 			continue
 		}
 
-		m.AgentOnDBHost = dbcore.OnDBHostYes
-		m.AgentOnDBHostBy = by
-		m.AgentOnDBHostReason = ""
-		m.AgentOnDBHostEvidence = strings.Join(sameHostEvidence(m, p.pid), ",")
+		answer := dbcore.SameHostAnswer{
+			OnDBHost: dbcore.OnDBHostYes,
+			By:       by,
+			Evidence: strings.Join(sameHostEvidence(f, p.pid), ","),
+		}
 
-		return
+		return answer, sameHostMatch{serverStart: f.serverStart, pid: p.pid, ticks: p.ticks, by: by}
 	}
 
 	// A local server, but not the connected one.
-	m.AgentOnDBHost = dbcore.OnDBHostNo
-	m.AgentOnDBHostReason = hostReasonStartMismatch
+	return dbcore.SameHostAnswer{OnDBHost: dbcore.OnDBHostNo, Reason: hostReasonStartMismatch}, sameHostMatch{}
+}
+
+// matchedBy returns the test by which p is the connected server, or "". A process matched
+// before is found by its pid and ticks: its start by the clock moves as the clock is corrected.
+func matchedBy(p serverProcess, f sameHostFacts, before sameHostMatch) string {
+	switch {
+	case before.matches(p, f):
+		return before.by
+
+	case startsTogether(p.started, f.serverStart):
+		return hostConfirmedByStartTime
+
+	case p.started.Before(f.serverStart) && !p.threadsStarted.IsZero() && startsTogether(p.threadsStarted, f.serverStart):
+		return hostConfirmedByThreadStart
+	}
+
+	return ""
 }
 
 func startsTogether(a, b time.Time) bool {
@@ -268,20 +456,66 @@ func startTicks(statFile string) (uint64, bool) {
 }
 
 // sameHostEvidence lists the supporting signals present.
-func sameHostEvidence(m *Metadata, pid int32) []string {
+func sameHostEvidence(f sameHostFacts, pid int32) []string {
 	var evidence []string
 
-	if content, err := os.ReadFile(m.PidFile); err == nil && strings.TrimSpace(string(content)) == strconv.Itoa(int(pid)) {
+	if content, err := os.ReadFile(f.pidFile); err == nil && strings.TrimSpace(string(content)) == strconv.Itoa(int(pid)) {
 		evidence = append(evidence, evidencePidFile)
 	}
 
-	if info, err := os.Stat(m.Socket); err == nil && info.Mode()&os.ModeSocket != 0 {
+	if info, err := os.Stat(f.socket); err == nil && info.Mode()&os.ModeSocket != 0 {
 		evidence = append(evidence, evidenceSocket)
 	}
 
-	if m.LogAccess == LogAccessDirect {
+	if f.logPath != "" && openable(f.logPath) == nil {
 		evidence = append(evidence, evidenceLogFile)
 	}
 
 	return evidence
+}
+
+// HostReasonWords says in words why host data is not sent, with the step that would
+// let it be where there is one; for a measured yes, how the check matched the database.
+func HostReasonWords(reason string) dbcore.HostReason {
+	switch reason {
+	case hostConfirmedByThreadStart:
+		return dbcore.HostReason{Why: "matched the server's start time with a process here"}
+
+	case hostReasonContainer:
+		return dbcore.HostReason{
+			Why:  "the agent runs in a container and cannot see the database's processes",
+			Step: "If they share a kernel, run the agent with --pid=host.",
+		}
+
+	case hostReasonForeignProcesses:
+		return dbcore.HostReason{
+			Why:  "/proc is mounted with hidepid, so other users' processes, the database's among them, are invisible to this user",
+			Step: "Run the agent as the mysql OS user.",
+		}
+
+	case hostReasonProcessesUnread:
+		return dbcore.HostReason{
+			Why:  "this machine's process table could not be read",
+			Step: "Run the agent as a user that can read it.",
+		}
+
+	case hostReasonUptimeUnread:
+		return dbcore.HostReason{
+			Why: "the database's Uptime was not read, so there was no start time to compare with this machine's processes",
+		}
+
+	case hostReasonProbeTimeout:
+		return dbcore.HostReason{
+			Why: "the check did not finish within " + sameHostTimeout.String() + ": reading this machine's " +
+				"process table took too long, or the capture stopped while it ran",
+		}
+
+	case hostReasonNoServerProcess:
+		return dbcore.HostReason{Why: "no process of it was found here"}
+
+	case hostReasonStartMismatch:
+		return dbcore.HostReason{Why: "the server process found here started at a different time than the database"}
+	}
+
+	return dbcore.HostReason{}
 }

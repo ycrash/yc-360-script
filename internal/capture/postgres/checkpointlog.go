@@ -1,21 +1,16 @@
 package postgres
 
-import (
-	"context"
-	"io"
-)
-
 // CheckpointLog copies every checkpoint completion line the server logged during
 // the window, verbatim: the buffers written, the WAL files recycled, and the
 // write, sync and total times. The counters in pg_capacity.txt say how many
 // checkpoints ran; this says what each one cost.
 type CheckpointLog struct {
-	tail logTail
+	tailCollector
 }
 
 // NewCheckpointLog constructs the collector.
 func NewCheckpointLog() *CheckpointLog {
-	return &CheckpointLog{tail: newLogTail("pg_checkpoint_log", checkpointMatch)}
+	return &CheckpointLog{tailCollector{tail: newLogTail("pg_checkpoint_log", checkpointMatch)}}
 }
 
 func (*CheckpointLog) Artifact() Artifact {
@@ -31,14 +26,6 @@ func (*CheckpointLog) Artifact() Artifact {
 
 		SampleBudget: LogDrainBudget,
 	}
-}
-
-func (c *CheckpointLog) Sample(ctx context.Context, q RowQuerier, w io.Writer, s SampleContext) error {
-	return c.tail.sample(ctx, q, w, s)
-}
-
-func (c *CheckpointLog) WriteClosing(w io.Writer, s SampleContext) error {
-	return c.tail.writeClosing(w, s)
 }
 
 // A checkpoint's completion line is LOG severity, and every LOG line carries the

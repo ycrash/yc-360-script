@@ -1096,7 +1096,7 @@ func TestQueryCellReplacesEveryValue(t *testing.T) {
 		{"empty", "", "", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			out, cut, redacted := queryCell(c.in)
+			out, cut, redacted := queryCell(c.in, DefaultMaxQueryText)
 
 			assert.Equal(t, c.out, out)
 			assert.False(t, cut)
@@ -1112,14 +1112,14 @@ func TestQueryCellReplacesEveryValue(t *testing.T) {
 func TestQueryCellRedactsWhatTheCapCutAndKeepsItsMarker(t *testing.T) {
 	query := "ALTER ROLE app PASSWORD '" + strings.Repeat("s", DefaultMaxQueryText) + "'"
 
-	cell, cut, redacted := queryCell(query)
+	cell, cut, redacted := queryCell(query, DefaultMaxQueryText)
 
 	assert.True(t, cut)
 	assert.Equal(t, 1, redacted, "a literal the cap split is still a value")
 	assert.Equal(t, "ALTER ROLE app PASSWORD '<redacted>...", cell,
 		"the cap's marker stays last, so a cut cell still says it was cut")
 
-	cell, _, redacted = queryCell("SELECT 1 /* " + strings.Repeat("s", DefaultMaxQueryText))
+	cell, _, redacted = queryCell("SELECT 1 /* "+strings.Repeat("s", DefaultMaxQueryText), DefaultMaxQueryText)
 	assert.Equal(t, "SELECT <redacted> /*<redacted>...", cell, "and so is a comment")
 	assert.Equal(t, 2, redacted)
 }
@@ -1127,7 +1127,7 @@ func TestQueryCellRedactsWhatTheCapCutAndKeepsItsMarker(t *testing.T) {
 func TestQueryCellLeavesTextWithoutValuesAsCaptured(t *testing.T) {
 	query := `SELECT note FROM orders WHERE note = $1 AND "id 7" IS NULL -- `
 
-	cell, cut, redacted := queryCell(query)
+	cell, cut, redacted := queryCell(query, DefaultMaxQueryText)
 
 	assert.Equal(t, query, cell)
 	assert.False(t, cut)
