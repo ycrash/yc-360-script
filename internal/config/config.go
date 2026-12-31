@@ -129,10 +129,12 @@ type Options struct {
 	NodejsGCCaptureDuration  Duration `yaml:"nodejsGCCaptureDuration" usage:"Node.js on-demand dumpGC window when continuous --trace-gc is not configured (e.g. 30s). Capped at 60s."`
 	NodejsGCLogPath          string   `yaml:"nodejsGCLogPath" usage:"Path to the file the target Node.js process's stdout is redirected to (where --trace-gc writes). Overrides auto-discovery, which has no implementation on Windows; required there for GC log capture to work at all."`
 	NodejsCPUProfileDuration Duration `yaml:"nodejsCPUProfileDuration" usage:"Node.js hook-mode V8 CPU profile window (1s-300s, default 30s)."`
-	NodejsWorkerCPUProfile   bool     `yaml:"nodejsWorkerCPUProfile" usage:"Enable per-worker_threads V8 CPU profiles (dt=nodewcpu). Default false — off in all modes including M3 incident FullCapture; set true to capture."`
+	NodejsCPUProfile         bool     `yaml:"nodejsCPUProfile" usage:"Capture the Node.js main-thread V8 CPU profile. Default true. Turn off with -nodejsCPUProfile=false. Skipped when -minimalTouch is set."`
+	NodejsWorkerCPUProfile   bool     `yaml:"nodejsWorkerCPUProfile" usage:"Enable per-worker_threads V8 CPU profiles (dt=nodewcpu). Default false — off in all modes including M3 incident FullCapture; set true to capture. Skipped when -minimalTouch is set."`
 	NodejsWorkerProfileCount int      `yaml:"nodejsWorkerProfileCount" usage:"Node.js hook-mode: max worker_threads isolates to CPU-profile when -nodejsWorkerCPUProfile is set (1-100, default 10). Hottest workers first."`
 	NodejsDiagnosticWindow   Duration `yaml:"nodejsDiagnosticWindow" usage:"Node.js hook-mode Diagnostic Report capture window (1s-300s, default 30s)."`
-	NodejsMemoryProfile      bool     `yaml:"nodejsMemoryProfile" usage:"Enable the Node.js Memory Profile (dt=nodehp): which functions allocated the memory that is still alive, sampled over -nodejsDiagnosticWindow, without a heap dump. Default false — off in all modes including M3 incident FullCapture. When the window ends V8 runs one full garbage collection on the application's main thread; the pause grows with the live heap (about 0.1s at 80MB, about 1s at 1GB, occasionally several seconds)."`
+	NodejsMemoryProfile      bool     `yaml:"nodejsMemoryProfile" usage:"Capture the Node.js Memory Profile (dt=nodehp): which functions allocated the memory that is still alive, sampled over -nodejsDiagnosticWindow, without a heap dump. Default true. Turn off with -nodejsMemoryProfile=false. Skipped when -minimalTouch is set. When the window ends V8 runs one full garbage collection on the application's main thread; the pause grows with the live heap (about 0.1s at 80MB, about 1s at 1GB, occasionally several seconds)."`
+	NodejsPromiseStacks      bool     `yaml:"nodejsPromiseStacks" usage:"Record where promises that stay pending were created. Default true. Turn off with -nodejsPromiseStacks=false. Skipped when -minimalTouch is set. The pending-promise count is always captured."`
 
 	// Postgres and MySQL are the db: block's one target, whichever its engine: names;
 	// decodeDB fills them, so they are no keys of their own.
@@ -325,15 +327,42 @@ func defaultConfig() Config {
 			NodejsGCCaptureDuration:  Duration(30 * time.Second),
 			NodejsGCLogPath:          "", // Empty falls through to platform auto-discovery (resolveNodeStdoutFile)
 			NodejsCPUProfileDuration: Duration(30 * time.Second),
+			NodejsCPUProfile:         true,
 			NodejsWorkerCPUProfile:   false,
 			NodejsWorkerProfileCount: 10,
 			NodejsDiagnosticWindow:   Duration(30 * time.Second),
-			NodejsMemoryProfile:      false,
+			NodejsMemoryProfile:      true,
+			NodejsPromiseStacks:      true,
 		},
 	}
 }
 
 var GlobalConfig = defaultConfig()
+
+// NodeCPUProfileEnabled reports whether the main-thread CPU profile should be
+// captured. The flag defaults to true. -minimalTouch turns it off.
+func NodeCPUProfileEnabled() bool {
+	return GlobalConfig.NodejsCPUProfile && !GlobalConfig.MinimalTouch
+}
+
+// NodeMemoryProfileEnabled reports whether the Memory Profile should be
+// captured. The flag defaults to true. -minimalTouch turns it off.
+func NodeMemoryProfileEnabled() bool {
+	return GlobalConfig.NodejsMemoryProfile && !GlobalConfig.MinimalTouch
+}
+
+// NodePromiseStacksEnabled reports whether pending-promise creation sites
+// should be recorded. The count itself is always captured. -minimalTouch
+// turns the stacks off.
+func NodePromiseStacksEnabled() bool {
+	return GlobalConfig.NodejsPromiseStacks && !GlobalConfig.MinimalTouch
+}
+
+// NodeWorkerCPUProfileEnabled reports whether per-worker CPU profiles should
+// be captured. The flag defaults to false. -minimalTouch turns them off.
+func NodeWorkerCPUProfileEnabled() bool {
+	return GlobalConfig.NodejsWorkerCPUProfile && !GlobalConfig.MinimalTouch
+}
 
 // configFriendlyError maps a YAML error substring to a user-friendly hint.
 type configFriendlyError struct {

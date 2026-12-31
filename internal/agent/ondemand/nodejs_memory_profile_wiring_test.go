@@ -21,9 +21,9 @@ import (
 //     (which on-demand, onlyCapture and M3 incident FullCapture all go
 //     through) - never in the M3 steady cycle or anywhere else.
 //   - That construction sits in the "then" branch of
-//     `if config.GlobalConfig.NodejsMemoryProfile`, so the capture - which
-//     ends with a full garbage collection in the customer's process - cannot
-//     run unless the customer passed -nodejsMemoryProfile.
+//     `if config.NodeMemoryProfileEnabled()`, so the capture - which ends
+//     with a full garbage collection in the customer's process - runs only
+//     when the flag is on and -minimalTouch is not set.
 func TestNodeMemoryProfileIsConstructedOnlyBehindItsFlag(t *testing.T) {
 	agentDir := filepath.Join(agentModuleRoot(t), "internal", "agent")
 
@@ -72,7 +72,7 @@ func TestNodeMemoryProfileIsConstructedOnlyBehindItsFlag(t *testing.T) {
 		t.Errorf("capture.NodeHeapProfile is constructed in %s, want ondemand.go", sites[0].file)
 	}
 	if !sites[0].gated {
-		t.Errorf("capture.NodeHeapProfile in %s is not inside `if config.GlobalConfig.NodejsMemoryProfile { ... }`", sites[0].file)
+		t.Errorf("capture.NodeHeapProfile in %s is not inside `if config.NodeMemoryProfileEnabled() { ... }`", sites[0].file)
 	}
 }
 
@@ -87,7 +87,7 @@ func isCaptureType(expr ast.Expr, name string) bool {
 
 // inThenBranchOfMemoryProfileFlag reports whether the innermost-to-outermost
 // chain of enclosing nodes passes through the body (not the else branch) of an
-// if statement whose condition is exactly config.GlobalConfig.NodejsMemoryProfile.
+// if statement whose condition is config.NodeMemoryProfileEnabled().
 func inThenBranchOfMemoryProfileFlag(ancestors []ast.Node) bool {
 	for i, node := range ancestors {
 		ifStmt, ok := node.(*ast.IfStmt)
@@ -102,16 +102,19 @@ func inThenBranchOfMemoryProfileFlag(ancestors []ast.Node) bool {
 }
 
 func isMemoryProfileFlag(cond ast.Expr) bool {
-	field, ok := cond.(*ast.SelectorExpr)
-	if !ok || field.Sel.Name != "NodejsMemoryProfile" {
+	call, ok := cond.(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
 		return false
 	}
-	global, ok := field.X.(*ast.SelectorExpr)
-	if !ok || global.Sel.Name != "GlobalConfig" {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "NodeMemoryProfileEnabled" {
 		return false
 	}
-	pkg, ok := global.X.(*ast.Ident)
-	return ok && pkg.Name == "config"
+	pkg, ok := sel.X.(*ast.Ident)
+	if ok && pkg.Name == "config" {
+		return true
+	}
+	return false
 }
 
 func agentModuleRoot(t *testing.T) string {

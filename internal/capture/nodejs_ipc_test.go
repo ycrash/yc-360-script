@@ -235,7 +235,12 @@ func (fh *fakeHook) handle(conn net.Conn) {
 		writeFakeResp(conn, req.ID, true, map[string]any{"path": outPath, "sampleCount": 1, "windowSeconds": req.Params["windowSeconds"], "intervalSeconds": req.Params["intervalSeconds"]}, "")
 	case "dumpPendingPromises":
 		outPath, _ := req.Params["outPath"].(string)
-		os.WriteFile(outPath, []byte(`{"schemaVersion":1,"windowSeconds":4,"intervalSeconds":2,"samples":[{"epochMs":1,"pendingCount":0,"heapUsed":1000,"external":10,"heapSizeLimit":2000},{"epochMs":2,"pendingCount":12,"heapUsed":1100,"external":11,"heapSizeLimit":2000}]}`), 0o644)
+		stacks, _ := req.Params["stacks"].(bool)
+		body := `{"schemaVersion":1,"windowSeconds":4,"intervalSeconds":2,"samples":[{"epochMs":1,"pendingCount":0,"heapUsed":1000,"external":10,"heapSizeLimit":2000},{"epochMs":2,"pendingCount":12,"heapUsed":1100,"external":11,"heapSizeLimit":2000}]}`
+		if stacks {
+			body = `{"schemaVersion":2,"windowSeconds":4,"intervalSeconds":2,"samples":[{"epochMs":1,"pendingCount":0}],"stacks":{"enabled":true}}`
+		}
+		os.WriteFile(outPath, []byte(body), 0o644)
 		writeFakeResp(conn, req.ID, true, map[string]any{"path": outPath, "sampleCount": 2, "windowSeconds": req.Params["windowSeconds"], "intervalSeconds": req.Params["intervalSeconds"], "firstPending": 0, "lastPending": 12}, "")
 	case "dumpGCStats":
 		outPath, _ := req.Params["outPath"].(string)
@@ -358,7 +363,7 @@ func TestNodeHookCaptureRPCsRoundTrip(t *testing.T) {
 		t.Errorf("handle growth sampleCount = %d, want 1", hgRes.SampleCount)
 	}
 
-	ppRes, err := client.DumpPendingPromises(filepath.Join(fh.dir, "pendingpromises.out"), 4, 2)
+	ppRes, err := client.DumpPendingPromises(filepath.Join(fh.dir, "pendingpromises.out"), 4, 2, false)
 	if err != nil {
 		t.Fatalf("DumpPendingPromises: %v", err)
 	}
@@ -401,14 +406,26 @@ func TestNodeDiagnosticWindowValidation(t *testing.T) {
 	if _, err := client.DumpHandleGrowth(x, 5, 10); err == nil {
 		t.Errorf("DumpHandleGrowth interval >= window should be rejected")
 	}
-	if _, err := client.DumpPendingPromises(x, 10, 0); err == nil {
+	if _, err := client.DumpPendingPromises(x, 10, 0, false); err == nil {
 		t.Errorf("DumpPendingPromises interval 0 should be rejected")
 	}
-	if _, err := client.DumpPendingPromises(x, 5, 10); err == nil {
+	if _, err := client.DumpPendingPromises(x, 5, 10, false); err == nil {
 		t.Errorf("DumpPendingPromises interval >= window should be rejected")
 	}
-	if _, err := client.DumpPendingPromises(x, 0, 1); err == nil {
+	if _, err := client.DumpPendingPromises(x, 0, 1, true); err == nil {
 		t.Errorf("DumpPendingPromises(0) should be rejected")
+	}
+
+	stacksPath := filepath.Join(fh.dir, "stacks.out")
+	if _, err := client.DumpPendingPromises(stacksPath, 4, 2, true); err != nil {
+		t.Fatalf("DumpPendingPromises stacks: %v", err)
+	}
+	stacksBody, err := os.ReadFile(stacksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stacksBody), `"schemaVersion":2`) {
+		t.Errorf("stacks=true was not sent to the hook, artifact: %s", stacksBody)
 	}
 }
 
